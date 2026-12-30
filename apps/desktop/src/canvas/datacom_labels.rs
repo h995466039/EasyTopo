@@ -2192,7 +2192,7 @@ fn point_on_segment(point: (f64, f64), start: (f64, f64), end: (f64, f64)) -> bo
         && point.1 <= start.1.max(end.1) + tolerance
 }
 
-fn segment_intersects_rect(segment: [Point; 2], rect: ScreenRect, padding: f64) -> bool {
+pub(super) fn segment_intersects_rect(segment: [Point; 2], rect: ScreenRect, padding: f64) -> bool {
     let start_x = f64::from(segment[0].x);
     let start_y = f64::from(segment[0].y);
     let delta_x = f64::from(segment[1].x) - start_x;

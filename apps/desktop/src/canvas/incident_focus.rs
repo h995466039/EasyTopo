@@ -1,6 +1,6 @@
 use iced::widget::canvas;
 use iced::{Color, Point};
-use topo_core::Direction;
+use topo_core::{Direction, LinkIndex};
 use topo_render::{Projection, Scene};
 
 use super::{
@@ -14,6 +14,7 @@ const BASIS_HALO: Color = Color::from_rgb8(232, 242, 255);
 const BASIS_HALO_WIDTH: f32 = 7.2;
 const BASIS_STROKE_WIDTH: f32 = 3.0;
 
+#[cfg(test)]
 pub(super) fn visible_polyline_midpoint(
     points: &[topo_core::Point],
     transform: ViewTransform,
@@ -21,10 +22,12 @@ pub(super) fn visible_polyline_midpoint(
     frame_height: f32,
 ) -> Option<topo_render::LogicalPoint> {
     let segments = clipped_logical_segments(points, transform, frame_width, frame_height, false);
-    visible_segment_midpoint(&segments)
+    visible_segment_anchor(&segments).map(|(midpoint, _)| midpoint)
 }
 
-fn visible_segment_midpoint(segments: &[[Point; 2]]) -> Option<topo_render::LogicalPoint> {
+fn visible_segment_anchor(
+    segments: &[[Point; 2]],
+) -> Option<(topo_render::LogicalPoint, (f64, f64))> {
     let total_length = segments
         .iter()
         .map(|[start, end]| screen_segment_length(*start, *end))
@@ -34,25 +37,117 @@ fn visible_segment_midpoint(segments: &[[Point; 2]]) -> Option<topo_render::Logi
     }
     let midpoint = total_length * 0.5;
     let mut traversed = 0.0;
+    let mut last_segment = None;
     for [start, end] in segments {
-        let length = screen_segment_length(*start, *end);
+        let delta_x = f64::from(end.x - start.x);
+        let delta_y = f64::from(end.y - start.y);
+        let length = delta_x.hypot(delta_y);
         if length <= f64::EPSILON {
             continue;
         }
+        last_segment = Some((*start, *end, delta_x / length, delta_y / length));
         if traversed + length >= midpoint {
             let ratio = ((midpoint - traversed) / length).clamp(0.0, 1.0);
-            return Some(topo_render::LogicalPoint::new(
-                f64::from(start.x) + f64::from(end.x - start.x) * ratio,
-                f64::from(start.y) + f64::from(end.y - start.y) * ratio,
+            return Some((
+                topo_render::LogicalPoint::new(
+                    f64::from(start.x) + delta_x * ratio,
+                    f64::from(start.y) + delta_y * ratio,
+                ),
+                (delta_x / length, delta_y / length),
             ));
         }
         traversed += length;
     }
-    None
+    last_segment.map(|(_, end, tangent_x, tangent_y)| {
+        (
+            topo_render::LogicalPoint::new(f64::from(end.x), f64::from(end.y)),
+            (tangent_x, tangent_y),
+        )
+    })
 }
 
 fn screen_segment_length(start: Point, end: Point) -> f64 {
     f64::from(end.x - start.x).hypot(f64::from(end.y - start.y))
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct VisibleSourceLink {
+    pub link_index: LinkIndex,
+    pub segments: Vec<[Point; 2]>,
+    pub midpoint: topo_render::LogicalPoint,
+    pub tangent: (f64, f64),
+}
+
+pub(super) fn visible_link_segments(
+    scene: &Scene,
+    projection: &Projection,
+    transform: ViewTransform,
+    link_index: LinkIndex,
+    drag: Option<&DragOverlay>,
+    frame_width: f32,
+    frame_height: f32,
+) -> Vec<[Point; 2]> {
+    let Some(geometry) = scene.link_geometry(link_index) else {
+        return Vec::new();
+    };
+    if geometry.points.len() < 2 {
+        return Vec::new();
+    }
+
+    let mut moving = false;
+    let mut points = Vec::with_capacity(geometry.points.len());
+    for point_index in 0..geometry.points.len() {
+        let Some((point_moving, point)) = moved_link_world_point(geometry, drag, point_index)
+        else {
+            return Vec::new();
+        };
+        moving |= point_moving;
+        points.push(point);
+    }
+    let visible = if moving {
+        projection.link_filter_visible(geometry.link_index)
+    } else {
+        projection.link_draw_visible(scene, geometry.link_index)
+    };
+    if !visible {
+        return Vec::new();
+    }
+    clipped_logical_segments(&points, transform, frame_width, frame_height, false)
+}
+
+pub(super) fn visible_source_link_geometry(
+    scene: &Scene,
+    projection: &Projection,
+    transform: ViewTransform,
+    incident: &IncidentAnalysis,
+    drag: Option<&DragOverlay>,
+    frame_width: f32,
+    frame_height: f32,
+) -> Option<VisibleSourceLink> {
+    let IncidentSource::Link(id) = &incident.source else {
+        return None;
+    };
+    let geometry = scene.link_geometry_by_id(id)?;
+    let link = scene.snapshot().links.get(geometry.link_index as usize)?;
+    if !incident.layers.contains(link.layer) {
+        return None;
+    }
+    let segments = visible_link_segments(
+        scene,
+        projection,
+        transform,
+        geometry.link_index,
+        drag,
+        frame_width,
+        frame_height,
+    );
+    let (midpoint, tangent) = visible_segment_anchor(&segments)?;
+    Some(VisibleSourceLink {
+        link_index: geometry.link_index,
+        segments,
+        midpoint,
+        tangent,
+    })
 }
 
 pub(super) fn visible_source_link_midpoint(
@@ -64,35 +159,16 @@ pub(super) fn visible_source_link_midpoint(
     frame_width: f32,
     frame_height: f32,
 ) -> Option<topo_render::LogicalPoint> {
-    let IncidentSource::Link(id) = &incident.source else {
-        return None;
-    };
-    let geometry = scene.link_geometry_by_id(id)?;
-    let link = scene.snapshot().links.get(geometry.link_index as usize)?;
-    if !incident.layers.contains(link.layer) || geometry.points.len() < 2 {
-        return None;
-    }
-
-    let mut moving = false;
-    let points = geometry
-        .points
-        .iter()
-        .enumerate()
-        .map(|(point_index, _)| {
-            let (point_moving, point) = moved_link_world_point(geometry, drag, point_index)?;
-            moving |= point_moving;
-            Some(point)
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let visible = if moving {
-        projection.link_filter_visible(geometry.link_index)
-    } else {
-        projection.link_draw_visible(scene, geometry.link_index)
-    };
-    if !visible {
-        return None;
-    }
-    visible_polyline_midpoint(&points, transform, frame_width, frame_height)
+    visible_source_link_geometry(
+        scene,
+        projection,
+        transform,
+        incident,
+        drag,
+        frame_width,
+        frame_height,
+    )
+    .map(|source| source.midpoint)
 }
 
 pub(super) fn selected_basis_path(

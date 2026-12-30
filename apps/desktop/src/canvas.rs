@@ -61,6 +61,15 @@ const SOURCE_MARKER_RESERVED_MARGIN: f32 = 3.0;
 const SOURCE_MARKER_POINTER_HALF_WIDTH: f32 = 4.0;
 const LINK_SOURCE_POINTER_OFFSET: f32 = 2.0;
 const SOURCE_MARKER_NODE_CLEARANCE: f32 = 6.0;
+const SOURCE_MARKER_LINK_NEIGHBOR_BUDGET: usize = 128;
+const SOURCE_MARKER_LINK_PADDING: f64 = 2.0;
+const SOURCE_MARKER_POINTER_TARGET_RADIUS: f64 = 6.0;
+const SOURCE_MARKER_SIDES: [SourceMarkerSide; 4] = [
+    SourceMarkerSide::Above,
+    SourceMarkerSide::Below,
+    SourceMarkerSide::Right,
+    SourceMarkerSide::Left,
+];
 const MARQUEE_FILL: Color = Color {
     r: 19.0 / 255.0,
     g: 93.0 / 255.0,
@@ -3378,6 +3387,26 @@ enum SourceMarkerSide {
     Left,
 }
 
+impl SourceMarkerSide {
+    fn vector(self) -> (f64, f64) {
+        match self {
+            Self::Above => (0.0, -1.0),
+            Self::Below => (0.0, 1.0),
+            Self::Right => (1.0, 0.0),
+            Self::Left => (-1.0, 0.0),
+        }
+    }
+
+    fn default_rank(self) -> usize {
+        match self {
+            Self::Above => 0,
+            Self::Below => 1,
+            Self::Right => 2,
+            Self::Left => 3,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct SourceMarkerLayout {
     x: f32,
@@ -3387,6 +3416,82 @@ struct SourceMarkerLayout {
 }
 
 impl SourceMarkerLayout {
+    fn badge_rect(self) -> ScreenRect {
+        ScreenRect {
+            min_x: f64::from(self.x - 2.0),
+            min_y: f64::from(self.y - 2.0),
+            max_x: f64::from(self.x + SOURCE_MARKER_WIDTH + 2.0),
+            max_y: f64::from(self.y + SOURCE_MARKER_HEIGHT + 2.0),
+        }
+    }
+
+    fn pointer_rect(self) -> ScreenRect {
+        let min_x = self
+            .pointer
+            .iter()
+            .map(|point| f64::from(point.x))
+            .fold(f64::INFINITY, f64::min);
+        let min_y = self
+            .pointer
+            .iter()
+            .map(|point| f64::from(point.y))
+            .fold(f64::INFINITY, f64::min);
+        let max_x = self
+            .pointer
+            .iter()
+            .map(|point| f64::from(point.x))
+            .fold(f64::NEG_INFINITY, f64::max);
+        let max_y = self
+            .pointer
+            .iter()
+            .map(|point| f64::from(point.y))
+            .fold(f64::NEG_INFINITY, f64::max);
+        ScreenRect {
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+        }
+    }
+
+    fn pointer_far_rect(self, target: Point, target_radius: f64) -> Option<ScreenRect> {
+        let rect = self.pointer_rect();
+        // The triangle must approach its target, so its near-tip area is
+        // intentionally exempt from the source-link clearance check.
+        let (min_x, min_y, max_x, max_y) = match self.side {
+            SourceMarkerSide::Above => (
+                rect.min_x,
+                rect.min_y,
+                rect.max_x,
+                f64::from(target.y) - target_radius,
+            ),
+            SourceMarkerSide::Below => (
+                rect.min_x,
+                f64::from(target.y) + target_radius,
+                rect.max_x,
+                rect.max_y,
+            ),
+            SourceMarkerSide::Right => (
+                f64::from(target.x) + target_radius,
+                rect.min_y,
+                rect.max_x,
+                rect.max_y,
+            ),
+            SourceMarkerSide::Left => (
+                rect.min_x,
+                rect.min_y,
+                f64::from(target.x) - target_radius,
+                rect.max_y,
+            ),
+        };
+        (min_x < max_x && min_y < max_y).then_some(ScreenRect {
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+        })
+    }
+
     fn reserved_rect(self) -> ScreenRect {
         let mut rect = ScreenRect {
             min_x: f64::from(self.x - SOURCE_MARKER_RESERVED_MARGIN),
@@ -3415,35 +3520,78 @@ fn source_marker_layout(
     title_placements: &[GroupTitlePlacement],
     node_clear: impl Fn(ScreenRect) -> bool,
 ) -> Option<SourceMarkerLayout> {
-    [
-        SourceMarkerSide::Above,
-        SourceMarkerSide::Below,
-        SourceMarkerSide::Right,
-        SourceMarkerSide::Left,
-    ]
+    source_marker_candidates(
+        center,
+        clearance_radius,
+        pointer_radius,
+        frame_width,
+        frame_height,
+        SOURCE_MARKER_SIDES,
+    )
     .into_iter()
-    .filter_map(|side| {
-        source_marker_side_layout(
-            center,
-            clearance_radius,
-            pointer_radius,
-            frame_width,
-            frame_height,
-            side,
-        )
-    })
     .find(|layout| {
-        let rect = layout.reserved_rect();
-        let on_screen = rect.min_x >= 0.0
-            && rect.min_y >= 0.0
-            && rect.max_x <= f64::from(frame_width)
-            && rect.max_y <= f64::from(frame_height);
-        on_screen
-            && title_placements
-                .iter()
-                .all(|placement| !rect.intersects_padded(placement.rect, 2.0))
-            && node_clear(rect)
+        source_marker_layout_fits(*layout, frame_width, frame_height, title_placements)
+            && node_clear(layout.reserved_rect())
     })
+}
+
+fn source_marker_candidates(
+    center: Point,
+    clearance_radius: f32,
+    pointer_radius: f32,
+    frame_width: f32,
+    frame_height: f32,
+    side_order: [SourceMarkerSide; 4],
+) -> Vec<SourceMarkerLayout> {
+    side_order
+        .into_iter()
+        .filter_map(|side| {
+            source_marker_side_layout(
+                center,
+                clearance_radius,
+                pointer_radius,
+                frame_width,
+                frame_height,
+                side,
+            )
+        })
+        .collect()
+}
+
+fn source_marker_layout_fits(
+    layout: SourceMarkerLayout,
+    frame_width: f32,
+    frame_height: f32,
+    title_placements: &[GroupTitlePlacement],
+) -> bool {
+    let rect = layout.reserved_rect();
+    rect.min_x >= 0.0
+        && rect.min_y >= 0.0
+        && rect.max_x <= f64::from(frame_width)
+        && rect.max_y <= f64::from(frame_height)
+        && title_placements
+            .iter()
+            .all(|placement| !rect.intersects_padded(placement.rect, 2.0))
+}
+
+fn source_marker_sides_for_tangent((tangent_x, tangent_y): (f64, f64)) -> [SourceMarkerSide; 4] {
+    let length = tangent_x.hypot(tangent_y);
+    if !length.is_finite() || length <= f64::EPSILON {
+        return SOURCE_MARKER_SIDES;
+    }
+    let tangent_x = tangent_x / length;
+    let tangent_y = tangent_y / length;
+    let alignment = |side: SourceMarkerSide| {
+        let (side_x, side_y) = side.vector();
+        (side_x * tangent_x + side_y * tangent_y).abs()
+    };
+    let mut sides = SOURCE_MARKER_SIDES;
+    sides.sort_by(|left, right| {
+        alignment(*left)
+            .total_cmp(&alignment(*right))
+            .then_with(|| left.default_rank().cmp(&right.default_rank()))
+    });
+    sides
 }
 
 fn source_marker_side_layout(
@@ -3570,11 +3718,99 @@ fn screen_rect_to_world_bounds(
     let top = transform.camera.center_world.y + (rect.min_y - screen_padding - half_height) / zoom;
     let bottom =
         transform.camera.center_world.y + (rect.max_y + screen_padding - half_height) / zoom;
-    Some(WorldRect {
+    let bounds = WorldRect {
         min_x: left.min(right),
         max_x: left.max(right),
         min_y: top.min(bottom),
         max_y: top.max(bottom),
+    };
+    (bounds.min_x.is_finite()
+        && bounds.min_y.is_finite()
+        && bounds.max_x.is_finite()
+        && bounds.max_y.is_finite())
+    .then_some(bounds)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn source_marker_link_obstacles(
+    scene: &Scene,
+    projection: &Projection,
+    transform: ViewTransform,
+    candidates: &[SourceMarkerLayout],
+    source_link: LinkIndex,
+    drag: Option<&DragOverlay>,
+    frame_width: f32,
+    frame_height: f32,
+) -> Option<Vec<Vec<[Point; 2]>>> {
+    let query_rect = candidates
+        .iter()
+        .map(|layout| layout.reserved_rect())
+        .reduce(ScreenRect::union)?;
+    let world_bounds =
+        screen_rect_to_world_bounds(query_rect, transform, SOURCE_MARKER_LINK_PADDING)?;
+    let mut link_indices =
+        scene.links_in_world_rect_bounded(world_bounds, SOURCE_MARKER_LINK_NEIGHBOR_BUDGET)?;
+    if let Some(drag) = drag {
+        if drag.moving_links.len() > SOURCE_MARKER_LINK_NEIGHBOR_BUDGET {
+            return None;
+        }
+        link_indices.extend_from_slice(&drag.moving_links);
+    }
+    link_indices.sort_unstable();
+    link_indices.dedup();
+    link_indices.retain(|&link_index| link_index != source_link);
+    if link_indices.len() > SOURCE_MARKER_LINK_NEIGHBOR_BUDGET {
+        return None;
+    }
+
+    let mut obstacles = Vec::new();
+    for link_index in link_indices {
+        let segments = incident_focus::visible_link_segments(
+            scene,
+            projection,
+            transform,
+            link_index,
+            drag,
+            frame_width,
+            frame_height,
+        );
+        if !segments.is_empty() {
+            obstacles.push(segments);
+        }
+    }
+    Some(obstacles)
+}
+
+fn source_marker_link_layout_clear(
+    source: &incident_focus::VisibleSourceLink,
+    obstacles: &[Vec<[Point; 2]>],
+    layout: SourceMarkerLayout,
+    target: Point,
+) -> bool {
+    let badge = layout.badge_rect();
+    if source.segments.iter().any(|segment| {
+        datacom_labels::segment_intersects_rect(*segment, badge, SOURCE_MARKER_LINK_PADDING)
+    }) {
+        return false;
+    }
+    if let Some(pointer) = layout.pointer_far_rect(target, SOURCE_MARKER_POINTER_TARGET_RADIUS) {
+        if source
+            .segments
+            .iter()
+            .any(|segment| datacom_labels::segment_intersects_rect(*segment, pointer, 0.0))
+        {
+            return false;
+        }
+    }
+
+    let pointer = layout.pointer_rect();
+    !obstacles.iter().flatten().any(|segment| {
+        datacom_labels::segment_intersects_rect(*segment, badge, SOURCE_MARKER_LINK_PADDING)
+            || datacom_labels::segment_intersects_rect(
+                *segment,
+                pointer,
+                SOURCE_MARKER_LINK_PADDING,
+            )
     })
 }
 
@@ -3611,13 +3847,38 @@ fn source_marker_overlaps_nodes(
             return false;
         }
         let center = transform.world_to_logical(world);
-        let node_rect = ScreenRect {
-            min_x: center.x - node_radius,
-            min_y: center.y - node_radius,
-            max_x: center.x + node_radius,
-            max_y: center.y + node_radius,
-        };
-        rect.intersects_padded(node_rect, 0.0)
+        match incident.source {
+            // Preserve the established node-source placement contract.
+            IncidentSource::Node(_) => {
+                let node_rect = ScreenRect {
+                    min_x: center.x - node_radius,
+                    min_y: center.y - node_radius,
+                    max_x: center.x + node_radius,
+                    max_y: center.y + node_radius,
+                };
+                rect.intersects_padded(node_rect, 0.0)
+            }
+            // Link badges are already checked as separate shapes. Using the
+            // node's actual circular footprint avoids rejecting self-loops on
+            // empty corners of a combined reserved rectangle.
+            IncidentSource::Link(_) => {
+                let distance_x = if rect.max_x < center.x {
+                    center.x - rect.max_x
+                } else if rect.min_x > center.x {
+                    rect.min_x - center.x
+                } else {
+                    0.0
+                };
+                let distance_y = if rect.max_y < center.y {
+                    center.y - rect.max_y
+                } else if rect.min_y > center.y {
+                    rect.min_y - center.y
+                } else {
+                    0.0
+                };
+                distance_x.hypot(distance_y) <= node_radius
+            }
+        }
     };
 
     scene
@@ -3627,7 +3888,7 @@ fn source_marker_overlaps_nodes(
         || drag.is_some_and(|drag| drag.moving_nodes.iter().copied().any(&mut overlaps))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct IncidentSourceMarker {
     layout: SourceMarkerLayout,
     reserved_rect: ScreenRect,
@@ -3647,25 +3908,87 @@ fn incident_source_marker(
     if projection.detail_level() == DetailLevel::Overview {
         return None;
     }
-    let center = incident_source_logical_center(
-        scene,
-        projection,
-        transform,
-        incident,
-        frame_width,
-        frame_height,
-        drag,
-    )?;
     let clearance_radius = incident_source_clearance_radius(incident, transform);
-    let layout = source_marker_layout(
-        Point::new(center.x as f32, center.y as f32),
-        clearance_radius,
-        incident_source_pointer_radius(incident, transform),
-        frame_width,
-        frame_height,
-        title_placements,
-        |rect| !source_marker_overlaps_nodes(scene, projection, transform, incident, rect, drag),
-    )?;
+    let layout = match &incident.source {
+        IncidentSource::Node(_) => {
+            let center = incident_source_logical_center(
+                scene,
+                projection,
+                transform,
+                incident,
+                frame_width,
+                frame_height,
+                drag,
+            )?;
+            source_marker_layout(
+                Point::new(center.x as f32, center.y as f32),
+                clearance_radius,
+                incident_source_pointer_radius(incident, transform),
+                frame_width,
+                frame_height,
+                title_placements,
+                |rect| {
+                    !source_marker_overlaps_nodes(
+                        scene, projection, transform, incident, rect, drag,
+                    )
+                },
+            )?
+        }
+        IncidentSource::Link(_) => {
+            let source = incident_focus::visible_source_link_geometry(
+                scene,
+                projection,
+                transform,
+                incident,
+                drag,
+                frame_width,
+                frame_height,
+            )?;
+            let target = Point::new(source.midpoint.x as f32, source.midpoint.y as f32);
+            let candidates = source_marker_candidates(
+                target,
+                clearance_radius,
+                incident_source_pointer_radius(incident, transform),
+                frame_width,
+                frame_height,
+                source_marker_sides_for_tangent(source.tangent),
+            )
+            .into_iter()
+            .filter(|layout| {
+                source_marker_layout_fits(*layout, frame_width, frame_height, title_placements)
+                    && !source_marker_overlaps_nodes(
+                        scene,
+                        projection,
+                        transform,
+                        incident,
+                        layout.badge_rect(),
+                        drag,
+                    )
+                    && !source_marker_overlaps_nodes(
+                        scene,
+                        projection,
+                        transform,
+                        incident,
+                        layout.pointer_rect(),
+                        drag,
+                    )
+            })
+            .collect::<Vec<_>>();
+            let obstacles = source_marker_link_obstacles(
+                scene,
+                projection,
+                transform,
+                &candidates,
+                source.link_index,
+                drag,
+                frame_width,
+                frame_height,
+            )?;
+            candidates.into_iter().find(|layout| {
+                source_marker_link_layout_clear(&source, &obstacles, *layout, target)
+            })?
+        }
+    };
     Some(IncidentSourceMarker {
         layout,
         reserved_rect: layout.reserved_rect(),
@@ -4439,8 +4762,9 @@ fn ui_font() -> iced::Font {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::IncidentDirection;
+    use crate::analysis::{IncidentDirection, ViewMode};
     use serde_json::json;
+    use std::path::PathBuf;
     use topo_core::{LayerMask, Limits};
     use topo_render::{Camera, ProjectionConfig, Viewport};
 
@@ -4460,6 +4784,94 @@ mod tests {
             &|| false,
         )
         .expect("projection builds")
+    }
+
+    fn two_node_link_scene(
+        positions: [WorldPoint; 2],
+        node_layers: &[&str],
+        links: Vec<serde_json::Value>,
+    ) -> Scene {
+        scene_from_json(
+            json!({
+                "schema_version": "1.0",
+                "network_id": "link-source-marker",
+                "name": "Link source marker",
+                "nodes": [
+                    {"id": "n0", "name": "N0", "tier": "core", "status": "up", "layers": node_layers},
+                    {"id": "n1", "name": "N1", "tier": "core", "status": "up", "layers": node_layers}
+                ],
+                "ports": [
+                    {"id": "p0", "node_id": "n0", "name": "P0", "status": "up"},
+                    {"id": "p1", "node_id": "n1", "name": "P1", "status": "up"}
+                ],
+                "links": links
+            }),
+            &positions,
+        )
+    }
+
+    fn assert_link_marker_avoids_visible_links(
+        scene: &Scene,
+        projection: &Projection,
+        transform: ViewTransform,
+        incident: &IncidentAnalysis,
+        drag: Option<&DragOverlay>,
+        marker: IncidentSourceMarker,
+        neighbor_ids: &[&str],
+    ) {
+        let source = incident_focus::visible_source_link_geometry(
+            scene, projection, transform, incident, drag, 800.0, 600.0,
+        )
+        .expect("source link geometry remains visible");
+        for segment in &source.segments {
+            assert!(
+                !datacom_labels::segment_intersects_rect(
+                    *segment,
+                    marker.layout.badge_rect(),
+                    SOURCE_MARKER_LINK_PADDING,
+                ),
+                "source marker badge crosses its own link: {marker:?}"
+            );
+            if let Some(pointer) = marker.layout.pointer_far_rect(
+                Point::new(source.midpoint.x as f32, source.midpoint.y as f32),
+                SOURCE_MARKER_POINTER_TARGET_RADIUS,
+            ) {
+                assert!(
+                    !datacom_labels::segment_intersects_rect(*segment, pointer, 0.0),
+                    "source marker pointer crosses its own link: {marker:?}"
+                );
+            }
+        }
+        for id in neighbor_ids {
+            let link_index = scene
+                .link_index(id)
+                .unwrap_or_else(|| panic!("neighbor link {id} exists"));
+            let segments = incident_focus::visible_link_segments(
+                scene, projection, transform, link_index, drag, 800.0, 600.0,
+            );
+            assert!(
+                !segments.is_empty(),
+                "neighbor link {id} must be visible for the clearance assertion"
+            );
+            for segment in segments {
+                assert!(
+                    !datacom_labels::segment_intersects_rect(
+                        segment,
+                        marker.layout.badge_rect(),
+                        SOURCE_MARKER_LINK_PADDING,
+                    ),
+                    "source marker badge crosses neighbor {id}: {marker:?}"
+                );
+                assert!(
+                    !datacom_labels::segment_intersects_rect(
+                        segment,
+                        marker.layout.pointer_rect(),
+                        SOURCE_MARKER_LINK_PADDING,
+                    ),
+                    "source marker pointer crosses neighbor {id}: {marker:?}"
+                );
+            }
+        }
     }
 
     fn single_node_scene() -> Scene {
@@ -6135,6 +6547,572 @@ mod tests {
     }
 
     #[test]
+    fn canvas_incident_link_source_marker_prefers_perpendicular_side_and_tracks_zoom_preview() {
+        let scene = two_node_link_scene(
+            [WorldPoint::new(0.0, -200.0), WorldPoint::new(0.0, 200.0)],
+            &["physical"],
+            vec![json!({
+                "id": "source",
+                "name": "Source",
+                "layer": "physical",
+                "source_port": "p0",
+                "target_port": "p1",
+                "direction": "both",
+                "status": "up"
+            })],
+        );
+        let projection = projection_for(&scene, 1.0, ProjectionConfig::default());
+        let transform = ViewTransform::from_projection(&projection);
+        let incident = IncidentAnalysis::compute(
+            &scene,
+            IncidentSource::Link("source".to_owned()),
+            2,
+            IncidentDirection::Both,
+            LayerMask::from_bits(LayerMask::PHYSICAL_BIT),
+        )
+        .unwrap();
+
+        let marker = incident_source_marker(
+            &scene,
+            &projection,
+            transform,
+            &incident,
+            800.0,
+            600.0,
+            &[],
+            None,
+        )
+        .expect("vertical source link retains a marker");
+        assert!(
+            matches!(
+                marker.layout.side,
+                SourceMarkerSide::Left | SourceMarkerSide::Right
+            ),
+            "a vertical link must prefer a side perpendicular to its tangent"
+        );
+        let source = incident_focus::visible_source_link_geometry(
+            &scene,
+            &projection,
+            transform,
+            &incident,
+            None,
+            800.0,
+            600.0,
+        )
+        .unwrap();
+        assert!(source.tangent.0.abs() < 1.0e-6);
+        assert!(source.tangent.1.abs() > 0.999);
+        let badge = marker.layout.badge_rect();
+        assert!(
+            badge.max_x < f64::from(source.midpoint.x as f32)
+                || badge.min_x > f64::from(source.midpoint.x as f32),
+            "the badge must remain entirely on one side of the vertical source link"
+        );
+        let tip = marker.layout.pointer[0];
+        assert!((f64::from(tip.y) - source.midpoint.y).abs() < 1.0e-3);
+        assert!(
+            (f64::from(tip.x) - source.midpoint.x).abs()
+                <= f64::from(LINK_SOURCE_POINTER_OFFSET + 0.001)
+        );
+        assert_link_marker_avoids_visible_links(
+            &scene,
+            &projection,
+            transform,
+            &incident,
+            None,
+            marker,
+            &[],
+        );
+
+        let preview_transform = ViewTransform::from_camera(
+            Camera::new(WorldPoint::new(50.0, 0.0), 2.0).unwrap(),
+            projection.viewport(),
+        );
+        let preview_marker = incident_source_marker(
+            &scene,
+            &projection,
+            preview_transform,
+            &incident,
+            800.0,
+            600.0,
+            &[],
+            None,
+        )
+        .expect("zoom preview retains a visible source marker");
+        let preview_source = incident_focus::visible_source_link_geometry(
+            &scene,
+            &projection,
+            preview_transform,
+            &incident,
+            None,
+            800.0,
+            600.0,
+        )
+        .unwrap();
+        let preview_tip = preview_marker.layout.pointer[0];
+        assert!((f64::from(preview_tip.y) - preview_source.midpoint.y).abs() < 1.0e-3);
+        assert!(
+            (f64::from(preview_tip.x) - preview_source.midpoint.x).abs()
+                <= f64::from(LINK_SOURCE_POINTER_OFFSET + 0.001)
+        );
+        assert_link_marker_avoids_visible_links(
+            &scene,
+            &projection,
+            preview_transform,
+            &incident,
+            None,
+            preview_marker,
+            &[],
+        );
+    }
+
+    #[test]
+    fn canvas_incident_link_source_marker_clears_parallel_neighbors_and_hides_when_boxed_in() {
+        let link = |id: &str| {
+            json!({
+                "id": id,
+                "name": id,
+                "layer": "physical",
+                "source_port": "p0",
+                "target_port": "p1",
+                "direction": "both",
+                "status": "up"
+            })
+        };
+        let scene = two_node_link_scene(
+            [WorldPoint::new(-200.0, 0.0), WorldPoint::new(200.0, 0.0)],
+            &["physical"],
+            vec![link("a-source"), link("b-peer")],
+        );
+        let projection = projection_for(&scene, 1.0, ProjectionConfig::default());
+        let transform = ViewTransform::from_projection(&projection);
+        let incident_for = |id: &str| {
+            IncidentAnalysis::compute(
+                &scene,
+                IncidentSource::Link(id.to_owned()),
+                2,
+                IncidentDirection::Both,
+                LayerMask::from_bits(LayerMask::PHYSICAL_BIT),
+            )
+            .unwrap()
+        };
+
+        let source_a = incident_focus::visible_source_link_geometry(
+            &scene,
+            &projection,
+            transform,
+            &incident_for("a-source"),
+            None,
+            800.0,
+            600.0,
+        )
+        .unwrap();
+        let source_b = incident_focus::visible_source_link_geometry(
+            &scene,
+            &projection,
+            transform,
+            &incident_for("b-peer"),
+            None,
+            800.0,
+            600.0,
+        )
+        .unwrap();
+        assert!(
+            (source_b.midpoint.y - source_a.midpoint.y - 7.0).abs() < 0.01,
+            "parallel links must remain seven world units apart at their midpoint"
+        );
+
+        let incident_a = incident_for("a-source");
+        let marker_a = incident_source_marker(
+            &scene,
+            &projection,
+            transform,
+            &incident_a,
+            800.0,
+            600.0,
+            &[],
+            None,
+        )
+        .expect("upper parallel link retains a marker on its free side");
+        assert_eq!(marker_a.layout.side, SourceMarkerSide::Above);
+        assert_link_marker_avoids_visible_links(
+            &scene,
+            &projection,
+            transform,
+            &incident_a,
+            None,
+            marker_a,
+            &["b-peer"],
+        );
+
+        let incident_b = incident_for("b-peer");
+        let marker_b = incident_source_marker(
+            &scene,
+            &projection,
+            transform,
+            &incident_b,
+            800.0,
+            600.0,
+            &[],
+            None,
+        )
+        .expect("lower parallel link retains a marker on its free side");
+        assert_eq!(marker_b.layout.side, SourceMarkerSide::Below);
+        assert_link_marker_avoids_visible_links(
+            &scene,
+            &projection,
+            transform,
+            &incident_b,
+            None,
+            marker_b,
+            &["a-source"],
+        );
+
+        let boxed_scene = two_node_link_scene(
+            [WorldPoint::new(-200.0, 0.0), WorldPoint::new(200.0, 0.0)],
+            &["physical"],
+            vec![link("a-upper"), link("b-source"), link("c-lower")],
+        );
+        let boxed_projection = projection_for(&boxed_scene, 1.0, ProjectionConfig::default());
+        let boxed_transform = ViewTransform::from_projection(&boxed_projection);
+        let boxed_incident = IncidentAnalysis::compute(
+            &boxed_scene,
+            IncidentSource::Link("b-source".to_owned()),
+            2,
+            IncidentDirection::Both,
+            LayerMask::from_bits(LayerMask::PHYSICAL_BIT),
+        )
+        .unwrap();
+        assert!(incident_source_marker(
+            &boxed_scene,
+            &boxed_projection,
+            boxed_transform,
+            &boxed_incident,
+            800.0,
+            600.0,
+            &[],
+            None,
+        )
+        .is_none());
+        let renderer = iced::Renderer::new(iced::Font::default(), 16.0.into());
+        let mut frame = canvas::Frame::new(&renderer, Size::new(800.0, 600.0));
+        draw_incident_links(
+            &mut frame,
+            &boxed_scene,
+            &boxed_projection,
+            boxed_transform,
+            &boxed_incident,
+            false,
+            None,
+        );
+        assert!(
+            !live_primitives(&frame.into_geometry()).is_empty(),
+            "the source link keeps its red highlight when no safe badge position exists"
+        );
+    }
+
+    #[test]
+    fn canvas_incident_link_source_marker_ignores_filtered_parallel_neighbors() {
+        let scene = two_node_link_scene(
+            [WorldPoint::new(400.0, 0.0), WorldPoint::new(0.0, 0.0)],
+            &["physical", "l2"],
+            vec![
+                json!({
+                    "id": "source",
+                    "name": "Source",
+                    "layer": "physical",
+                    "source_port": "p0",
+                    "target_port": "p1",
+                    "direction": "both",
+                    "status": "up"
+                }),
+                json!({
+                    "id": "peer",
+                    "name": "Peer",
+                    "layer": "l2",
+                    "source_port": "p0",
+                    "target_port": "p1",
+                    "direction": "both",
+                    "status": "up"
+                }),
+            ],
+        );
+        let incident = IncidentAnalysis::compute(
+            &scene,
+            IncidentSource::Link("source".to_owned()),
+            2,
+            IncidentDirection::Both,
+            LayerMask::from_bits(LayerMask::PHYSICAL_BIT),
+        )
+        .unwrap();
+        let visible_projection = projection_for(&scene, 1.0, ProjectionConfig::default());
+        let visible_transform = ViewTransform::from_projection(&visible_projection);
+        let visible_marker = incident_source_marker(
+            &scene,
+            &visible_projection,
+            visible_transform,
+            &incident,
+            800.0,
+            600.0,
+            &[],
+            None,
+        )
+        .expect("source link retains a marker beside its visible peer");
+        assert_eq!(visible_marker.layout.side, SourceMarkerSide::Below);
+        assert_link_marker_avoids_visible_links(
+            &scene,
+            &visible_projection,
+            visible_transform,
+            &incident,
+            None,
+            visible_marker,
+            &["peer"],
+        );
+
+        let physical_only_projection = projection_for(
+            &scene,
+            1.0,
+            ProjectionConfig {
+                layers: LayerMask::from_bits(LayerMask::PHYSICAL_BIT),
+                ..ProjectionConfig::default()
+            },
+        );
+        let physical_only_transform = ViewTransform::from_projection(&physical_only_projection);
+        let filtered_marker = incident_source_marker(
+            &scene,
+            &physical_only_projection,
+            physical_only_transform,
+            &incident,
+            800.0,
+            600.0,
+            &[],
+            None,
+        )
+        .expect("filtered peer must not reserve an otherwise clear side");
+        assert_eq!(filtered_marker.layout.side, SourceMarkerSide::Above);
+        assert_link_marker_avoids_visible_links(
+            &scene,
+            &physical_only_projection,
+            physical_only_transform,
+            &incident,
+            None,
+            filtered_marker,
+            &[],
+        );
+    }
+
+    #[test]
+    fn canvas_incident_link_source_marker_handles_self_loops() {
+        let scene = scene_from_json(
+            json!({
+                "schema_version": "1.0",
+                "network_id": "self-loop-source-marker",
+                "name": "Self loop source marker",
+                "nodes": [
+                    {"id": "n0", "name": "N0", "tier": "core", "status": "up", "layers": ["physical"]}
+                ],
+                "ports": [
+                    {"id": "p0", "node_id": "n0", "name": "P0", "status": "up"},
+                    {"id": "p1", "node_id": "n0", "name": "P1", "status": "up"}
+                ],
+                "links": [{
+                    "id": "loop",
+                    "name": "Loop",
+                    "layer": "physical",
+                    "source_port": "p0",
+                    "target_port": "p1",
+                    "direction": "both",
+                    "status": "up"
+                }]
+            }),
+            &[WorldPoint::new(0.0, 0.0)],
+        );
+        let projection = projection_for(&scene, 2.0, ProjectionConfig::default());
+        let transform = ViewTransform::from_projection(&projection);
+        let incident = IncidentAnalysis::compute(
+            &scene,
+            IncidentSource::Link("loop".to_owned()),
+            2,
+            IncidentDirection::Both,
+            LayerMask::from_bits(LayerMask::PHYSICAL_BIT),
+        )
+        .unwrap();
+        let marker = incident_source_marker(
+            &scene,
+            &projection,
+            transform,
+            &incident,
+            800.0,
+            600.0,
+            &[],
+            None,
+        )
+        .expect("self-loop retains a marker on its free side");
+        assert_eq!(marker.layout.side, SourceMarkerSide::Right);
+        assert_link_marker_avoids_visible_links(
+            &scene,
+            &projection,
+            transform,
+            &incident,
+            None,
+            marker,
+            &[],
+        );
+    }
+
+    #[test]
+    fn canvas_incident_link_source_marker_hides_when_neighbor_query_exceeds_budget() {
+        let mut nodes = vec![
+            json!({"id": "source-top", "name": "Source top", "tier": "core", "status": "up", "layers": ["physical"]}),
+            json!({"id": "source-bottom", "name": "Source bottom", "tier": "core", "status": "up", "layers": ["physical"]}),
+        ];
+        let mut ports = vec![
+            json!({"id": "source-top-p", "node_id": "source-top", "name": "P", "status": "up"}),
+            json!({"id": "source-bottom-p", "node_id": "source-bottom", "name": "P", "status": "up"}),
+        ];
+        let mut links = vec![json!({
+            "id": "source",
+            "name": "Source",
+            "layer": "physical",
+            "source_port": "source-top-p",
+            "target_port": "source-bottom-p",
+            "direction": "both",
+            "status": "up"
+        })];
+        let mut positions = vec![WorldPoint::new(0.0, -200.0), WorldPoint::new(0.0, 200.0)];
+        for index in 0..129 {
+            let left = format!("left-{index}");
+            let right = format!("right-{index}");
+            nodes.push(
+                json!({"id": left, "name": left, "tier": "core", "status": "up", "layers": ["physical"]}),
+            );
+            nodes.push(
+                json!({"id": right, "name": right, "tier": "core", "status": "up", "layers": ["physical"]}),
+            );
+            ports.push(
+                json!({"id": format!("{left}-p"), "node_id": left, "name": "P", "status": "up"}),
+            );
+            ports.push(
+                json!({"id": format!("{right}-p"), "node_id": right, "name": "P", "status": "up"}),
+            );
+            links.push(json!({
+                "id": format!("cross-{index}"),
+                "name": "Cross",
+                "layer": "physical",
+                "source_port": format!("{left}-p"),
+                "target_port": format!("{right}-p"),
+                "direction": "both",
+                "status": "up"
+            }));
+            positions.push(WorldPoint::new(-200.0, 0.0));
+            positions.push(WorldPoint::new(200.0, 0.0));
+        }
+        let scene = scene_from_json(
+            json!({
+                "schema_version": "1.0",
+                "network_id": "bounded-marker-neighbors",
+                "name": "Bounded marker neighbors",
+                "nodes": nodes,
+                "ports": ports,
+                "links": links
+            }),
+            &positions,
+        );
+        let projection = projection_for(&scene, 1.0, ProjectionConfig::default());
+        let transform = ViewTransform::from_projection(&projection);
+        let incident = IncidentAnalysis::compute(
+            &scene,
+            IncidentSource::Link("source".to_owned()),
+            2,
+            IncidentDirection::Both,
+            LayerMask::from_bits(LayerMask::PHYSICAL_BIT),
+        )
+        .unwrap();
+        assert!(incident_source_marker(
+            &scene,
+            &projection,
+            transform,
+            &incident,
+            800.0,
+            600.0,
+            &[],
+            None,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn canvas_incident_link_source_marker_preserves_hrp_fixture() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/sample/branch-ha.topo.json");
+        let loaded = crate::pipeline::load_pipeline(&path).unwrap();
+        let scene = &loaded.scene;
+        let geometry = scene
+            .link_geometry_by_id("br-phy-fw-hb")
+            .expect("heartbeat geometry exists");
+        let bounds = geometry.bounds;
+        let camera = Camera::new(
+            WorldPoint::new(
+                (bounds.min_x + bounds.max_x) * 0.5,
+                (bounds.min_y + bounds.max_y) * 0.5,
+            ),
+            2.0,
+        )
+        .unwrap();
+        let viewport = Viewport::new(2_000.0, 1_600.0, 1.0).unwrap();
+        let projection = Projection::new(
+            scene,
+            camera,
+            viewport,
+            ProjectionConfig::default(),
+            &|| false,
+        )
+        .unwrap();
+        let transform = ViewTransform::from_projection(&projection);
+        let incident = IncidentAnalysis::compute(
+            scene,
+            IncidentSource::Link("br-phy-fw-hb".to_owned()),
+            2,
+            IncidentDirection::Both,
+            ViewMode::Comprehensive.layer_mask(),
+        )
+        .unwrap();
+        let marker = incident_source_marker(
+            scene,
+            &projection,
+            transform,
+            &incident,
+            2_000.0,
+            1_600.0,
+            &[],
+            None,
+        )
+        .expect("HRP source link retains its source marker");
+        let source = incident_focus::visible_source_link_geometry(
+            scene,
+            &projection,
+            transform,
+            &incident,
+            None,
+            2_000.0,
+            1_600.0,
+        )
+        .unwrap();
+        assert!(!source.segments.is_empty());
+        assert!(
+            source
+                .segments
+                .iter()
+                .all(|segment| !datacom_labels::segment_intersects_rect(
+                    *segment,
+                    marker.layout.badge_rect(),
+                    SOURCE_MARKER_LINK_PADDING,
+                )),
+            "HRP marker badge must clear the visible link geometry"
+        );
+    }
+
+    #[test]
     fn canvas_incident_source_marker_tracks_a_panned_dragged_parallel_link() {
         let scene = scene_from_json(
             json!({
@@ -6221,6 +7199,16 @@ mod tests {
             (f64::from(tip.x) - expected.x).abs() < 0.01
                 || (f64::from(tip.y) - expected.y).abs() < 0.01,
             "the pointer must be aligned with the curved link midpoint"
+        );
+        assert_eq!(marker.layout.side, SourceMarkerSide::Below);
+        assert_link_marker_avoids_visible_links(
+            &scene,
+            &projection,
+            transform,
+            &incident,
+            Some(&drag),
+            marker,
+            &["peer"],
         );
     }
 
