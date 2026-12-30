@@ -38,7 +38,7 @@ fn page_source(
 ) -> Option<super::QuickSource> {
     let mut source = quick_source_for_link(scene, link_index)?;
     if link_is_filtered_out(state, scene, link_index) {
-        source.detail = format!("筛选外 · {}", source.detail);
+        source.filtered_out = true;
     }
     Some(source)
 }
@@ -327,7 +327,7 @@ mod tests {
             source.target,
             FocusTarget::Link("wan-phy-p1-pe1".to_owned())
         );
-        assert!(source.detail.starts_with("筛选外 · "));
+        assert!(source.filtered_out);
         assert!(state.incident.is_none());
 
         let _ = update(&mut state, Message::SetIncidentSource(source.target));
@@ -364,9 +364,7 @@ mod tests {
             .filter_map(|&link| page_source(&state, &scene, link))
             .collect::<Vec<_>>();
         assert_eq!(sources.len(), 2);
-        assert!(sources
-            .iter()
-            .all(|source| !source.detail.contains("筛选外")));
+        assert!(sources.iter().all(|source| !source.filtered_out));
         assert!(page_has_control_only(&scene, page.links));
         assert!(state.incident.is_none());
         let chosen = sources
@@ -437,7 +435,7 @@ mod tests {
         let page = port_link_page(&state, links);
         assert_eq!(page.links.len(), 1);
         let source = page_source(&state, &scene, page.links[0]).unwrap();
-        assert!(source.detail.starts_with("筛选外 · "));
+        assert!(source.filtered_out);
 
         let _ = update(&mut state, Message::SetIncidentSource(source.target));
         assert_eq!(state.view_mode, ViewMode::Comprehensive);
@@ -447,6 +445,32 @@ mod tests {
             Some("已跨图层定位并切换到综合视图 · Esc 返回")
         );
         assert!(state.incident.is_some());
+    }
+
+    #[test]
+    fn operations_filtered_port_keeps_endpoint_and_status_metadata_separate() {
+        let mut state = fixture_state("operations.topo.json");
+        select_port(&mut state, "pe-01:ge0-0-2");
+        state.view_mode = ViewMode::L3;
+        state.layers = state.view_mode.layer_mask();
+        let scene = Arc::clone(state.scene.as_ref().unwrap());
+        let links = scene
+            .network_index()
+            .links_for_port(scene.port_index("pe-01:ge0-0-2").unwrap());
+        let page = port_link_page(&state, links);
+        assert_eq!(page.links.len(), 1);
+        let source = page_source(&state, &scene, page.links[0]).unwrap();
+        assert_eq!(source.target, FocusTarget::Link("phy-2".to_owned()));
+        assert_eq!(source.endpoint_pair(), Some("PE-01 ↔ AG-01"));
+        assert_eq!(source.metadata_text(), "筛选外 · 物理 · 中断");
+        assert!(source.filtered_out);
+
+        for width in [214.0_f32, 304.0] {
+            assert_children_fit(
+                selected_port_links(&state, &scene, scene.snapshot()).unwrap(),
+                width,
+            );
+        }
     }
 
     #[test]

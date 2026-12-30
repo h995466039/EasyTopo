@@ -1,9 +1,9 @@
 use std::cell::RefCell;
 
 use iced::widget::text::Wrapping;
-use iced::widget::{button, container, row, text, Column, Row};
+use iced::widget::{button, container, row, space, text, Column, Row};
 use iced::{Alignment, Element, Length};
-use topo_core::{Direction, Link, LinkIndex, NodeIndex, Snapshot, Status};
+use topo_core::{Direction, Layer, Link, LinkIndex, NodeIndex, Snapshot, Status};
 use topo_render::{DetailLevel, Scene};
 
 use super::{
@@ -61,11 +61,39 @@ fn link_display_name(link: &Link) -> &str {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum QuickSourceKind {
+    Node,
+    Link { endpoints: String, layer: Layer },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct QuickSource {
     pub(super) target: FocusTarget,
     pub(super) title: String,
-    pub(super) detail: String,
+    pub(super) kind: QuickSourceKind,
     pub(super) status: Status,
+    pub(super) filtered_out: bool,
+}
+
+impl QuickSource {
+    fn endpoint_pair(&self) -> Option<&str> {
+        match &self.kind {
+            QuickSourceKind::Node => None,
+            QuickSourceKind::Link { endpoints, .. } => Some(endpoints),
+        }
+    }
+
+    fn metadata_text(&self) -> String {
+        let object = match &self.kind {
+            QuickSourceKind::Node => "网元",
+            QuickSourceKind::Link { layer, .. } => layer_label_cn(*layer),
+        };
+        if self.filtered_out {
+            format!("筛选外 · {object} · {}", status_text(self.status))
+        } else {
+            format!("{object} · {}", status_text(self.status))
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,8 +171,9 @@ fn build_quick_sources(scene: &Scene, summary: &NetworkSummary) -> Vec<QuickSour
                 Some(QuickSource {
                     target: FocusTarget::Node(node.id.clone()),
                     title: display_name(&node.name, &node.id).to_owned(),
-                    detail: format!("网元 · {}", status_text(node.status)),
+                    kind: QuickSourceKind::Node,
                     status: node.status,
+                    filtered_out: false,
                 })
             }
             AnomalyRef::Link(link_index) => quick_source_for_link(scene, *link_index),
@@ -158,13 +187,12 @@ fn quick_source_for_link(scene: &Scene, link_index: LinkIndex) -> Option<QuickSo
     Some(QuickSource {
         target: FocusTarget::Link(link.id.clone()),
         title: link_display_name(link).to_owned(),
-        detail: format!(
-            "{} · {} · {}",
-            layer_label_cn(link.layer),
-            link_endpoint_pair(scene, link_index),
-            status_text(link.status)
-        ),
+        kind: QuickSourceKind::Link {
+            endpoints: link_endpoint_pair(scene, link_index),
+            layer: link.layer,
+        },
         status: link.status,
+        filtered_out: false,
     })
 }
 
@@ -185,87 +213,10 @@ pub(super) fn panel(state: &AppState) -> Element<'static, Message> {
     let Some(incident) = state.incident.as_ref() else {
         return empty_panel(state, scene, scene.snapshot());
     };
-    let source_target = match &incident.source {
-        IncidentSource::Node(id) => FocusTarget::Node(id.clone()),
-        IncidentSource::Link(id) => FocusTarget::Link(id.clone()),
-    };
-    let source_name = source_title(scene, &incident.source);
-    let mut children = vec![container(
-        Column::with_children(vec![
-            row![
-                container(ui::icon(Icon::Siren, 17.0, ui::DANGER))
-                    .width(Length::Fixed(32.0))
-                    .height(Length::Fixed(32.0))
-                    .center_x(Length::Fixed(32.0))
-                    .center_y(Length::Fixed(32.0))
-                    .style(|_| ui::danger_icon_style()),
-                Column::with_children(vec![
-                    text(source_name)
-                        .size(14)
-                        .font(ui::semibold_font())
-                        .color(ui::TEXT)
-                        .wrapping(Wrapping::WordOrGlyph)
-                        .into(),
-                    text(match &incident.source {
-                        IncidentSource::Node(_) => "假设事故源 · 网元",
-                        IncidentSource::Link(_) => "假设事故源 · 链路",
-                    })
-                    .size(12)
-                    .color(ui::TEXT_SECONDARY)
-                    .into(),
-                ])
-                .spacing(1)
-                .width(Length::Fill),
-                button(
-                    row![
-                        ui::icon(Icon::X, 12.0, ui::DANGER),
-                        text("清除").size(12).color(ui::DANGER),
-                    ]
-                    .spacing(4)
-                    .align_y(Alignment::Center),
-                )
-                .on_press(Message::ClearIncident)
-                .style(ui::danger_outline_button_style)
-                .padding([4, 7]),
-            ]
-            .spacing(7)
-            .align_y(Alignment::Center)
-            .into(),
-            row![
-                button(
-                    row![
-                        ui::icon(Icon::LocateFixed, 12.0, ui::PRIMARY),
-                        text("定位事故源").size(12).color(ui::PRIMARY),
-                    ]
-                    .spacing(5)
-                    .align_y(Alignment::Center),
-                )
-                .on_press(Message::Locate(source_target))
-                .style(ui::ghost_button_style)
-                .padding([3, 2]),
-                button(
-                    row![
-                        ui::icon(Icon::Maximize2, 12.0, ui::PRIMARY),
-                        text("适应范围").size(12).color(ui::PRIMARY),
-                    ]
-                    .spacing(5)
-                    .align_y(Alignment::Center),
-                )
-                .on_press(Message::FitIncident)
-                .style(ui::ghost_button_style)
-                .padding([3, 2]),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center)
-            .into(),
-        ])
-        .spacing(5)
-        .width(Length::Fill),
-    )
-    .padding(9)
-    .width(Length::Fill)
-    .style(|_| ui::soft_group_style())
-    .into()];
+    let mut children = vec![source_summary_card(
+        &incident.source,
+        source_title(scene, &incident.source),
+    )];
 
     let aggregate_view_active = state
         .projection
@@ -617,8 +568,101 @@ fn selected_source_button(target: FocusTarget, name: String) -> Element<'static,
     .into()
 }
 
+fn source_summary_card(source: &IncidentSource, source_name: String) -> Element<'static, Message> {
+    let source_target = match source {
+        IncidentSource::Node(id) => FocusTarget::Node(id.clone()),
+        IncidentSource::Link(id) => FocusTarget::Link(id.clone()),
+    };
+    let source_details: Element<'static, Message> = Column::with_children(vec![
+        text(source_name)
+            .size(14)
+            .font(ui::semibold_font())
+            .color(ui::TEXT)
+            .wrapping(Wrapping::WordOrGlyph)
+            .width(Length::Fill)
+            .into(),
+        text(match source {
+            IncidentSource::Node(_) => "假设事故源 · 网元",
+            IncidentSource::Link(_) => "假设事故源 · 链路",
+        })
+        .size(12)
+        .color(ui::TEXT_SECONDARY)
+        .into(),
+    ])
+    .spacing(1)
+    .width(Length::Fill)
+    .into();
+    container(
+        Column::with_children(vec![
+            row![
+                container(ui::icon(Icon::Siren, 17.0, ui::DANGER))
+                    .width(Length::Fixed(32.0))
+                    .height(Length::Fixed(32.0))
+                    .center_x(Length::Fixed(32.0))
+                    .center_y(Length::Fixed(32.0))
+                    .style(|_| ui::danger_icon_style()),
+                source_details,
+            ]
+            .spacing(7)
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .into(),
+            row![
+                button(
+                    row![
+                        ui::icon(Icon::LocateFixed, 12.0, ui::PRIMARY),
+                        text("定位事故源").size(12).color(ui::PRIMARY),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::Locate(source_target))
+                .style(ui::ghost_button_style)
+                .padding([3, 1]),
+                button(
+                    row![
+                        ui::icon(Icon::Maximize2, 12.0, ui::PRIMARY),
+                        text("适应范围").size(12).color(ui::PRIMARY),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::FitIncident)
+                .style(ui::ghost_button_style)
+                .padding([3, 1]),
+                space::horizontal(),
+                button(
+                    row![
+                        ui::icon(Icon::X, 12.0, ui::DANGER),
+                        text("清除").size(12).color(ui::DANGER),
+                    ]
+                    .spacing(3)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::ClearIncident)
+                .style(ui::danger_outline_button_style)
+                .padding([3, 2]),
+            ]
+            .spacing(3)
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .into(),
+        ])
+        .spacing(5)
+        .width(Length::Fill),
+    )
+    .padding(9)
+    .width(Length::Fill)
+    .style(|_| ui::soft_group_style())
+    .into()
+}
+
 fn quick_source_button(source: QuickSource) -> Element<'static, Message> {
-    let details = Column::with_children(vec![
+    let endpoints = source.endpoint_pair().map(str::to_owned);
+    let metadata = source.metadata_text();
+    let status_color = ui::status_color(source.status);
+    let mut rows = vec![Row::with_children(vec![
+        ui::icon(Icon::Siren, 13.0, status_color).into(),
         text(source.title)
             .size(13)
             .font(ui::medium_font())
@@ -626,16 +670,22 @@ fn quick_source_button(source: QuickSource) -> Element<'static, Message> {
             .wrapping(Wrapping::WordOrGlyph)
             .width(Length::Fill)
             .into(),
-        text(source.detail)
-            .size(12)
-            .color(ui::status_color(source.status))
-            .wrapping(Wrapping::WordOrGlyph)
-            .width(Length::Fill)
-            .into(),
     ])
-    .spacing(1)
+    .spacing(6)
+    .align_y(Alignment::Center)
     .width(Length::Fill)
-    .clip(true);
+    .clip(true)
+    .into()];
+    if let Some(endpoints) = endpoints {
+        rows.push(
+            text(endpoints)
+                .size(12)
+                .color(status_color)
+                .wrapping(Wrapping::WordOrGlyph)
+                .width(Length::Fill)
+                .into(),
+        );
+    }
     let action = container(
         text("设为源")
             .size(12)
@@ -645,22 +695,34 @@ fn quick_source_button(source: QuickSource) -> Element<'static, Message> {
     .width(Length::Fixed(42.0))
     .center_x(Length::Fixed(42.0))
     .clip(true);
-    let content = Row::with_children(vec![
-        ui::icon(Icon::Siren, 13.0, ui::status_color(source.status)).into(),
-        details.into(),
-        action.into(),
-    ])
-    .spacing(6)
-    .align_y(Alignment::Center)
-    .width(Length::Fill)
-    .clip(true);
-    button(content)
-        .on_press(Message::SetIncidentSource(source.target))
-        .style(ui::list_button_style(false))
-        .padding([5, 6])
+    rows.push(
+        Row::with_children(vec![
+            text(metadata)
+                .size(12)
+                .color(status_color)
+                .wrapping(Wrapping::WordOrGlyph)
+                .width(Length::Fill)
+                .into(),
+            action.into(),
+        ])
+        .spacing(6)
+        .align_y(Alignment::Center)
         .width(Length::Fill)
         .clip(true)
-        .into()
+        .into(),
+    );
+    button(
+        Column::with_children(rows)
+            .spacing(2)
+            .width(Length::Fill)
+            .clip(true),
+    )
+    .on_press(Message::SetIncidentSource(source.target))
+    .style(ui::list_button_style(false))
+    .padding([5, 6])
+    .width(Length::Fill)
+    .clip(true)
+    .into()
 }
 
 fn incident_controls(incident: &super::super::IncidentState) -> Element<'static, Message> {
@@ -1023,7 +1085,7 @@ mod tests {
         build_quick_sources, display_name, group_target_section, incident_controls,
         incident_direction_buttons, incident_radius_buttons, link_depth_label, link_display_name,
         link_endpoint_pair, quick_source_button, quick_source_for_link, selected_source_button,
-        PanelPage, QuickSource, QuickSourceCache,
+        source_summary_card, PanelPage, QuickSource, QuickSourceCache, QuickSourceKind,
     };
     use crate::analysis::{
         FocusTarget, IncidentAnalysis, IncidentDirection, IncidentSource, NetworkSummary, ViewMode,
@@ -1095,38 +1157,68 @@ mod tests {
         }
     }
 
-    fn assert_quick_source_fits(source: QuickSource, width: f32) {
-        let mut row = quick_source_button(source);
+    fn assert_quick_source_fits(source: QuickSource, width: f32) -> (f32, f32) {
+        let is_link = matches!(&source.kind, QuickSourceKind::Link { .. });
+        let mut element = quick_source_button(source);
         let renderer = iced::Renderer::new(crate::ui::ui_font(), 16.0.into());
-        let mut tree = tree::Tree::new(&row);
-        let node = row.as_widget_mut().layout(
+        let mut tree = tree::Tree::new(&element);
+        let node = element.as_widget_mut().layout(
             &mut tree,
             &renderer,
             &layout::Limits::new(Size::ZERO, Size::new(width, 2_000.0)),
         );
         assert!((node.size().width - width).abs() < 0.5);
-        assert!(
-            node.size().height > 48.0,
-            "long quick-source text should wrap instead of staying on one line"
-        );
         let layout = layout::Layout::new(&node);
         assert!(
             layout_max_right(layout) <= width + 0.5,
             "quick-source row overflowed {width}pt"
         );
         let content = layout.children().next().expect("button content");
-        let children = content.children().collect::<Vec<_>>();
-        assert_eq!(children.len(), 3);
-        let source_text = children[1];
-        let action = children[2];
+        let rows = content.children().collect::<Vec<_>>();
+        assert_eq!(rows.len(), if is_link { 3 } else { 2 });
+        let title_row = rows[0].children().collect::<Vec<_>>();
+        assert_eq!(title_row.len(), 2);
+        let title = title_row[1];
         assert!(
-            layout_max_right(source_text) <= action.bounds().x - 5.5,
-            "wrapped source text must leave the fixed action area clear"
+            title.bounds().width >= content.bounds().width - 19.5,
+            "quick-source title must use the width after the alarm icon"
+        );
+        if is_link {
+            let endpoints = rows[1];
+            assert!(endpoints.bounds().width >= content.bounds().width - 0.5);
+        }
+        let metadata_row = rows.last().expect("metadata row");
+        let metadata_row = metadata_row.children().collect::<Vec<_>>();
+        assert_eq!(metadata_row.len(), 2);
+        let metadata = metadata_row[0];
+        let action = metadata_row[1];
+        assert!((action.bounds().width - 42.0).abs() <= 0.5);
+        assert!(
+            metadata.bounds().width >= content.bounds().width - 48.5,
+            "quick-source metadata must use the row left of the fixed action"
+        );
+        assert!(
+            metadata.bounds().height <= action.bounds().height + 0.5,
+            "short source metadata must stay on one line"
+        );
+        let metadata_center = metadata.bounds().y + metadata.bounds().height * 0.5;
+        let action_center = action.bounds().y + action.bounds().height * 0.5;
+        assert!(
+            (metadata_center - action_center).abs() <= 0.5,
+            "metadata and action must share one row"
         );
         assert!(
             action.bounds().x + action.bounds().width
                 <= content.bounds().x + content.bounds().width + 0.5
         );
+        assert!(
+            (action.bounds().x + action.bounds().width
+                - (content.bounds().x + content.bounds().width))
+                .abs()
+                <= 0.5,
+            "source action must sit at the far right of the metadata row"
+        );
+        (node.size().height, title.bounds().height)
     }
 
     fn assert_panel_element_fits(
@@ -1210,11 +1302,14 @@ mod tests {
 
         let quick = quick_source_for_link(&scene, forward).unwrap();
         assert_eq!(quick.title, "Declared forward");
-        assert_eq!(quick.detail, "物理 · Edge B → Edge A · 劣化");
+        assert_eq!(quick.endpoint_pair(), Some("Edge B → Edge A"));
+        assert_eq!(quick.metadata_text(), "物理 · 劣化");
         let quick_sources = build_quick_sources(&scene, &NetworkSummary::from_scene(&scene));
-        assert!(quick_sources.iter().any(|source| source.target
-            == FocusTarget::Link("forward-link".to_owned())
-            && source.detail == "物理 · Edge B → Edge A · 劣化"));
+        assert!(quick_sources.iter().any(|source| {
+            source.target == FocusTarget::Link("forward-link".to_owned())
+                && source.endpoint_pair() == Some("Edge B → Edge A")
+                && source.metadata_text() == "物理 · 劣化"
+        }));
 
         let fallback_link = Link {
             id: "fallback-id".to_owned(),
@@ -1449,22 +1544,81 @@ mod tests {
             })
             .expect("branch-ha degraded link is a quick source");
         assert_eq!(source.title, "AR-01 至 FW-02 备用业务物理链路（劣化）");
+        assert_eq!(source.endpoint_pair(), Some("出口 AR-01 ↔ 安全 FW-02"));
+        assert_eq!(source.metadata_text(), "物理 · 劣化");
         for width in [214.0_f32, 304.0] {
-            assert_quick_source_fits(source.clone(), width);
+            let (_, title_height) = assert_quick_source_fits(source.clone(), width);
+            if width == 304.0 {
+                assert!(
+                    title_height <= 20.0,
+                    "the full link title should fit once action is on the metadata row"
+                );
+            }
         }
 
         let long_ascii = QuickSource {
             target: FocusTarget::Link("long-ascii-source".to_owned()),
-            title:
-                "AR-01_TO_FW-02_BACKUP_BUSINESS_PHYSICAL_LINK_WITH_A_LONG_UNBROKEN_IDENTIFIER"
+            title: "AR-01_TO_FW-02_BACKUP_BUSINESS_PHYSICAL_LINK_WITH_A_LONG_UNBROKEN_IDENTIFIER"
+                .to_owned(),
+            kind: QuickSourceKind::Link {
+                endpoints: "AR-01-CORE-EDGE-PRIMARY-DEVICE → FW-02-CORE-EDGE-BACKUP-DEVICE"
                     .to_owned(),
-            detail:
-                "physical · AR-01-CORE-EDGE-PRIMARY-DEVICE → FW-02-CORE-EDGE-BACKUP-DEVICE · degraded"
-                    .to_owned(),
+                layer: Layer::Physical,
+            },
             status: Status::Degraded,
+            filtered_out: true,
         };
+        assert_eq!(long_ascii.metadata_text(), "筛选外 · 物理 · 劣化");
         for width in [214.0_f32, 304.0] {
-            assert_quick_source_fits(long_ascii.clone(), width);
+            let (height, _) = assert_quick_source_fits(long_ascii.clone(), width);
+            assert!(
+                height > 48.0,
+                "long quick-source text should wrap instead of staying on one line"
+            );
+        }
+
+        let operations = load_pipeline(&fixture_path("operations.topo.json")).unwrap();
+        let node_source = build_quick_sources(
+            &operations.scene,
+            &NetworkSummary::from_scene(&operations.scene),
+        )
+        .into_iter()
+        .find(|source| source.target == FocusTarget::Node("ag-01".to_owned()))
+        .expect("operations anomalous node is a quick source");
+        assert_eq!(node_source.endpoint_pair(), None);
+        assert_eq!(node_source.metadata_text(), "网元 · 劣化");
+        for width in [214.0_f32, 304.0] {
+            assert_quick_source_fits(node_source.clone(), width);
+        }
+    }
+
+    #[test]
+    fn incident_source_card_keeps_title_width_and_actions_together() {
+        let source = IncidentSource::Link("fw-hrp".to_owned());
+        for width in [214.0_f32, 304.0] {
+            let card = source_summary_card(&source, "FW-01 / FW-02 HRP 心跳".to_owned());
+            let node = assert_panel_element_fits(card, width);
+            let layout = layout::Layout::new(&node);
+            let content = layout.children().next().expect("source card content");
+            let rows = content.children().collect::<Vec<_>>();
+            assert_eq!(rows.len(), 2);
+
+            let title_row = rows[0].children().collect::<Vec<_>>();
+            assert_eq!(title_row.len(), 2);
+            let title = title_row[1];
+            assert!(
+                title.bounds().width >= width - 57.5,
+                "source title must use the full width beside the source icon"
+            );
+
+            let action_row = rows[1].children().collect::<Vec<_>>();
+            assert_eq!(action_row.len(), 4);
+            let clear = action_row[3];
+            let content_right = content.bounds().x + content.bounds().width;
+            assert!(
+                (clear.bounds().x + clear.bounds().width - content_right).abs() <= 0.5,
+                "clear action must sit at the far right of the action row"
+            );
         }
     }
 
