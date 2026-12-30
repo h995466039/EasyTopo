@@ -122,6 +122,14 @@ fn canonical_vocabulary_and_labels_cover_required_aliases() {
         ("华为WLAN", "wlan"),
         ("Huawei WLAN", "wlan"),
         ("HuaweiWLAN", "wlan"),
+        ("Huawei Wireless LAN", "wlan"),
+        ("HUAWEI WIRELESS  LAN", "wlan"),
+        ("华为无线局域网", "wlan"),
+        ("华为 无线 局域网", "wlan"),
+        ("华为 WLAN 系统", "wlan"),
+        ("华为WLAN系统", "wlan"),
+        ("华为无线系统", "wlan"),
+        ("华为 无线 系统", "wlan"),
         ("AC", "ac"),
         ("AP", "ap"),
         ("Server", "server"),
@@ -141,6 +149,9 @@ fn canonical_vocabulary_and_labels_cover_required_aliases() {
         "华为 S 系列",
         "华为 FW 管理",
         "华为 WLAN 控制器",
+        "Huawei Wireless LAN Controller",
+        "华为无线局域网接入点",
+        "自定义无线系统",
     ] {
         assert_eq!(canonical_device_type(unsupported), None, "{unsupported}");
     }
@@ -157,12 +168,22 @@ fn canonical_vocabulary_and_labels_cover_required_aliases() {
         "Huawei S",
         "Huawei FW",
         "Huawei WLAN",
+        "Huawei Wireless LAN",
+        "华为无线局域网",
+        "华为 WLAN 系统",
+        "华为无线系统",
     ] {
         assert_eq!(canonical_role(alias), None, "{alias}");
         assert_eq!(canonical_domain(alias), None, "{alias}");
         assert_eq!(canonical_solution(alias), None, "{alias}");
         assert_eq!(canonical_link_kind(alias), None, "{alias}");
     }
+    assert_eq!(device_type_label("Huawei Wireless LAN"), "无线系统 (WLAN)");
+    assert_eq!(role_label("Huawei Wireless LAN"), "Huawei Wireless LAN");
+    assert_eq!(device_type_label("华为无线局域网"), "无线系统 (WLAN)");
+    assert_eq!(role_label("华为无线局域网"), "华为无线局域网");
+    assert_eq!(device_type_label("自定义无线系统"), "自定义无线系统");
+    assert_eq!(role_label("自定义无线系统"), "自定义无线系统");
 
     for (input, expected) in [
         ("Core-Network", "core_network"),
