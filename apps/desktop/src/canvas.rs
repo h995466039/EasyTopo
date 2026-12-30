@@ -15,7 +15,7 @@ use iced::{window, Color, Point, Rectangle, Size};
 use topo_core::{Direction, LinkIndex, NodeIndex, Point as WorldPoint, Status, Tier};
 use topo_render::{
     aggregate_radius_logical, node_radius_logical_for_zoom, node_shape_unit_points, DetailLevel,
-    LinkGeometry, Projection, Scene, TileContentKey, TileCoord, WorldRect,
+    LinkGeometry, LogicalRect, Projection, Scene, TileContentKey, TileCoord, WorldRect,
 };
 
 use crate::analysis::{IncidentAnalysis, IncidentSource};
@@ -231,6 +231,25 @@ struct ImageCanvasProgram {
     model: Arc<CanvasModel>,
 }
 
+fn snap_preview_tile_bounds(
+    logical: LogicalRect,
+    transform: PreviewTransform,
+    dpi_scale: f64,
+) -> Rectangle {
+    let (left, top) = transform.apply(logical.x, logical.y);
+    let (right, bottom) = transform.apply(logical.max_x(), logical.max_y());
+    let left = (left * dpi_scale).round() / dpi_scale;
+    let top = (top * dpi_scale).round() / dpi_scale;
+    let right = (right * dpi_scale).round() / dpi_scale;
+    let bottom = (bottom * dpi_scale).round() / dpi_scale;
+    let left = left as f32;
+    let top = top as f32;
+    let right = right as f32;
+    let bottom = bottom as f32;
+
+    Rectangle::new(Point::new(left, top), Size::new(right - left, bottom - top))
+}
+
 pub fn topology_canvas(model: Arc<CanvasModel>) -> iced::Element<'static, crate::app::Message> {
     let background = iced::widget::container(iced::widget::space())
         .width(iced::Length::Fill)
@@ -319,29 +338,23 @@ impl canvas::Program<crate::app::Message> for ImageCanvasProgram {
         }
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         if let Some(preview) = &self.model.preview {
+            let dpi_scale = preview.base_projection.viewport().dpi_scale;
             for tile in self.model.tiles.iter() {
                 let logical = preview
                     .base_projection
                     .tile_screen_bounds_logical(tile.coord);
-                let (x, y) = preview.transform.apply(logical.x, logical.y);
-                let width = logical.width * preview.transform.scale;
-                let height = logical.height * preview.transform.scale;
-                if x + width >= 0.0
-                    && y + height >= 0.0
-                    && x <= f64::from(bounds.width)
-                    && y <= f64::from(bounds.height)
+                let target = snap_preview_tile_bounds(logical, preview.transform, dpi_scale);
+                if target.x + target.width >= 0.0
+                    && target.y + target.height >= 0.0
+                    && target.x <= bounds.width
+                    && target.y <= bounds.height
                 {
                     let mut image: iced::widget::canvas::Image = (&tile.handle).into();
+                    image.snap = true;
                     if self.model.simplify_gesture {
                         image.filter_method = iced::widget::image::FilterMethod::Nearest;
                     }
-                    frame.draw_image(
-                        Rectangle::new(
-                            Point::new(x as f32, y as f32),
-                            Size::new(width as f32, height as f32),
-                        ),
-                        image,
-                    );
+                    frame.draw_image(target, image);
                 }
             }
         } else {
@@ -8488,5 +8501,94 @@ mod tests {
 
         assert_eq!(select_interaction, mouse::Interaction::Pointer);
         assert_eq!(pan_interaction, mouse::Interaction::Grab);
+    }
+
+    #[test]
+    fn preview_tile_bounds_round_shared_device_pixel_edges() {
+        let expected_x = [44, 364, 684, 1004];
+        let expected_y = [-178, 142, 462, 782];
+
+        for dpi in [1.0_f64, 2.0_f64] {
+            let transform = PreviewTransform {
+                scale: 1.250_000_000_000_000_2,
+                translate_x: 44.0 / dpi,
+                translate_y: -178.0 / dpi,
+            };
+            let tile_size = 256.0 / dpi;
+            let tiles: Vec<Vec<Rectangle>> = (0..4)
+                .map(|row| {
+                    (0..4)
+                        .map(|column| {
+                            snap_preview_tile_bounds(
+                                LogicalRect::new(
+                                    column as f64 * tile_size,
+                                    row as f64 * tile_size,
+                                    tile_size,
+                                    tile_size,
+                                ),
+                                transform,
+                                dpi,
+                            )
+                        })
+                        .collect()
+                })
+                .collect();
+
+            for (column, expected) in expected_x.into_iter().enumerate() {
+                let tile = tiles[0][column];
+                assert_eq!((f64::from(tile.x) * dpi).round() as i32, expected);
+                assert_eq!(
+                    ((f64::from(tile.x) + f64::from(tile.width)) * dpi).round() as i32,
+                    expected + 320
+                );
+            }
+
+            for (row, expected) in expected_y.into_iter().enumerate() {
+                let tile = tiles[row][0];
+                assert_eq!((f64::from(tile.y) * dpi).round() as i32, expected);
+                assert_eq!(
+                    ((f64::from(tile.y) + f64::from(tile.height)) * dpi).round() as i32,
+                    expected + 320
+                );
+            }
+        }
+
+        for dpi in [1.0_f64, 2.0_f64] {
+            let transform = PreviewTransform {
+                scale: 1.37,
+                translate_x: 12.345_67,
+                translate_y: -20.678_9,
+            };
+            let tile_size = 256.0 / dpi;
+
+            for column in -2..8 {
+                let left = snap_preview_tile_bounds(
+                    LogicalRect::new(column as f64 * tile_size, 0.0, tile_size, tile_size),
+                    transform,
+                    dpi,
+                );
+                let right = snap_preview_tile_bounds(
+                    LogicalRect::new((column + 1) as f64 * tile_size, 0.0, tile_size, tile_size),
+                    transform,
+                    dpi,
+                );
+                let shared_left_edge = (f64::from(left.x) + f64::from(left.width)) * dpi;
+                let shared_right_edge = f64::from(right.x) * dpi;
+
+                assert_eq!(shared_left_edge.round(), shared_right_edge.round());
+                assert!((shared_left_edge - shared_right_edge).abs() < 1.0e-3);
+            }
+        }
+
+        let negative_half = snap_preview_tile_bounds(
+            LogicalRect::new(0.0, 0.0, 256.0, 256.0),
+            PreviewTransform {
+                scale: 1.0,
+                translate_x: -178.5,
+                translate_y: 0.0,
+            },
+            1.0,
+        );
+        assert_eq!(negative_half.x, -179.0);
     }
 }

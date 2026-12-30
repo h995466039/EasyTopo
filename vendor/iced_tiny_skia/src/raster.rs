@@ -53,11 +53,77 @@ impl Pipeline {
         clip_mask: Option<&tiny_skia::Mask>,
         clip_bounds: Rectangle,
     ) {
+        self.draw_with_snap(
+            handle,
+            filter_method,
+            bounds,
+            opacity,
+            pixels,
+            transform,
+            clip_mask,
+            clip_bounds,
+            false,
+        );
+    }
+
+    pub(crate) fn draw_snapped(
+        &mut self,
+        handle: &raster::Handle,
+        filter_method: raster::FilterMethod,
+        bounds: Rectangle,
+        opacity: f32,
+        pixels: &mut tiny_skia::PixmapMut<'_>,
+        transform: tiny_skia::Transform,
+        clip_mask: Option<&tiny_skia::Mask>,
+        clip_bounds: Rectangle,
+    ) {
+        self.draw_with_snap(
+            handle,
+            filter_method,
+            bounds,
+            opacity,
+            pixels,
+            transform,
+            clip_mask,
+            clip_bounds,
+            true,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_with_snap(
+        &mut self,
+        handle: &raster::Handle,
+        filter_method: raster::FilterMethod,
+        bounds: Rectangle,
+        opacity: f32,
+        pixels: &mut tiny_skia::PixmapMut<'_>,
+        transform: tiny_skia::Transform,
+        clip_mask: Option<&tiny_skia::Mask>,
+        clip_bounds: Rectangle,
+        snap: bool,
+    ) {
         let mut cache = self.cache.borrow_mut();
 
         let Ok(image) = cache.allocate(handle) else {
             return;
         };
+
+        if snap
+            && image.opaque
+            && opacity == 1.0
+            && filter_method == raster::FilterMethod::Nearest
+            && try_draw_snapped_nearest_opaque(
+                image.pixmap,
+                pixels,
+                bounds,
+                transform,
+                clip_mask,
+                clip_bounds,
+            )
+        {
+            return;
+        }
 
         let width_scale = bounds.width / image.pixmap.width() as f32;
         let height_scale = bounds.height / image.pixmap.height() as f32;
@@ -212,6 +278,134 @@ struct Entry {
     height: u32,
     pixels: Vec<u32>,
     opaque: bool,
+}
+
+fn try_draw_snapped_nearest_opaque(
+    source: tiny_skia::PixmapRef<'_>,
+    pixels: &mut tiny_skia::PixmapMut<'_>,
+    bounds: Rectangle,
+    transform: tiny_skia::Transform,
+    clip_mask: Option<&tiny_skia::Mask>,
+    clip_bounds: Rectangle,
+) -> bool {
+    let Some((left, top, right, bottom)) =
+        snapped_device_bounds(bounds, transform)
+    else {
+        return false;
+    };
+
+    let Some(target_width) = right.checked_sub(left) else {
+        return false;
+    };
+    let Some(target_height) = bottom.checked_sub(top) else {
+        return false;
+    };
+
+    if target_width <= 0 || target_height <= 0 {
+        return true;
+    }
+
+    if clip_mask.is_none()
+        && !snapped_bounds_within_clip(left, top, right, bottom, clip_bounds)
+    {
+        return false;
+    }
+
+    if target_width == source.width() as i32
+        && target_height == source.height() as i32
+    {
+        return try_copy_opaque(
+            source,
+            pixels,
+            0.0,
+            0.0,
+            tiny_skia::Transform::from_translate(left as f32, top as f32),
+            clip_mask,
+            clip_bounds,
+        );
+    }
+
+    let snapped_transform = tiny_skia::Transform {
+        sx: target_width as f32 / source.width() as f32,
+        kx: 0.0,
+        ky: 0.0,
+        sy: target_height as f32 / source.height() as f32,
+        tx: left as f32,
+        ty: top as f32,
+    };
+
+    try_scale_nearest_opaque(
+        source,
+        pixels,
+        0,
+        0,
+        snapped_transform,
+        clip_mask,
+        clip_bounds,
+    )
+}
+
+fn snapped_device_bounds(
+    bounds: Rectangle,
+    transform: tiny_skia::Transform,
+) -> Option<(i32, i32, i32, i32)> {
+    if !bounds.x.is_finite()
+        || !bounds.y.is_finite()
+        || !bounds.width.is_finite()
+        || !bounds.height.is_finite()
+        || bounds.width <= 0.0
+        || bounds.height <= 0.0
+        || !transform.is_finite()
+        || transform.sx <= 0.0
+        || transform.sy <= 0.0
+        || transform.kx != 0.0
+        || transform.ky != 0.0
+    {
+        return None;
+    }
+
+    let mut top_left = tiny_skia::Point::from_xy(bounds.x, bounds.y);
+    let mut bottom_right = tiny_skia::Point::from_xy(
+        bounds.x + bounds.width,
+        bounds.y + bounds.height,
+    );
+    transform.map_point(&mut top_left);
+    transform.map_point(&mut bottom_right);
+
+    Some((
+        snapped_device_edge(top_left.x)?,
+        snapped_device_edge(top_left.y)?,
+        snapped_device_edge(bottom_right.x)?,
+        snapped_device_edge(bottom_right.y)?,
+    ))
+}
+
+fn snapped_device_edge(value: f32) -> Option<i32> {
+    if !value.is_finite() || value.abs() > EXACT_RASTER_COORD_LIMIT {
+        return None;
+    }
+
+    Some(value.round() as i32)
+}
+
+fn snapped_bounds_within_clip(
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    clip_bounds: Rectangle,
+) -> bool {
+    if clip_bounds == Rectangle::INFINITE {
+        return true;
+    }
+
+    let clip_right = clip_bounds.x + clip_bounds.width;
+    let clip_bottom = clip_bounds.y + clip_bounds.height;
+
+    left as f32 >= clip_bounds.x
+        && top as f32 >= clip_bounds.y
+        && right as f32 <= clip_right
+        && bottom as f32 <= clip_bottom
 }
 
 fn try_copy_opaque(
@@ -1648,5 +1842,520 @@ mod tests {
             Some(&wrong_size_mask),
             fractional_bounds,
         ));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_pipeline(
+        source_width: u32,
+        source_height: u32,
+        source: &[u8],
+        destination_width: u32,
+        destination_height: u32,
+        bounds: Rectangle,
+        opacity: f32,
+        transform: tiny_skia::Transform,
+        clip: Option<(&tiny_skia::Mask, Rectangle)>,
+        filter_method: raster::FilterMethod,
+        snap: bool,
+    ) -> Vec<u8> {
+        let handle = image::Handle::from_rgba(
+            source_width,
+            source_height,
+            source.to_vec(),
+        );
+        let mut pipeline = Pipeline::new();
+        let mut pixels = destination(destination_width, destination_height);
+        let mut target = tiny_skia::PixmapMut::from_bytes(
+            bytemuck::cast_slice_mut(&mut pixels),
+            destination_width,
+            destination_height,
+        )
+        .unwrap();
+
+        if snap {
+            pipeline.draw_snapped(
+                &handle,
+                filter_method,
+                bounds,
+                opacity,
+                &mut target,
+                transform,
+                clip.map(|(mask, _)| mask),
+                clip.map(|(_, bounds)| bounds)
+                    .unwrap_or(Rectangle::INFINITE),
+            );
+        } else {
+            pipeline.draw(
+                &handle,
+                filter_method,
+                bounds,
+                opacity,
+                &mut target,
+                transform,
+                clip.map(|(mask, _)| mask),
+                clip.map(|(_, bounds)| bounds)
+                    .unwrap_or(Rectangle::INFINITE),
+            );
+        }
+
+        pixels
+    }
+
+    fn snapped_reference_draw(
+        source: &[u8],
+        source_width: u32,
+        source_height: u32,
+        destination_width: u32,
+        destination_height: u32,
+        bounds: (i32, i32, i32, i32),
+        clip: Option<(i32, i32, i32, i32)>,
+    ) -> Vec<u8> {
+        let (left, top, right, bottom) = bounds;
+        let mut pixels = destination(destination_width, destination_height);
+        let source_pixels = premultiplied_source(source);
+        let source_bytes: &[u8] = bytemuck::cast_slice(&source_pixels);
+        let mut visible_left = left.max(0);
+        let mut visible_top = top.max(0);
+        let mut visible_right = right.min(destination_width as i32);
+        let mut visible_bottom = bottom.min(destination_height as i32);
+
+        if let Some((clip_left, clip_top, clip_right, clip_bottom)) = clip {
+            visible_left = visible_left.max(clip_left);
+            visible_top = visible_top.max(clip_top);
+            visible_right = visible_right.min(clip_right);
+            visible_bottom = visible_bottom.min(clip_bottom);
+        }
+
+        let target_width = f64::from(right - left);
+        let target_height = f64::from(bottom - top);
+
+        for y in visible_top..visible_bottom {
+            let source_y = (((f64::from(y) + 0.5 - f64::from(top))
+                * f64::from(source_height)
+                / target_height)
+                .floor() as usize)
+                .min(source_height as usize - 1);
+
+            for x in visible_left..visible_right {
+                let source_x = (((f64::from(x) + 0.5 - f64::from(left))
+                    * f64::from(source_width)
+                    / target_width)
+                    .floor() as usize)
+                    .min(source_width as usize - 1);
+                let source_start =
+                    (source_y * source_width as usize + source_x) * 4;
+                let destination_start =
+                    (y as usize * destination_width as usize + x as usize) * 4;
+                pixels[destination_start..destination_start + 4]
+                    .copy_from_slice(
+                        &source_bytes[source_start..source_start + 4],
+                    );
+            }
+        }
+
+        pixels
+    }
+
+    fn assert_snap_fallback_matches(
+        source_width: u32,
+        source_height: u32,
+        source: &[u8],
+        destination_width: u32,
+        destination_height: u32,
+        bounds: Rectangle,
+        opacity: f32,
+        transform: tiny_skia::Transform,
+        clip: Option<(&tiny_skia::Mask, Rectangle)>,
+        filter_method: raster::FilterMethod,
+    ) {
+        let generic = run_pipeline(
+            source_width,
+            source_height,
+            source,
+            destination_width,
+            destination_height,
+            bounds,
+            opacity,
+            transform,
+            clip,
+            filter_method,
+            false,
+        );
+        let snapped = run_pipeline(
+            source_width,
+            source_height,
+            source,
+            destination_width,
+            destination_height,
+            bounds,
+            opacity,
+            transform,
+            clip,
+            filter_method,
+            true,
+        );
+
+        assert_eq!(snapped, generic);
+    }
+
+    #[test]
+    fn snapped_nearest_matches_half_open_oracle_across_dpi_and_scales() {
+        let source_width = 13;
+        let source_height = 9;
+        let source = opaque_source(source_width, source_height);
+        let destination_width = 22;
+        let destination_height = 16;
+        let cases = [
+            ((-3, -2, 4, 3), (1, 0, 4, 2)),
+            ((2, -3, 9, 2), (3, 0, 6, 2)),
+            ((1, 1, 18, 12), (3, 2, 22, 16)),
+            ((-2, -1, 11, 8), (0, 0, 22, 16)),
+        ];
+
+        for dpi in [1.0_f32, 2.0_f32] {
+            for (bounds, clip) in cases {
+                let (left, top, right, bottom) = bounds;
+                let logical = Rectangle::new(
+                    Point::new(left as f32 / dpi, top as f32 / dpi),
+                    Size::new(
+                        (right - left) as f32 / dpi,
+                        (bottom - top) as f32 / dpi,
+                    ),
+                );
+                let clip_bounds = Rectangle::new(
+                    Point::new(clip.0 as f32, clip.1 as f32),
+                    Size::new(
+                        (clip.2 - clip.0) as f32,
+                        (clip.3 - clip.1) as f32,
+                    ),
+                );
+                let clip_mask = reference_mask(
+                    destination_width,
+                    destination_height,
+                    clip_bounds,
+                );
+                let expected = snapped_reference_draw(
+                    &source,
+                    source_width,
+                    source_height,
+                    destination_width,
+                    destination_height,
+                    bounds,
+                    Some(clip),
+                );
+                let actual = run_pipeline(
+                    source_width,
+                    source_height,
+                    &source,
+                    destination_width,
+                    destination_height,
+                    logical,
+                    1.0,
+                    tiny_skia::Transform::from_scale(dpi, dpi),
+                    Some((&clip_mask, clip_bounds)),
+                    raster::FilterMethod::Nearest,
+                    true,
+                );
+
+                assert_eq!(
+                    actual, expected,
+                    "snapped draw mismatch at {dpi}x for {bounds:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn snapped_nearest_eliminates_real_two_row_preview_overlap_in_any_order() {
+        let destination_width = 904;
+        let destination_height = 820;
+        let background = [10_u8, 20, 30, 255];
+        let clip_bounds =
+            Rectangle::new(Point::new(232.0, 52.0), Size::new(672.0, 768.0));
+        let physical_bounds = [(44.0_f32, -178.0_f32), (44.0, 142.0)];
+
+        let render = |dpi: f32, snap: bool, reverse: bool| {
+            let handles = [
+                image::Handle::from_rgba(
+                    256,
+                    256,
+                    [255_u8, 0, 0, 255].repeat(256 * 256),
+                ),
+                image::Handle::from_rgba(
+                    256,
+                    256,
+                    [0_u8, 0, 255, 255].repeat(256 * 256),
+                ),
+            ];
+            let clip_mask = reference_mask(
+                destination_width,
+                destination_height,
+                clip_bounds,
+            );
+            let mut pixels = background
+                .repeat((destination_width * destination_height) as usize);
+            let mut target = tiny_skia::PixmapMut::from_bytes(
+                bytemuck::cast_slice_mut(&mut pixels),
+                destination_width,
+                destination_height,
+            )
+            .unwrap();
+            let mut pipeline = Pipeline::new();
+            let order = if reverse { [1, 0] } else { [0, 1] };
+            let transform = tiny_skia::Transform::from_scale(dpi, dpi);
+
+            for index in order {
+                let (x, y) = physical_bounds[index];
+                let bounds = Rectangle::new(
+                    Point::new(x / dpi, y / dpi),
+                    Size::new(320.0 / dpi, 320.0 / dpi),
+                );
+
+                if snap {
+                    pipeline.draw_snapped(
+                        &handles[index],
+                        raster::FilterMethod::Nearest,
+                        bounds,
+                        1.0,
+                        &mut target,
+                        transform,
+                        Some(&clip_mask),
+                        clip_bounds,
+                    );
+                } else {
+                    pipeline.draw(
+                        &handles[index],
+                        raster::FilterMethod::Nearest,
+                        bounds,
+                        1.0,
+                        &mut target,
+                        transform,
+                        Some(&clip_mask),
+                        clip_bounds,
+                    );
+                }
+            }
+
+            pixels
+        };
+
+        for dpi in [1.0_f32, 2.0_f32] {
+            let legacy_forward = render(dpi, false, false);
+            let legacy_reverse = render(dpi, false, true);
+            let mut changed = Vec::new();
+
+            for y in 0..destination_height {
+                for x in 0..destination_width {
+                    let offset = ((y * destination_width + x) * 4) as usize;
+                    if legacy_forward[offset..offset + 4]
+                        != legacy_reverse[offset..offset + 4]
+                    {
+                        changed.push((x, y));
+                    }
+                }
+            }
+
+            assert_eq!(changed.len(), 264);
+            assert!(changed.iter().all(|&(x, y)| {
+                (232..364).contains(&x) && (141..143).contains(&y)
+            }));
+
+            let forward = render(dpi, true, false);
+            let reverse = render(dpi, true, true);
+            assert_eq!(forward, reverse);
+
+            let pixel = |x: u32, y: u32| {
+                let offset = ((y * destination_width + x) * 4) as usize;
+                &forward[offset..offset + 4]
+            };
+            assert_eq!(pixel(300, 51), background);
+            assert_eq!(pixel(300, 52), pixel(300, 140));
+            assert_eq!(pixel(300, 141), pixel(300, 140));
+            assert_eq!(pixel(300, 142), pixel(300, 461));
+            assert_ne!(pixel(300, 141), pixel(300, 142));
+            assert_eq!(pixel(300, 462), background);
+            assert_eq!(pixel(231, 100), background);
+            assert_eq!(pixel(232, 100), pixel(300, 100));
+            assert_eq!(pixel(363, 100), pixel(300, 100));
+            assert_eq!(pixel(364, 100), background);
+        }
+    }
+
+    #[test]
+    fn snapped_edges_round_shared_boundaries_and_collapse_empty_tiles() {
+        let identity = tiny_skia::Transform::identity();
+        let bounds = |x, y, width, height| {
+            Rectangle::new(Point::new(x, y), Size::new(width, height))
+        };
+
+        assert_eq!(
+            snapped_device_bounds(bounds(0.49, -1.5, 1.02, 2.0), identity),
+            Some((0, -2, 2, 1))
+        );
+        assert_eq!(
+            snapped_device_bounds(bounds(-0.51, 0.49, 1.02, 0.02), identity),
+            Some((-1, 0, 1, 1))
+        );
+        assert_eq!(
+            snapped_device_bounds(bounds(-2.5, -1.5, 4.0, 2.0), identity),
+            Some((-3, -2, 2, 1))
+        );
+        assert_eq!(snapped_device_edge(-0.5), Some(-1));
+        assert_eq!(snapped_device_edge(0.49), Some(0));
+        assert_eq!(snapped_device_edge(0.5), Some(1));
+        assert_eq!(
+            snapped_device_bounds(
+                bounds(0.0, 0.0, 2.0, 2.0),
+                tiny_skia::Transform::from_rotate(10.0),
+            ),
+            None
+        );
+        assert_eq!(
+            snapped_device_bounds(
+                bounds(0.0, 0.0, 2.0, 2.0),
+                tiny_skia::Transform::from_scale(0.0, 1.0),
+            ),
+            None
+        );
+        assert!(snapped_bounds_within_clip(0, 0, 10, 7, Rectangle::INFINITE));
+        assert!(snapped_bounds_within_clip(
+            0,
+            0,
+            10,
+            7,
+            bounds(0.0, 0.0, 12.0, 8.0)
+        ));
+        assert!(!snapped_bounds_within_clip(
+            0,
+            0,
+            10,
+            7,
+            bounds(0.0, 0.0, 9.75, 6.75)
+        ));
+
+        let background = destination(5, 5);
+        let source = opaque_source(2, 2);
+        let mut actual = background.clone();
+        let mut target = tiny_skia::PixmapMut::from_bytes(
+            bytemuck::cast_slice_mut(&mut actual),
+            5,
+            5,
+        )
+        .unwrap();
+        let mut pipeline = Pipeline::new();
+        pipeline.draw_snapped(
+            &image::Handle::from_rgba(2, 2, source),
+            raster::FilterMethod::Nearest,
+            bounds(0.6, 0.6, 0.2, 0.2),
+            1.0,
+            &mut target,
+            identity,
+            None,
+            Rectangle::INFINITE,
+        );
+
+        assert_eq!(actual, background);
+    }
+
+    #[test]
+    fn snapped_nearest_falls_back_for_unsupported_paths_and_extremes() {
+        let opaque = opaque_source(5, 4);
+        let translucent = translucent_source(5, 4);
+        let bounds =
+            Rectangle::new(Point::new(1.25, -1.5), Size::new(12.5, 10.0));
+        let identity = tiny_skia::Transform::identity();
+        let fractional_clip_bounds =
+            Rectangle::new(Point::new(1.5, 1.25), Size::new(8.25, 6.5));
+        let fractional_clip = reference_mask(24, 20, fractional_clip_bounds);
+
+        assert_snap_fallback_matches(
+            5,
+            4,
+            &opaque,
+            24,
+            20,
+            bounds,
+            1.0,
+            identity,
+            None,
+            raster::FilterMethod::Linear,
+        );
+        assert_snap_fallback_matches(
+            5,
+            4,
+            &opaque,
+            24,
+            20,
+            bounds,
+            0.5,
+            identity,
+            None,
+            raster::FilterMethod::Nearest,
+        );
+        assert_snap_fallback_matches(
+            5,
+            4,
+            &opaque,
+            24,
+            20,
+            bounds,
+            1.0,
+            tiny_skia::Transform::from_rotate_at(17.0, 2.5, 3.5),
+            None,
+            raster::FilterMethod::Nearest,
+        );
+        assert_snap_fallback_matches(
+            5,
+            4,
+            &translucent,
+            24,
+            20,
+            bounds,
+            1.0,
+            identity,
+            None,
+            raster::FilterMethod::Nearest,
+        );
+        assert_snap_fallback_matches(
+            5,
+            4,
+            &opaque,
+            24,
+            20,
+            bounds,
+            1.0,
+            identity,
+            Some((&fractional_clip, fractional_clip_bounds)),
+            raster::FilterMethod::Nearest,
+        );
+        assert_snap_fallback_matches(
+            5,
+            4,
+            &opaque,
+            24,
+            20,
+            Rectangle::new(
+                Point::new(EXACT_RASTER_COORD_LIMIT + 1.0, 0.0),
+                Size::new(5.0, 4.0),
+            ),
+            1.0,
+            identity,
+            None,
+            raster::FilterMethod::Nearest,
+        );
+
+        let wide_destination = MAX_DRAW_TILER_DIMENSION + 1;
+        assert_snap_fallback_matches(
+            2,
+            2,
+            &opaque_source(2, 2),
+            wide_destination,
+            1,
+            Rectangle::new(Point::new(1.0, 0.0), Size::new(4.0, 1.0)),
+            1.0,
+            identity,
+            None,
+            raster::FilterMethod::Nearest,
+        );
     }
 }
