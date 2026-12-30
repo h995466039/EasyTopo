@@ -4,15 +4,17 @@ use std::rc::Rc;
 
 use iced::widget::{button, container, row};
 use iced::{Alignment, Element, Length};
-use topo_core::{AdjacencyDirection, Layer, NodeIndex};
+use topo_core::{AdjacencyDirection, Layer, LayerMask, NodeIndex};
 use topo_render::Scene;
 
 use super::{
     layer_label_cn, link_icon, muted_note, object_header, overview_stat, pager_row, section_line,
     view_label, AppState, Message, PanelPage,
 };
+#[cfg(test)]
+use crate::analysis::ViewMode;
 use crate::analysis::{
-    FocusTarget, ParallelLinkGroup, RelationDirectory, RelationItem, RelationSection, ViewMode,
+    FocusTarget, ParallelLinkGroup, RelationDirectory, RelationItem, RelationSection,
 };
 use crate::icons::Icon;
 use crate::ui;
@@ -39,7 +41,8 @@ struct CacheKey {
     scene: usize,
     snapshot_digest: u64,
     target: FocusTarget,
-    view: ViewMode,
+    layers: LayerMask,
+    link_plane: Option<String>,
 }
 
 #[derive(Default)]
@@ -100,7 +103,8 @@ impl RelationCache {
             scene: scene as *const Scene as usize,
             snapshot_digest: scene.snapshot_digest(),
             target: target.clone(),
-            view,
+            layers: view.layer_mask(),
+            link_plane: None,
         };
         let mut inner = self.inner.borrow_mut();
         inner.ensure(scene, key)
@@ -118,7 +122,12 @@ impl RelationCacheInner {
             if !std::mem::take(&mut self.preserve_pages_once) {
                 self.pages.clear();
             }
-            let directory = RelationDirectory::for_view(scene, &key.target, key.view);
+            let directory = RelationDirectory::for_layers(
+                scene,
+                &key.target,
+                key.layers,
+                key.link_plane.as_deref(),
+            );
             #[cfg(test)]
             {
                 self.builds += 1;
@@ -144,7 +153,8 @@ pub(super) fn panel(state: &AppState) -> Element<'static, Message> {
                     scene: scene as *const Scene as usize,
                     snapshot_digest: scene.snapshot_digest(),
                     target: target.clone(),
-                    view: state.view_mode,
+                    layers: state.layers,
+                    link_plane: state.link_plane.clone(),
                 },
             ) {
                 return muted_note("对象已不在当前场景中");
@@ -541,7 +551,7 @@ mod tests {
     use iced::Size;
     use serde_json::json;
     use std::path::PathBuf;
-    use topo_core::{Limits, Point};
+    use topo_core::{LayerMask, Limits, Point};
     use topo_render::Scene;
 
     fn fixture_path(file: &str) -> PathBuf {
@@ -554,6 +564,23 @@ mod tests {
         crate::pipeline::load_pipeline(&fixture_path(file))
             .unwrap()
             .scene
+    }
+
+    fn ensure_filtered(
+        cache: &RelationCache,
+        scene: &Scene,
+        target: &FocusTarget,
+        layers: LayerMask,
+        link_plane: Option<&str>,
+    ) -> bool {
+        let key = super::CacheKey {
+            scene: scene as *const Scene as usize,
+            snapshot_digest: scene.snapshot_digest(),
+            target: target.clone(),
+            layers,
+            link_plane: link_plane.map(str::to_owned),
+        };
+        cache.inner.borrow_mut().ensure(scene, key)
     }
 
     #[test]
@@ -594,6 +621,69 @@ mod tests {
         ));
         assert_eq!(cache.builds(), 4);
         assert_eq!(cache.page(super::PanelPage::RelationDirect), 0);
+    }
+
+    #[test]
+    fn cache_key_separates_planes_and_layer_masks_without_changing_target() {
+        let operations = fixture_scene("operations.topo.json");
+        let cache = RelationCache::default();
+        let target = FocusTarget::Node("ag-01".to_owned());
+        let all_layers = ViewMode::Comprehensive.layer_mask();
+        let physical_l2 = ViewMode::PhysicalL2.layer_mask();
+
+        assert!(ensure_filtered(
+            &cache,
+            &operations,
+            &target,
+            all_layers,
+            None
+        ));
+        assert_eq!(cache.builds(), 1);
+        assert!(ensure_filtered(
+            &cache,
+            &operations,
+            &target,
+            all_layers,
+            None
+        ));
+        assert_eq!(cache.builds(), 1);
+        cache.set_page(super::PanelPage::RelationDirect, 2);
+
+        assert!(ensure_filtered(
+            &cache,
+            &operations,
+            &target,
+            all_layers,
+            Some("underlay")
+        ));
+        assert_eq!(cache.builds(), 2);
+        assert_eq!(cache.page(super::PanelPage::RelationDirect), 0);
+
+        assert!(ensure_filtered(
+            &cache,
+            &operations,
+            &target,
+            all_layers,
+            Some("overlay")
+        ));
+        assert_eq!(cache.builds(), 3);
+
+        assert!(ensure_filtered(
+            &cache,
+            &operations,
+            &target,
+            physical_l2,
+            Some("overlay")
+        ));
+        assert_eq!(cache.builds(), 4);
+        assert!(ensure_filtered(
+            &cache,
+            &operations,
+            &target,
+            physical_l2,
+            Some("overlay")
+        ));
+        assert_eq!(cache.builds(), 4);
     }
 
     #[test]

@@ -243,6 +243,77 @@ fn layer_plane_scene() -> Scene {
 }
 
 #[test]
+fn view_modes_cover_all_seven_nonempty_layer_combinations_and_keep_five_presets() {
+    assert_eq!(ViewMode::PRESETS.len(), 5);
+    assert_eq!(ViewMode::ALL.len(), 7);
+    assert_eq!(&ViewMode::ALL[..5], &ViewMode::PRESETS);
+
+    let mut mapped = std::collections::HashSet::new();
+    for view in ViewMode::ALL {
+        assert_eq!(ViewMode::from_layer_mask(view.layer_mask()), Some(view));
+        assert!(!view.layer_mask().is_empty());
+        assert!(mapped.insert(view.layer_mask().bits()));
+        assert_eq!(view.index(), view as usize);
+    }
+    assert_eq!(mapped.len(), 7);
+    assert_eq!(
+        ViewMode::from_layer_mask(LayerMask::empty()),
+        None,
+        "the filter UI must not map an empty layer set to a view"
+    );
+}
+
+#[test]
+fn plane_buckets_precompute_global_and_per_layer_counts() {
+    let scene = layer_plane_scene();
+    let summary = crate::analysis::NetworkSummary::from_scene(&scene);
+    let underlay = summary.datacom.plane("underlay").unwrap();
+    assert_eq!(underlay.count, 4);
+    assert_eq!(underlay.layer_counts, [2, 2, 0]);
+    assert_eq!(
+        underlay.count_for_layers(LayerMask::from_bits(LayerMask::PHYSICAL_BIT)),
+        2
+    );
+    assert_eq!(
+        underlay.count_for_layers(LayerMask::from_bits(LayerMask::L2_BIT)),
+        2
+    );
+    assert_eq!(
+        underlay.count_for_layers(LayerMask::from_bits(
+            LayerMask::PHYSICAL_BIT | LayerMask::L2_BIT
+        )),
+        4
+    );
+    assert_eq!(
+        underlay.count_for_layers(LayerMask::from_bits(
+            LayerMask::PHYSICAL_BIT | LayerMask::L3_BIT
+        )),
+        2
+    );
+
+    let overlay = summary.datacom.plane("overlay").unwrap();
+    assert_eq!(overlay.count, 2);
+    assert_eq!(overlay.layer_counts, [0, 0, 2]);
+    assert_eq!(
+        overlay.count_for_layers(LayerMask::from_bits(LayerMask::L2_BIT)),
+        0
+    );
+    let custom = summary.datacom.plane("tenant-a").unwrap();
+    assert_eq!(custom.layer_counts, [1, 0, 0]);
+    assert_eq!(
+        summary
+            .datacom
+            .planes
+            .iter()
+            .map(|bucket| bucket.count_for_layers(LayerMask::from_bits(
+                LayerMask::PHYSICAL_BIT | LayerMask::L2_BIT | LayerMask::L3_BIT
+            )))
+            .sum::<usize>(),
+        7
+    );
+}
+
+#[test]
 fn link_visibility_matches_projection_for_every_layer_and_plane_filter() {
     let scene = layer_plane_scene();
     let snapshot = scene.snapshot();
@@ -518,6 +589,27 @@ fn filtered_incident_keeps_declared_cross_plane_support_outside_bfs() {
 fn evpn_and_branch_plane_filters_preserve_control_and_peer_link_facts() {
     let evpn = fixture_scene("evpn-fabric.topo.json");
     let all_layers = LayerMask::from_bits(0b111);
+    let underlay_spine = link_index(&evpn, "dc-spine-a-leaf-a");
+    let overlay_vtep = link_index(&evpn, "dc-overlay-vtep-a");
+    let underlay_incident = IncidentAnalysis::compute_filtered(
+        &evpn,
+        IncidentSource::Link("dc-spine-a-leaf-a".to_owned()),
+        1,
+        IncidentDirection::Both,
+        LayerMask::from_bits(LayerMask::PHYSICAL_BIT),
+        Some("underlay"),
+    )
+    .unwrap();
+    assert!(underlay_incident.affected_links.contains(&underlay_spine));
+    assert!(underlay_incident.support_links.contains(&overlay_vtep));
+    assert!(underlay_incident
+        .affected_business_links
+        .contains(&overlay_vtep));
+    assert!(!underlay_incident.neighborhood_links.contains(&overlay_vtep));
+    assert_eq!(
+        underlay_incident.support_depths[overlay_vtep as usize],
+        Some(1)
+    );
     let keepalive_phy = link_index(&evpn, "dc-keepalive-phy");
     let management = IncidentAnalysis::compute_filtered(
         &evpn,

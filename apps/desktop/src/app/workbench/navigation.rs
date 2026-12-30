@@ -130,6 +130,7 @@ impl AppState {
             right_tab: self.right_tab,
             view_mode: self.view_mode,
             layers: self.layers,
+            link_plane: self.link_plane.clone(),
             selection: self.selection.clone(),
             selection_sources: self.selection_sources.clone(),
             camera: self.camera,
@@ -147,6 +148,8 @@ impl AppState {
         if hidden_in_current_layers {
             self.view_mode = super::super::ViewMode::Comprehensive;
             self.layers = self.view_mode.layer_mask();
+            self.link_plane = None;
+            self.tile_pool.cancel_all();
             self.hover = crate::canvas::Hover::None;
             if self.incident.is_some() {
                 self.recompute_incident();
@@ -913,8 +916,11 @@ mod tests {
         );
         assert_eq!(state.workbench.page(PanelPage::NavigationRoles), 1);
 
+        state.set_link_plane(Some("control".to_owned()));
         state.set_view(ViewMode::L3);
         let layers_before = state.layers;
+        let plane_before = state.link_plane.clone();
+        assert_eq!(plane_before.as_deref(), Some("control"));
         let camera_before = state.camera.unwrap();
         let access_index = (0..state.workbench.navigation_row_count())
             .find(|index| {
@@ -926,6 +932,7 @@ mod tests {
             .expect("access role row");
         let _ = update(&mut state, Message::SelectNavigationBucket(access_index));
         assert_eq!(state.view_mode, ViewMode::Comprehensive);
+        assert_eq!(state.link_plane, None);
         assert_eq!(selected_ids(&state), HashSet::from(["n06".to_owned()]));
         assert_ne!(state.camera, Some(camera_before));
 
@@ -933,6 +940,7 @@ mod tests {
         assert_eq!(state.selection, Selection::None);
         assert_eq!(state.view_mode, ViewMode::L3);
         assert_eq!(state.layers, layers_before);
+        assert_eq!(state.link_plane, plane_before);
         assert_eq!(state.camera, Some(camera_before));
     }
 

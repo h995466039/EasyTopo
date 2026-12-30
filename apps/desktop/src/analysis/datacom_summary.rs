@@ -6,7 +6,7 @@ use topo_core::{
         redundancy_mode_label, role_label, solution_label, topology_label, Datacom, DeviceCategory,
         LevelSource,
     },
-    LinkIndex, NodeIndex, PortIndex,
+    LayerMask, LinkIndex, NodeIndex, PortIndex,
 };
 use topo_render::Scene;
 
@@ -45,7 +45,18 @@ pub struct DatacomPlaneBucket {
     pub plane: Option<String>,
     pub label: String,
     pub count: usize,
+    pub layer_counts: [usize; 3],
     pub links: Vec<LinkIndex>,
+}
+
+impl DatacomPlaneBucket {
+    #[must_use]
+    pub fn count_for_layers(&self, layers: LayerMask) -> usize {
+        layers
+            .iter()
+            .map(|layer| self.layer_counts[layer.slot()])
+            .sum()
+    }
 }
 
 /// Cached, read-only view of declared `cn.easytopo.datacom` facts.
@@ -274,9 +285,14 @@ fn plane_buckets(scene: &Scene) -> Vec<DatacomPlaneBucket> {
         .map(|(plane, mut links)| {
             links.sort_unstable();
             links.dedup();
+            let mut layer_counts = [0usize; 3];
+            for &link in &links {
+                layer_counts[scene.snapshot().links[link as usize].layer.slot()] += 1;
+            }
             DatacomPlaneBucket {
                 label: plane_label(&plane),
                 count: links.len(),
+                layer_counts,
                 plane: Some(plane),
                 links,
             }

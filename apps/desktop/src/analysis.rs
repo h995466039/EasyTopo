@@ -27,15 +27,26 @@ pub enum ViewMode {
     L2,
     L3,
     Logical,
+    PhysicalL2,
+    PhysicalL3,
 }
 
 impl ViewMode {
-    pub const ALL: [Self; 5] = [
+    pub const PRESETS: [Self; 5] = [
         Self::Comprehensive,
         Self::Physical,
         Self::L2,
         Self::L3,
         Self::Logical,
+    ];
+    pub const ALL: [Self; 7] = [
+        Self::Comprehensive,
+        Self::Physical,
+        Self::L2,
+        Self::L3,
+        Self::Logical,
+        Self::PhysicalL2,
+        Self::PhysicalL3,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -45,6 +56,8 @@ impl ViewMode {
             Self::L2 => "L2",
             Self::L3 => "L3",
             Self::Logical => "逻辑业务",
+            Self::PhysicalL2 => "物理+L2",
+            Self::PhysicalL3 => "物理+L3",
         }
     }
 
@@ -55,6 +68,8 @@ impl ViewMode {
             Self::L2 => "VLAN 与二层链路",
             Self::L3 => "路由、三层链路与方向",
             Self::Logical => "突出 forward 业务与 supports 承载关系",
+            Self::PhysicalL2 => "物理与二层链路组合",
+            Self::PhysicalL3 => "物理与三层链路组合",
         }
     }
 
@@ -65,7 +80,22 @@ impl ViewMode {
             Self::L2 => LayerMask::L2_BIT,
             Self::L3 => LayerMask::L3_BIT,
             Self::Logical => LOGICAL_LAYER_BITS,
+            Self::PhysicalL2 => LayerMask::PHYSICAL_BIT | LayerMask::L2_BIT,
+            Self::PhysicalL3 => LayerMask::PHYSICAL_BIT | LayerMask::L3_BIT,
         })
+    }
+
+    pub const fn from_layer_mask(layers: LayerMask) -> Option<Self> {
+        match layers.bits() {
+            ALL_LAYER_BITS => Some(Self::Comprehensive),
+            LayerMask::PHYSICAL_BIT => Some(Self::Physical),
+            LayerMask::L2_BIT => Some(Self::L2),
+            LayerMask::L3_BIT => Some(Self::L3),
+            LOGICAL_LAYER_BITS => Some(Self::Logical),
+            bits if bits == LayerMask::PHYSICAL_BIT | LayerMask::L2_BIT => Some(Self::PhysicalL2),
+            bits if bits == LayerMask::PHYSICAL_BIT | LayerMask::L3_BIT => Some(Self::PhysicalL3),
+            _ => None,
+        }
     }
 
     pub const fn index(self) -> usize {
@@ -75,6 +105,8 @@ impl ViewMode {
             Self::L2 => 2,
             Self::L3 => 3,
             Self::Logical => 4,
+            Self::PhysicalL2 => 5,
+            Self::PhysicalL3 => 6,
         }
     }
 }
@@ -207,7 +239,7 @@ pub struct NetworkSummary {
     pub classification: NetworkClassification,
     pub datacom: DatacomSummary,
     pub tier_counts: [usize; 4],
-    pub view_counts: [ViewCounts; 5],
+    pub view_counts: [ViewCounts; 7],
     pub group_tree: Vec<GroupTreeEntry>,
     pub down_nodes: usize,
     pub degraded_nodes: usize,
@@ -3852,6 +3884,13 @@ mod tests {
         expected_control.sort_unstable();
         assert_eq!(control.label, "控制面");
         assert_eq!(control.count, 3);
+        assert_eq!(control.layer_counts, [1, 0, 2]);
+        assert_eq!(
+            control.count_for_layers(LayerMask::from_bits(
+                LayerMask::PHYSICAL_BIT | LayerMask::L3_BIT
+            )),
+            3
+        );
         assert_eq!(control.links, expected_control);
         assert!(datacom.unspecified_plane().is_none());
         assert_eq!(

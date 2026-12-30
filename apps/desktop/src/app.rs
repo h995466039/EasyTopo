@@ -11,7 +11,7 @@ use iced::{keyboard, mouse, window, Element, Size, Subscription, Task, Theme};
 use iced_tiny_skia::{renderer_timings, RendererTimings};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use topo_core::{Diagnostic, LayerMask, LinkIndex, NodeIndex, Point as WorldPoint};
+use topo_core::{Diagnostic, Layer, LayerMask, LinkIndex, NodeIndex, Point as WorldPoint};
 use topo_render::{
     layout_labels, pick_at_default, Camera, DetailLevel, LabelBudget, LabelBudgetTier,
     LabelPriority, LogicalPoint, PickHit, Projection, ProjectionConfig, ProjectionStats, Scene,
@@ -19,8 +19,8 @@ use topo_render::{
 };
 
 use crate::analysis::{
-    original_positions, FocusTarget, IncidentAnalysis, IncidentDirection, IncidentSource,
-    LayoutMode, NetworkSummary, ViewMode,
+    link_visible_in_layers, original_positions, FocusTarget, IncidentAnalysis, IncidentDirection,
+    IncidentSource, LayoutMode, NetworkSummary, ViewMode,
 };
 use crate::canvas::{
     CanvasEvent, CanvasModel, DragOverlay, Hover, MarqueeMode, PreviewModel, Selection,
@@ -45,6 +45,7 @@ use crate::ui;
 use crate::worker::{TileJob, TilePool, MAX_INFLIGHT_TILES};
 
 mod arrange;
+mod filters;
 mod history;
 mod search_shortcuts;
 mod selection;
@@ -136,6 +137,7 @@ fn boot(options: CliOptions) -> (AppState, Task<Message>) {
         scene: None,
         camera: None,
         layers: ViewMode::Comprehensive.layer_mask(),
+        link_plane: None,
         view_mode: ViewMode::Comprehensive,
         layout_mode: LayoutMode::Auto,
         summary: None,
@@ -424,6 +426,7 @@ struct RevealReturn {
     right_tab: RightTab,
     view_mode: ViewMode,
     layers: LayerMask,
+    link_plane: Option<String>,
     selection: Selection,
     selection_sources: selection::SelectionSources,
     camera: Option<Camera>,
@@ -538,6 +541,7 @@ struct AppState {
     scene: Option<Arc<Scene>>,
     camera: Option<Camera>,
     layers: LayerMask,
+    link_plane: Option<String>,
     view_mode: ViewMode,
     layout_mode: LayoutMode,
     summary: Option<NetworkSummary>,
@@ -784,6 +788,13 @@ pub enum Message {
     ZoomIn,
     ZoomOut,
     SetView(ViewMode),
+    SelectLayer(Layer),
+    ToggleLayer(Layer),
+    SetLinkPlane(Option<String>),
+    ClearFilters,
+    ToggleFilterPanel,
+    CloseFilterPanel,
+    PlanePage(isize),
     SetLayout(LayoutMode),
     RearrangeSolution,
     AlignSelection(AlignmentAction),
@@ -1070,8 +1081,42 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
             state.set_view(view);
             Task::none()
         }
-        Message::SetLayout(layout) => state.set_layout(layout),
-        Message::RearrangeSolution => state.rearrange_solution_layout(),
+        Message::SelectLayer(layer) => {
+            state.select_layer(layer);
+            Task::none()
+        }
+        Message::ToggleLayer(layer) => {
+            state.toggle_layer(layer);
+            Task::none()
+        }
+        Message::SetLinkPlane(plane) => {
+            state.set_link_plane(plane);
+            Task::none()
+        }
+        Message::ClearFilters => {
+            state.clear_link_filters();
+            Task::none()
+        }
+        Message::ToggleFilterPanel => {
+            state.workbench.toggle_filter_panel();
+            Task::none()
+        }
+        Message::CloseFilterPanel => {
+            state.workbench.close_filter_panel();
+            Task::none()
+        }
+        Message::PlanePage(delta) => {
+            state.move_plane_page(delta);
+            Task::none()
+        }
+        Message::SetLayout(layout) => {
+            state.workbench.close_filter_panel();
+            state.set_layout(layout)
+        }
+        Message::RearrangeSolution => {
+            state.workbench.close_filter_panel();
+            state.rearrange_solution_layout()
+        }
         Message::AlignSelection(action) => {
             state.align_selection(action);
             Task::none()
@@ -1170,6 +1215,7 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
             }
             state.workbench.close_view_menu();
             state.workbench.close_diagnostics();
+            state.workbench.close_filter_panel();
             state
                 .workbench
                 .begin_search(state.scene.as_deref(), state.summary.as_ref());
@@ -1424,6 +1470,7 @@ impl AppState {
             });
             self.workbench.close_builtin_dropdown();
             self.workbench.close_shortcuts();
+            self.workbench.close_filter_panel();
             self.workbench.dismiss_keep_query();
             return Task::none();
         }
@@ -1441,6 +1488,7 @@ impl AppState {
             });
             self.workbench.close_builtin_dropdown();
             self.workbench.close_shortcuts();
+            self.workbench.close_filter_panel();
             self.workbench.dismiss_keep_query();
             return Task::none();
         }
@@ -1465,6 +1513,7 @@ impl AppState {
         self.space_down = false;
         self.workbench.close_builtin_dropdown();
         self.workbench.close_shortcuts();
+        self.workbench.close_filter_panel();
         self.workbench.dismiss_keep_query();
         let _ = self.cancel_active_pointer_interaction();
         self.pointer = None;
@@ -1630,6 +1679,7 @@ impl AppState {
         self.last_drag_report = None;
         self.view_mode = ViewMode::Comprehensive;
         self.layers = self.view_mode.layer_mask();
+        self.link_plane = None;
         self.layout_mode = LayoutMode::Auto;
         self.right_tab = RightTab::Details;
         self.incident = None;
@@ -1931,6 +1981,7 @@ impl AppState {
     fn base_projection_config(&self) -> ProjectionConfig {
         ProjectionConfig {
             layers: self.layers,
+            link_plane: self.link_plane.clone(),
             ..ProjectionConfig::default()
         }
     }
@@ -2682,6 +2733,8 @@ impl AppState {
             self.retry_request = None;
         } else if self.loading {
             return Task::none();
+        } else if self.workbench.filter_panel_open {
+            self.workbench.close_filter_panel();
         } else if self.workbench.shortcuts_open {
             self.workbench.close_shortcuts();
         } else if self.workbench.builtin_dropdown_open {
@@ -3551,40 +3604,9 @@ impl AppState {
                 .node_index(id)
                 .and_then(|index| scene.snapshot().nodes.get(index as usize))
                 .is_some_and(|node| node.layers.bits() & self.layers.bits() != 0),
-            IncidentSource::Link(id) => scene
-                .link_index(id)
-                .and_then(|index| scene.snapshot().links.get(index as usize))
-                .is_some_and(|link| self.layers.contains(link.layer)),
-        }
-    }
-
-    fn set_view(&mut self, view: ViewMode) {
-        if self.view_mode == view {
-            return;
-        }
-        self.zoom_preview = None;
-        let _ = self.discard_pointer_interaction();
-        self.reveal_return = None;
-        self.view_mode = view;
-        self.layers = view.layer_mask();
-        self.hover = Hover::None;
-        if self
-            .incident
-            .as_ref()
-            .is_some_and(|incident| !self.incident_source_visible(&incident.source))
-        {
-            self.incident = None;
-            self.workbench.reset_incident_pages();
-        } else {
-            self.recompute_incident();
-        }
-        self.view_generation = self.view_generation.wrapping_add(1).max(1);
-        if self.scene.is_some() && self.canvas_logical_size.is_some() {
-            self.rebuild_projection(self.base_projection_config(), None);
-        } else {
-            self.rebuild_labels();
-            self.bump_revision();
-            self.sync_model();
+            IncidentSource::Link(id) => scene.link_index(id).is_some_and(|index| {
+                link_visible_in_layers(scene, index, self.layers, self.link_plane.as_deref())
+            }),
         }
     }
 
@@ -3598,8 +3620,15 @@ impl AppState {
         let Some(scene) = self.scene.as_ref() else {
             return;
         };
-        let analysis =
-            IncidentAnalysis::compute(scene, source, radius, direction, self.layers).map(Arc::new);
+        let analysis = IncidentAnalysis::compute_filtered(
+            scene,
+            source,
+            radius,
+            direction,
+            self.layers,
+            self.link_plane.as_deref(),
+        )
+        .map(Arc::new);
         if let Some(analysis) = analysis {
             if let Some(state) = self.incident.as_mut() {
                 state.analysis = analysis;
@@ -3629,9 +3658,14 @@ impl AppState {
         let Some(scene) = self.scene.as_ref() else {
             return;
         };
-        let Some(analysis) =
-            IncidentAnalysis::compute(scene, source.clone(), radius, direction, self.layers)
-        else {
+        let Some(analysis) = IncidentAnalysis::compute_filtered(
+            scene,
+            source.clone(),
+            radius,
+            direction,
+            self.layers,
+            self.link_plane.as_deref(),
+        ) else {
             return;
         };
         if source_changed {
@@ -3763,12 +3797,39 @@ impl AppState {
         }
     }
 
+    fn focus_target_filter_hidden(&self, scene: &Scene, target: &FocusTarget) -> (bool, bool) {
+        let hidden_in_layers = match target {
+            FocusTarget::Link(id) => scene
+                .link_index(id)
+                .is_none_or(|index| !link_visible_in_layers(scene, index, self.layers, None)),
+            _ => !self.focus_target_visible_in_layers(scene, self.layers, target),
+        };
+        let hidden_in_plane = match target {
+            FocusTarget::Link(id) => {
+                let Some(plane) = self.link_plane.as_deref() else {
+                    return (hidden_in_layers, false);
+                };
+                scene.link_index(id).is_none_or(|index| {
+                    !link_visible_in_layers(
+                        scene,
+                        index,
+                        ViewMode::Comprehensive.layer_mask(),
+                        Some(plane),
+                    )
+                })
+            }
+            _ => false,
+        };
+        (hidden_in_layers, hidden_in_plane)
+    }
+
     fn locate_focus_target(&mut self, target: &FocusTarget) -> Task<Message> {
         let Some(scene) = self.scene.clone() else {
             return Task::none();
         };
-        let hidden_in_current_layer =
-            !self.focus_target_visible_in_layers(&scene, self.layers, target);
+        let (hidden_in_current_layer, hidden_in_current_plane) =
+            self.focus_target_filter_hidden(&scene, target);
+        let hidden_by_filter = hidden_in_current_layer || hidden_in_current_plane;
         let mut group_reveal_id = None;
         let (selection, world) = match target {
             FocusTarget::Node(id) => {
@@ -3842,12 +3903,13 @@ impl AppState {
         let group_tree_reveal = group_reveal_id
             .as_deref()
             .is_some_and(|id| self.group_tree_reveal_requires_return(id));
-        if (hidden_in_current_layer || group_tree_reveal) && self.reveal_return.is_none() {
+        if (hidden_by_filter || group_tree_reveal) && self.reveal_return.is_none() {
             self.reveal_return = Some(RevealReturn {
                 kind: RevealReturnKind::Locate,
                 right_tab: self.right_tab,
                 view_mode: self.view_mode,
                 layers: self.layers,
+                link_plane: self.link_plane.clone(),
                 selection: self.selection.clone(),
                 selection_sources: self.selection_sources.clone(),
                 camera: self.camera,
@@ -3868,6 +3930,14 @@ impl AppState {
             self.view_mode = ViewMode::Comprehensive;
             self.layers = self.view_mode.layer_mask();
             self.hover = Hover::None;
+        }
+        if hidden_in_current_plane {
+            self.link_plane = None;
+            self.hover = Hover::None;
+        }
+        if hidden_by_filter {
+            self.tile_pool.cancel_all();
+            self.view_generation = self.view_generation.wrapping_add(1).max(1);
             if self.incident.is_some() {
                 self.recompute_incident();
             }
@@ -3876,9 +3946,19 @@ impl AppState {
         let reveal_task = group_reveal_id
             .as_deref()
             .map_or_else(Task::none, |id| self.reveal_group_in_tree(id));
-        if hidden_in_current_layer {
+        if hidden_in_current_layer && hidden_in_current_plane {
+            self.notice = Some(WorkbenchNotice {
+                text: "已临时解除图层与平面筛选并定位 · Esc 返回".to_owned(),
+                tone: NoticeTone::Neutral,
+            });
+        } else if hidden_in_current_layer {
             self.notice = Some(WorkbenchNotice {
                 text: "已跨图层定位并切换到综合视图 · Esc 返回".to_owned(),
+                tone: NoticeTone::Neutral,
+            });
+        } else if hidden_in_current_plane {
+            self.notice = Some(WorkbenchNotice {
+                text: "已临时解除平面筛选并定位 · Esc 返回".to_owned(),
                 tone: NoticeTone::Neutral,
             });
         } else if group_tree_reveal {
@@ -3974,6 +4054,7 @@ impl AppState {
             right_tab,
             view_mode,
             layers,
+            link_plane,
             selection,
             selection_sources,
             camera,
@@ -3990,6 +4071,7 @@ impl AppState {
         self.right_tab = right_tab;
         self.view_mode = view_mode;
         self.layers = layers;
+        self.link_plane = link_plane;
         self.selection = selection;
         self.workbench.restore_page_snapshot(pages);
         self.selection_sources = selection_sources;
@@ -4003,6 +4085,7 @@ impl AppState {
         self.left_panel_open = left_panel_open;
         self.workbench.drawer = drawer;
         self.hover = Hover::None;
+        self.tile_pool.cancel_all();
         if self
             .incident
             .as_ref()
@@ -4262,6 +4345,7 @@ impl AppState {
         self.pointer = None;
         self.view_mode = ViewMode::Comprehensive;
         self.layers = self.view_mode.layer_mask();
+        self.link_plane = None;
         self.layout_mode = LayoutMode::Auto;
         self.right_tab = RightTab::Details;
         self.left_panel_open = true;
@@ -4539,6 +4623,7 @@ impl AppState {
         self.right_tab = RightTab::Details;
         self.incident = None;
         self.layers = self.view_mode.layer_mask();
+        self.link_plane = None;
         self.scene = Some(Arc::new(scene));
         self.rebuild_groups();
 
@@ -5166,6 +5251,7 @@ impl AppState {
         self.modifiers = keyboard::Modifiers::default();
         self.view_mode = ViewMode::Comprehensive;
         self.layers = self.view_mode.layer_mask();
+        self.link_plane = None;
         self.layout_mode = LayoutMode::Auto;
         self.summary = None;
         self.hierarchical_positions = None;
@@ -5583,8 +5669,8 @@ mod tests {
     use super::{
         boot, polyline_midpoint, refreshed_aggregate_selection, search_focused_message, update,
         window_title, workbench::CanvasTool, AppState, DragCandidate, DragState, DrawerSide,
-        LoadRequest, Message, NoticeTone, PanelPage, PendingDestination, PendingReplacement,
-        SceneOrigin, UiError, VisibleTileKeys, WorkbenchNotice,
+        LoadRequest, Message, NavigationCategory, NoticeTone, PanelPage, PendingDestination,
+        PendingReplacement, RightTab, SceneOrigin, UiError, VisibleTileKeys, WorkbenchNotice,
     };
     use crate::analysis::{
         FocusTarget, GroupTreeEntry, IncidentDirection, IncidentSource, LayoutMode, ViewMode,
@@ -5592,7 +5678,8 @@ mod tests {
     use crate::canvas::{MarqueeMode, Selection, SelectionMarquee};
     use crate::cli::CliOptions;
     use crate::pipeline::{
-        load_demo, load_pipeline_cancellable, load_sample, BuiltinNetwork, GroupBox, LoadedScene,
+        load_builtin, load_demo, load_pipeline_cancellable, load_sample, BuiltinNetwork, GroupBox,
+        LoadedScene,
     };
     use iced::{keyboard, mouse, window, Size};
     use std::collections::HashSet;
@@ -6367,6 +6454,125 @@ mod tests {
                 .camera(),
             target_camera
         );
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn filtered_search_reveals_hidden_link_and_escape_restores_every_workbench_field() {
+        let mut state = app_state();
+        state.accept_normal_loaded(
+            load_builtin(BuiltinNetwork::BranchHa).unwrap(),
+            Some(SceneOrigin::Builtin(BuiltinNetwork::BranchHa)),
+        );
+        state.loading = false;
+        state.load_cancel = None;
+        state.tile_pool.cancel_all();
+        state.content_logical_size = Size::new(1_440.0, 900.0);
+        state.right_tab = RightTab::Relations;
+        state.left_panel_open = false;
+        state.workbench.drawer = Some(DrawerSide::Right);
+        state.selection = Selection::Node {
+            id: "n01".to_owned(),
+        };
+        state.workbench.set_page(PanelPage::GroupTree, 1);
+        state.workbench.set_group_tree_scroll_y(37.5);
+        state.workbench.set_page(PanelPage::NodePorts, 2);
+        state.workbench.set_page(PanelPage::RelationDirect, 2);
+        state.workbench.set_page(PanelPage::IncidentLinks, 1);
+        state
+            .workbench
+            .set_navigation_category(NavigationCategory::Roles);
+        state.set_link_plane(Some("underlay".to_owned()));
+        state.select_layer(topo_core::Layer::L2);
+        let saved_layers = state.layers;
+        let saved_plane = state.link_plane.clone();
+        let saved_selection = state.selection.clone();
+        let saved_camera = Camera::new(WorldPoint::new(-1_234.0, 567.0), 1.15).unwrap();
+        state.camera = Some(saved_camera);
+        state.view_generation = state.view_generation.wrapping_add(1).max(1);
+        let _ = state.rebuild_projection(state.base_projection_config(), None);
+        let saved_pages = state.workbench.page_snapshot();
+        let generation_before = state.projection_generation;
+        let target_id = "br-l3-ac-ap1-tunnel".to_owned();
+
+        let _ = update(&mut state, Message::SearchChanged(target_id.clone()));
+        let _ = update(&mut state, Message::SearchSubmit);
+
+        assert_eq!(
+            state.selection,
+            Selection::Link {
+                id: target_id.clone()
+            }
+        );
+        let saved = state
+            .reveal_return
+            .as_ref()
+            .expect("filtered search should retain a return snapshot");
+        assert_eq!(saved.layers, saved_layers);
+        assert_eq!(saved.link_plane, saved_plane);
+        assert_eq!(saved.selection, saved_selection);
+        assert_eq!(saved.camera, Some(saved_camera));
+        assert_eq!(saved.right_tab, RightTab::Relations);
+        assert_eq!(saved.pages, saved_pages);
+        assert_eq!(state.view_mode, ViewMode::Comprehensive);
+        assert_eq!(state.layers, ViewMode::Comprehensive.layer_mask());
+        assert_eq!(state.link_plane, None);
+        assert_eq!(
+            state
+                .projection
+                .as_ref()
+                .expect("projection should exist")
+                .config()
+                .link_plane,
+            None
+        );
+        assert!(state.projection_generation > generation_before);
+        assert!(!state.workbench.search_focused);
+
+        let _ = state.handle_escape();
+        assert_eq!(state.view_mode, ViewMode::L2);
+        assert_eq!(state.layers, saved_layers);
+        assert_eq!(state.link_plane, saved_plane);
+        assert_eq!(state.selection, saved_selection);
+        assert_eq!(state.camera, Some(saved_camera));
+        assert_eq!(state.right_tab, RightTab::Relations);
+        assert_eq!(state.workbench.page(PanelPage::GroupTree), 1);
+        assert_eq!(state.workbench.group_tree_scroll_y(), 37.5);
+        assert_eq!(state.workbench.page(PanelPage::NodePorts), 2);
+        assert_eq!(state.workbench.page(PanelPage::RelationDirect), 2);
+        assert_eq!(state.workbench.page(PanelPage::IncidentLinks), 1);
+        assert_eq!(
+            state.workbench.navigation_category(),
+            NavigationCategory::Roles
+        );
+        assert!(!state.left_panel_open);
+        assert_eq!(state.workbench.drawer, Some(DrawerSide::Right));
+        assert_eq!(
+            state
+                .projection
+                .as_ref()
+                .expect("restored projection should exist")
+                .config()
+                .link_plane,
+            saved_plane
+        );
+        assert!(state.reveal_return.is_none());
+
+        state.set_link_plane(Some("underlay".to_owned()));
+        state.select_layer(topo_core::Layer::Physical);
+        let physical_camera = state.camera;
+        let plane_target = "br-phy-fw-hb".to_owned();
+        let _ = update(&mut state, Message::SearchChanged(plane_target.clone()));
+        let _ = update(&mut state, Message::SearchSubmit);
+        assert_eq!(state.selection, Selection::Link { id: plane_target });
+        assert_eq!(state.view_mode, ViewMode::Physical);
+        assert_eq!(state.layers, ViewMode::Physical.layer_mask());
+        assert_eq!(state.link_plane, None);
+        let _ = state.handle_escape();
+        assert_eq!(state.view_mode, ViewMode::Physical);
+        assert_eq!(state.layers, ViewMode::Physical.layer_mask());
+        assert_eq!(state.link_plane.as_deref(), Some("underlay"));
+        assert_eq!(state.camera, physical_camera);
         state.tile_pool.cancel_all();
     }
 
