@@ -80,6 +80,8 @@ impl AppState {
 
     pub(super) fn record_geometry_snapshot(&mut self, snapshot: GeometrySnapshot) {
         self.geometry_history.record(snapshot);
+        self.clear_temporary_returns();
+        self.cancel_aggregate_click();
     }
 
     pub(super) fn undo_geometry(&mut self) {

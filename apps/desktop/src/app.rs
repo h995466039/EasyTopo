@@ -450,6 +450,30 @@ pub(super) enum TemporaryReturnKind {
     Navigation,
 }
 
+#[cfg(test)]
+const REPRESENTATIVE_GEOMETRY_RETURN_KINDS: [TemporaryReturnKind; 2] = [
+    TemporaryReturnKind::AggregateDrill,
+    TemporaryReturnKind::IncidentHop,
+];
+
+#[cfg(test)]
+fn seed_representative_geometry_returns(state: &mut AppState) {
+    for kind in REPRESENTATIVE_GEOMETRY_RETURN_KINDS {
+        let previous = state.capture_reveal_return(kind);
+        state.push_temporary_return(previous);
+    }
+}
+
+#[cfg(test)]
+fn assert_representative_geometry_returns(state: &AppState) {
+    let kinds = state
+        .temporary_returns
+        .iter()
+        .map(|previous| previous.kind)
+        .collect::<Vec<_>>();
+    assert_eq!(kinds, REPRESENTATIVE_GEOMETRY_RETURN_KINDS);
+}
+
 pub(super) const MAX_TEMPORARY_RETURNS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1021,7 +1045,6 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
             result,
         } => state.handle_loaded(request_seq, *result),
         Message::LayoutReady { request_id, result } => {
-            state.clear_incident_hop_returns();
             state.handle_layout_ready(request_id, *result);
             Task::none()
         }
@@ -1148,17 +1171,13 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::SetLayout(layout) => {
             state.workbench.close_filter_panel();
-            state.clear_incident_hop_returns();
             state.set_layout(layout)
         }
         Message::RearrangeSolution => {
             state.workbench.close_filter_panel();
-            state.clear_incident_hop_returns();
             state.rearrange_solution_layout()
         }
         Message::AlignSelection(action) => {
-            state.clear_incident_hop_returns();
-            state.clear_aggregate_drill_returns();
             state.align_selection(action);
             Task::none()
         }
@@ -3363,7 +3382,6 @@ impl AppState {
             return;
         };
         if geometry_changed {
-            self.clear_aggregate_drill_returns();
             if let Some(snapshot) = before_snapshot {
                 self.record_geometry_snapshot(snapshot);
             }
@@ -4120,11 +4138,6 @@ impl AppState {
     pub(super) fn clear_incident_hop_returns(&mut self) {
         self.temporary_returns
             .retain(|previous| previous.kind != TemporaryReturnKind::IncidentHop);
-    }
-
-    pub(super) fn clear_aggregate_drill_returns(&mut self) {
-        self.temporary_returns
-            .retain(|previous| previous.kind != TemporaryReturnKind::AggregateDrill);
     }
 
     fn locate_incident_link(&mut self, link_id: &str) -> Task<Message> {

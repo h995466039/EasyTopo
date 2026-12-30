@@ -503,7 +503,6 @@ impl AppState {
         self.hover = crate::canvas::Hover::None;
         self.scene = Some(Arc::new(scene));
         self.layout_mode = mode;
-        self.clear_temporary_returns();
         if let Some(snapshot) = before_snapshot {
             self.record_geometry_snapshot(snapshot);
         }
@@ -875,8 +874,9 @@ mod tests {
     use crate::analysis::{hierarchical_positions, LayoutMode, ViewMode};
     use crate::app::selection::selection_node_ids;
     use crate::app::{
-        boot, update, AlignmentAction, AppState, DragState, Message, NavigationCategory,
-        NoticeTone, RightTab, SceneOrigin, TemporaryReturnKind,
+        assert_representative_geometry_returns, boot, seed_representative_geometry_returns, update,
+        AlignmentAction, AppState, DragState, Message, NavigationCategory, NoticeTone, RightTab,
+        SceneOrigin, TemporaryReturnKind,
     };
     use crate::canvas::Selection;
     use crate::cli::CliOptions;
@@ -1230,6 +1230,92 @@ mod tests {
         assert_eq!(preserve_layout_state(&solution), before_solution);
         assert_eq!(solution.notice.as_ref().unwrap().tone, NoticeTone::Neutral);
         assert!(solution.notice.as_ref().unwrap().text.contains("一致"));
+    }
+
+    #[test]
+    fn only_applied_layout_geometry_clears_temporary_returns() {
+        let mut state = state_for(BuiltinNetwork::BranchHa);
+        state.solution_positions = Some(positions(&state));
+        state.layout_force_async = true;
+        seed_representative_geometry_returns(&mut state);
+
+        let _ = update(&mut state, Message::SetLayout(LayoutMode::Auto));
+        assert_representative_geometry_returns(&state);
+        let _ = update(&mut state, Message::RearrangeSolution);
+        assert_representative_geometry_returns(&state);
+        let original_positions = positions(&state);
+
+        let _ = update(&mut state, Message::SetLayout(LayoutMode::Circular));
+        assert_representative_geometry_returns(&state);
+        let (first_request, first_result) = pending_job(&state);
+        let _ = update(&mut state, Message::CancelLayout);
+        assert_representative_geometry_returns(&state);
+        let _ = update(
+            &mut state,
+            Message::LayoutReady {
+                request_id: first_request,
+                result: Box::new(first_result),
+            },
+        );
+        assert_representative_geometry_returns(&state);
+
+        let _ = update(&mut state, Message::SetLayout(LayoutMode::Circular));
+        let (second_request, second_result) = pending_job(&state);
+        let _ = update(
+            &mut state,
+            Message::LayoutReady {
+                request_id: first_request,
+                result: Box::new(LayoutTaskResult::Failed("stale".to_owned())),
+            },
+        );
+        assert_eq!(
+            state
+                .pending_layout
+                .as_ref()
+                .map(|pending| pending.request_id),
+            Some(second_request)
+        );
+        assert_representative_geometry_returns(&state);
+
+        state.pending_layout.as_mut().unwrap().deadline = Instant::now() - Duration::from_millis(1);
+        let _ = update(&mut state, Message::Tick(Instant::now()));
+        assert!(state.pending_layout.is_none());
+        let _ = update(
+            &mut state,
+            Message::LayoutReady {
+                request_id: second_request,
+                result: Box::new(second_result),
+            },
+        );
+        assert_representative_geometry_returns(&state);
+
+        let _ = update(&mut state, Message::SetLayout(LayoutMode::Circular));
+        let failed_request = state
+            .pending_layout
+            .as_ref()
+            .expect("async layout should be pending")
+            .request_id;
+        let _ = update(
+            &mut state,
+            Message::LayoutReady {
+                request_id: failed_request,
+                result: Box::new(LayoutTaskResult::Failed("boom".to_owned())),
+            },
+        );
+        assert_representative_geometry_returns(&state);
+
+        let _ = update(&mut state, Message::SetLayout(LayoutMode::Circular));
+        let (ready_request, ready_result) = pending_job(&state);
+        let _ = update(
+            &mut state,
+            Message::LayoutReady {
+                request_id: ready_request,
+                result: Box::new(ready_result),
+            },
+        );
+        assert_ne!(positions(&state), original_positions);
+        assert!(state.temporary_returns.is_empty());
+        state.tile_pool.cancel_all();
     }
 
     #[test]

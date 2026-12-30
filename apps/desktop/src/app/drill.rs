@@ -274,8 +274,9 @@ mod tests {
     use crate::analysis::{FocusTarget, LayoutMode, ViewMode};
     use crate::app::workbench::CanvasTool;
     use crate::app::{
-        boot, update, AppState, BenchController, Message, NavigationCategory, NoticeTone,
-        PanelPage, RightTab, SceneOrigin, TemporaryReturnKind, MAX_TEMPORARY_RETURNS,
+        assert_representative_geometry_returns, boot, seed_representative_geometry_returns, update,
+        AppState, BenchController, Message, NavigationCategory, NoticeTone, PanelPage, RightTab,
+        SceneOrigin, TemporaryReturnKind, MAX_TEMPORARY_RETURNS,
     };
     use crate::canvas::{CanvasEvent, CanvasProgram, CanvasState, Selection};
     use crate::cli::{BenchCli, BenchMode, CliOptions};
@@ -570,6 +571,31 @@ mod tests {
             Some(TemporaryReturnKind::AggregateDrill)
         );
         (selection, camera, 1)
+    }
+
+    fn visible_alignment_pair(state: &AppState) -> [String; 2] {
+        let scene = state.scene.as_ref().expect("scene should exist");
+        let projection = state.projection.as_ref().expect("projection should exist");
+        let nodes = scene
+            .snapshot()
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                let index = scene.node_index(&node.id)?;
+                if !projection.node_draw_visible(index) {
+                    return None;
+                }
+                Some((node.id.clone(), scene.node_bounds(index)?.center()))
+            })
+            .collect::<Vec<_>>();
+        for (offset, (left_id, left)) in nodes.iter().enumerate() {
+            for (right_id, right) in &nodes[offset + 1..] {
+                if left.x != right.x && left.y != right.y {
+                    return [left_id.clone(), right_id.clone()];
+                }
+            }
+        }
+        panic!("demo should contain two visible nodes with distinct centers");
     }
 
     fn prime_pending_aggregate_click_chain(state: &mut AppState) -> Camera {
@@ -1579,7 +1605,7 @@ mod tests {
     }
 
     #[test]
-    fn clearing_one_temporary_return_kind_preserves_unrelated_entries() {
+    fn clearing_incident_hop_return_preserves_unrelated_entries() {
         let mut state = demo_state();
         for kind in [
             TemporaryReturnKind::Locate,
@@ -1604,16 +1630,157 @@ mod tests {
                 TemporaryReturnKind::AggregateDrill,
             ]
         );
+    }
 
-        state.clear_aggregate_drill_returns();
+    #[test]
+    fn alignment_clears_temporary_returns_only_after_coordinates_change() {
+        let mut state = demo_state();
+        let ids = visible_alignment_pair(&state);
+        state.selection = Selection::Nodes { ids: ids.into() };
+        state.selection_sources.clear();
+        seed_representative_geometry_returns(&mut state);
+        let initial = state
+            .scene
+            .as_ref()
+            .expect("scene should exist")
+            .positions()
+            .to_vec();
+
+        let _ = update(
+            &mut state,
+            Message::AlignSelection(crate::app::AlignmentAction::DistributeHorizontally),
+        );
+        assert_representative_geometry_returns(&state);
         assert_eq!(
             state
-                .temporary_returns
-                .iter()
-                .map(|previous| previous.kind)
-                .collect::<Vec<_>>(),
-            vec![TemporaryReturnKind::Locate, TemporaryReturnKind::Navigation,]
+                .scene
+                .as_ref()
+                .expect("scene should exist")
+                .positions(),
+            initial
         );
+
+        let _ = update(
+            &mut state,
+            Message::AlignSelection(crate::app::AlignmentAction::Left),
+        );
+        let aligned = state
+            .scene
+            .as_ref()
+            .expect("scene should exist")
+            .positions()
+            .to_vec();
+        assert_ne!(aligned, initial);
+        assert!(state.temporary_returns.is_empty());
+        assert!(state.aggregate_click_tracker.press.is_none());
+        assert!(state.aggregate_click_tracker.last_click.is_none());
+
+        seed_representative_geometry_returns(&mut state);
+        let _ = update(
+            &mut state,
+            Message::AlignSelection(crate::app::AlignmentAction::Left),
+        );
+        assert_representative_geometry_returns(&state);
+        assert_eq!(
+            state
+                .scene
+                .as_ref()
+                .expect("scene should exist")
+                .positions(),
+            aligned
+        );
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn successful_drag_clears_all_temporary_returns_after_noop_drag_preserves_them() {
+        let mut state = demo_state();
+        let (node_id, start) = {
+            let scene = state.scene.as_ref().expect("scene should exist");
+            let projection = state.projection.as_ref().expect("projection should exist");
+            scene
+                .snapshot()
+                .nodes
+                .iter()
+                .find_map(|node| {
+                    let index = scene.node_index(&node.id)?;
+                    if !projection.node_draw_visible(index) {
+                        return None;
+                    }
+                    let position = scene.node_position(index)?;
+                    Some((node.id.clone(), projection.world_to_logical(position)))
+                })
+                .expect("demo should contain a visible node")
+        };
+        state.selection = Selection::Node { id: node_id };
+        state.selection_sources.clear();
+        seed_representative_geometry_returns(&mut state);
+        let initial = state
+            .scene
+            .as_ref()
+            .expect("scene should exist")
+            .positions()
+            .to_vec();
+
+        for event in [
+            CanvasEvent::ButtonPressed {
+                button: mouse::Button::Left,
+                x: start.x,
+                y: start.y,
+            },
+            CanvasEvent::ButtonReleased {
+                button: mouse::Button::Left,
+                x: start.x,
+                y: start.y,
+            },
+        ] {
+            send_canvas(&mut state, event);
+        }
+        assert_representative_geometry_returns(&state);
+        assert_eq!(
+            state
+                .scene
+                .as_ref()
+                .expect("scene should exist")
+                .positions(),
+            initial
+        );
+
+        send_canvas(
+            &mut state,
+            CanvasEvent::ButtonPressed {
+                button: mouse::Button::Left,
+                x: start.x,
+                y: start.y,
+            },
+        );
+        send_canvas(
+            &mut state,
+            CanvasEvent::PointerMoved {
+                x: start.x + 12.0,
+                y: start.y + 8.0,
+            },
+        );
+        send_canvas(
+            &mut state,
+            CanvasEvent::ButtonReleased {
+                button: mouse::Button::Left,
+                x: start.x + 12.0,
+                y: start.y + 8.0,
+            },
+        );
+        assert_ne!(
+            state
+                .scene
+                .as_ref()
+                .expect("scene should exist")
+                .positions(),
+            initial
+        );
+        assert!(state.temporary_returns.is_empty());
+        assert!(state.aggregate_click_tracker.press.is_none());
+        assert!(state.aggregate_click_tracker.last_click.is_none());
+        state.tile_pool.cancel_all();
     }
 
     #[test]
