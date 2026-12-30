@@ -273,24 +273,116 @@ fn try_draw_snapped_nearest_opaque(
         );
     }
 
-    let snapped_transform = tiny_skia::Transform {
-        sx: target_width as f32 / source.width() as f32,
-        kx: 0.0,
-        ky: 0.0,
-        sy: target_height as f32 / source.height() as f32,
-        tx: left as f32,
-        ty: top as f32,
-    };
-
-    try_scale_nearest_opaque(
+    try_scale_snapped_nearest_opaque(
         source,
         pixels,
-        0,
-        0,
-        snapped_transform,
+        left,
+        top,
+        target_width,
+        target_height,
         clip_mask,
         clip_bounds,
     )
+}
+
+fn try_scale_snapped_nearest_opaque(
+    source: tiny_skia::PixmapRef<'_>,
+    pixels: &mut tiny_skia::PixmapMut<'_>,
+    left: i32,
+    top: i32,
+    target_width: i32,
+    target_height: i32,
+    clip_mask: Option<&tiny_skia::Mask>,
+    clip_bounds: Rectangle,
+) -> bool {
+    // tiny-skia tiles larger destinations and shifts both the path and pattern
+    // coordinates per tile, which can change their floating-point rounding.
+    if pixels.width() > MAX_DRAW_TILER_DIMENSION
+        || pixels.height() > MAX_DRAW_TILER_DIMENSION
+    {
+        return false;
+    }
+
+    let clip = match clip_mask {
+        None => None,
+        Some(mask) => {
+            if mask.width() != pixels.width()
+                || mask.height() != pixels.height()
+            {
+                return false;
+            }
+
+            let Some(clip) = integer_clip_rect(mask, clip_bounds) else {
+                return false;
+            };
+
+            Some(clip)
+        }
+    };
+
+    let original_left = i64::from(left);
+    let original_top = i64::from(top);
+    let original_right = original_left + i64::from(target_width);
+    let original_bottom = original_top + i64::from(target_height);
+    let mut render_left = original_left.max(0);
+    let mut render_top = original_top.max(0);
+    let mut render_right = original_right.min(i64::from(pixels.width()));
+    let mut render_bottom = original_bottom.min(i64::from(pixels.height()));
+
+    if let Some((clip_left, clip_top, clip_right, clip_bottom)) = clip {
+        render_left = render_left.max(clip_left);
+        render_top = render_top.max(clip_top);
+        render_right = render_right.min(clip_right);
+        render_bottom = render_bottom.min(clip_bottom);
+    }
+
+    if render_left >= render_right || render_top >= render_bottom {
+        return true;
+    }
+
+    let render_left = render_left as usize;
+    let render_top = render_top as usize;
+    let render_right = render_right as usize;
+    let render_bottom = render_bottom as usize;
+    let column_map =
+        nearest_column_map(render_left, render_right, |destination_x| {
+            snapped_nearest_index(
+                destination_x,
+                left,
+                target_width,
+                source.width(),
+            )
+        });
+
+    draw_nearest_pixels(
+        source,
+        pixels,
+        render_left,
+        render_top,
+        render_bottom,
+        &column_map,
+        |destination_y| {
+            snapped_nearest_index(
+                destination_y,
+                top,
+                target_height,
+                source.height(),
+            )
+        },
+    );
+
+    true
+}
+
+fn snapped_nearest_index(
+    destination: usize,
+    target_start: i32,
+    target_size: i32,
+    source_size: u32,
+) -> usize {
+    let offset = (destination as i64 - i64::from(target_start)) as u64;
+    let numerator = (2 * offset + 1) * u64::from(source_size);
+    (numerator / (2 * target_size as u64)) as usize
 }
 
 fn snapped_device_bounds(
@@ -600,28 +692,62 @@ fn try_scale_nearest_opaque(
     let top = top as usize;
     let right = right as usize;
     let bottom = bottom as usize;
-    let destination_width = pixels.width() as usize;
-    let source_width = source.width() as usize;
-    let mut column_map = Vec::with_capacity(right - left);
-
-    for destination_x in left..right {
+    let column_map = nearest_column_map(left, right, |destination_x| {
         let seed_x = destination_x as f32 + 0.5;
         let seed_y = top as f32 + 0.5;
         let source_x = seed_x * inverse.sx + (seed_y * inverse.kx + inverse.tx);
         let source_x = source_x.max(0.0).min(source_max_x).trunc() as u32;
-        column_map.push(source_x as usize);
-    }
+        source_x as usize
+    });
 
+    draw_nearest_pixels(
+        source,
+        pixels,
+        left,
+        top,
+        bottom,
+        &column_map,
+        |destination_y| {
+            let seed_x = left as f32 + 0.5;
+            let seed_y = destination_y as f32 + 0.5;
+            let source_y =
+                seed_x * inverse.ky + (seed_y * inverse.sy + inverse.ty);
+            let source_y = source_y.max(0.0).min(source_max_y).trunc() as u32;
+            source_y as usize
+        },
+    );
+
+    true
+}
+
+fn nearest_column_map(
+    left: usize,
+    right: usize,
+    source_x: impl FnMut(usize) -> usize,
+) -> Vec<usize> {
+    let mut column_map = Vec::with_capacity(right - left);
+    column_map.extend((left..right).map(source_x));
+    column_map
+}
+
+fn draw_nearest_pixels(
+    source: tiny_skia::PixmapRef<'_>,
+    pixels: &mut tiny_skia::PixmapMut<'_>,
+    left: usize,
+    top: usize,
+    bottom: usize,
+    column_map: &[usize],
+    mut source_y_for_destination: impl FnMut(usize) -> usize,
+) {
+    let destination_width = pixels.width() as usize;
+    let source_width = source.width() as usize;
     let source_pixels = source.pixels();
     let destination_pixels = pixels.pixels_mut();
     let mut previous_source_y = None;
     let mut previous_destination_row = 0;
 
     for destination_y in top..bottom {
-        let seed_x = left as f32 + 0.5;
-        let seed_y = destination_y as f32 + 0.5;
-        let source_y = seed_x * inverse.ky + (seed_y * inverse.sy + inverse.ty);
-        let source_y = source_y.max(0.0).min(source_max_y).trunc() as u32;
+        let source_y = source_y_for_destination(destination_y);
         let destination_start = destination_y * destination_width + left;
 
         if previous_source_y == Some(source_y) {
@@ -633,11 +759,11 @@ fn try_scale_nearest_opaque(
         } else {
             let destination_row = &mut destination_pixels
                 [destination_start..destination_start + column_map.len()];
-            let source_row = &source_pixels[source_y as usize * source_width
-                ..(source_y as usize + 1) * source_width];
+            let source_row = &source_pixels
+                [source_y * source_width..(source_y + 1) * source_width];
 
             for (destination_pixel, source_x) in
-                destination_row.iter_mut().zip(&column_map)
+                destination_row.iter_mut().zip(column_map)
             {
                 *destination_pixel = source_row[*source_x];
             }
@@ -646,8 +772,6 @@ fn try_scale_nearest_opaque(
             previous_destination_row = destination_start;
         }
     }
-
-    true
 }
 
 fn raster_edge_coordinate(value: f32) -> Option<i32> {
@@ -740,6 +864,24 @@ mod tests {
         source
     }
 
+    fn coordinate_source_pixel(x: u32, y: u32) -> [u8; 4] {
+        [x as u8, y as u8, x as u8, u8::MAX]
+    }
+
+    fn coordinate_source(width: u32, height: u32) -> Vec<u8> {
+        assert!(width <= 256 && height <= 256);
+
+        let mut source = Vec::with_capacity((width * height * 4) as usize);
+
+        for y in 0..height {
+            for x in 0..width {
+                source.extend(coordinate_source_pixel(x, y));
+            }
+        }
+
+        source
+    }
+
     fn translucent_source(width: u32, height: u32) -> Vec<u8> {
         let mut source = Vec::with_capacity((width * height * 4) as usize);
 
@@ -770,6 +912,11 @@ mod tests {
         }
 
         bytes
+    }
+
+    fn pixel_at(pixels: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+        let offset = ((y * width + x) * 4) as usize;
+        pixels[offset..offset + 4].try_into().unwrap()
     }
 
     fn premultiplied_source(source: &[u8]) -> Vec<u32> {
@@ -1999,6 +2146,84 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn snapped_nearest_samples_real_preview_scales_at_pixel_centers() {
+        let source = coordinate_source(256, 256);
+
+        let scaled_1p37 = run_pipeline(
+            256,
+            256,
+            &source,
+            1035,
+            462,
+            Rectangle::new(Point::new(684.0, 111.0), Size::new(351.0, 351.0)),
+            1.0,
+            tiny_skia::Transform::identity(),
+            None,
+            raster::FilterMethod::Nearest,
+            true,
+        );
+        assert_eq!(
+            pixel_at(&scaled_1p37, 1035, 859, 125),
+            coordinate_source_pixel(128, 10)
+        );
+        assert_eq!(
+            pixel_at(&scaled_1p37, 1035, 721, 286),
+            coordinate_source_pixel(27, 128)
+        );
+
+        let scaled_1p17 = run_pipeline(
+            256,
+            256,
+            &source,
+            684,
+            762,
+            Rectangle::new(Point::new(384.0, 462.0), Size::new(300.0, 300.0)),
+            1.0,
+            tiny_skia::Transform::identity(),
+            None,
+            raster::FilterMethod::Nearest,
+            true,
+        );
+        assert_eq!(
+            pixel_at(&scaled_1p17, 684, 666, 649),
+            coordinate_source_pixel(241, 160)
+        );
+    }
+
+    #[test]
+    fn snapped_nearest_clipping_keeps_original_target_origin() {
+        let source = coordinate_source(256, 256);
+        let destination_width = 900;
+        let destination_height = 300;
+        let clip_bounds =
+            Rectangle::new(Point::new(700.0, 115.0), Size::new(200.0, 185.0));
+        let clip_mask =
+            reference_mask(destination_width, destination_height, clip_bounds);
+        let actual = run_pipeline(
+            256,
+            256,
+            &source,
+            destination_width,
+            destination_height,
+            Rectangle::new(Point::new(684.0, 111.0), Size::new(351.0, 351.0)),
+            1.0,
+            tiny_skia::Transform::identity(),
+            Some((&clip_mask, clip_bounds)),
+            raster::FilterMethod::Nearest,
+            true,
+        );
+
+        assert_eq!(
+            pixel_at(&actual, destination_width, 859, 125),
+            coordinate_source_pixel(128, 10)
+        );
+        assert_eq!(
+            pixel_at(&actual, destination_width, 721, 286),
+            coordinate_source_pixel(27, 128)
+        );
     }
 
     #[test]
