@@ -1163,14 +1163,10 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::UndoGeometry => {
-            state.clear_incident_hop_returns();
-            state.clear_aggregate_drill_returns();
             state.undo_geometry();
             Task::none()
         }
         Message::RedoGeometry => {
-            state.clear_incident_hop_returns();
-            state.clear_aggregate_drill_returns();
             state.redo_geometry();
             Task::none()
         }

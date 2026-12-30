@@ -153,6 +153,7 @@ impl AppState {
         self.session_id = self.session_id.wrapping_add(1).max(1);
         self.zoom_preview = None;
         let _ = self.discard_pointer_interaction();
+        self.clear_temporary_returns();
         self.hover = crate::canvas::Hover::None;
         if matches!(self.selection, crate::canvas::Selection::Aggregate { .. }) {
             self.clear_selection();

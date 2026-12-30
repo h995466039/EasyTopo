@@ -495,16 +495,24 @@ mod tests {
         assert!(state.aggregate_click_tracker.last_click.is_none());
     }
 
-    fn key_press(key: keyboard::Key, physical_key: keyboard::key::Physical) -> keyboard::Event {
+    fn key_press_with_modifiers(
+        key: keyboard::Key,
+        physical_key: keyboard::key::Physical,
+        modifiers: keyboard::Modifiers,
+    ) -> keyboard::Event {
         keyboard::Event::KeyPressed {
             modified_key: key.clone(),
             key,
             physical_key,
             location: keyboard::Location::Standard,
-            modifiers: keyboard::Modifiers::empty(),
+            modifiers,
             text: None,
             repeat: false,
         }
+    }
+
+    fn key_press(key: keyboard::Key, physical_key: keyboard::key::Physical) -> keyboard::Event {
+        key_press_with_modifiers(key, physical_key, keyboard::Modifiers::empty())
     }
 
     fn send_escape(state: &mut AppState) {
@@ -515,6 +523,74 @@ mod tests {
                 keyboard::key::Physical::Code(keyboard::key::Code::Escape),
             )),
         );
+    }
+
+    fn send_undo_shortcut(state: &mut AppState) {
+        let _ = update(
+            state,
+            Message::Keyboard(key_press_with_modifiers(
+                keyboard::Key::Character("z".into()),
+                keyboard::key::Physical::Code(keyboard::key::Code::KeyZ),
+                keyboard::Modifiers::COMMAND,
+            )),
+        );
+    }
+
+    fn send_redo_shortcut(state: &mut AppState) {
+        let _ = update(
+            state,
+            Message::Keyboard(key_press_with_modifiers(
+                keyboard::Key::Character("Z".into()),
+                keyboard::key::Physical::Code(keyboard::key::Code::KeyZ),
+                keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT,
+            )),
+        );
+    }
+
+    fn push_stale_aggregate_return_stack(state: &mut AppState) -> (Selection, Camera, usize) {
+        let target = demo_target(state, 2);
+        for kind in [
+            TemporaryReturnKind::IncidentHop,
+            TemporaryReturnKind::Locate,
+            TemporaryReturnKind::Navigation,
+        ] {
+            let previous = state.capture_reveal_return(kind);
+            state.push_temporary_return(previous);
+        }
+
+        let camera = state.camera.expect("camera should exist");
+        click(state, target.point);
+        let selection = state.selection.clone();
+        assert!(matches!(selection, Selection::Aggregate { .. }));
+        let _ = update(state, Message::SelectPage(PanelPage::AggregateMembers, 1));
+        let _ = update(state, Message::FitSelection);
+        assert_eq!(state.temporary_returns.len(), 4);
+        assert_eq!(
+            state.temporary_return_kind(),
+            Some(TemporaryReturnKind::AggregateDrill)
+        );
+        (selection, camera, 1)
+    }
+
+    fn prime_pending_aggregate_click_chain(state: &mut AppState) -> Camera {
+        set_overview_camera(state, 0.02);
+        let target = visible_aggregate_targets(state, 1)
+            .into_iter()
+            .next()
+            .expect("overview should expose an aggregate");
+        click(state, target.point);
+        send_canvas(
+            state,
+            CanvasEvent::ButtonPressed {
+                button: mouse::Button::Left,
+                x: target.point.x,
+                y: target.point.y,
+            },
+        );
+        assert!(matches!(state.selection, Selection::Aggregate { .. }));
+        assert!(state.aggregate_click_tracker.last_click.is_some());
+        assert!(state.aggregate_click_tracker.press.is_some());
+        state.camera.expect("camera should exist")
     }
 
     fn hidden_role_bucket_index(state: &AppState) -> usize {
@@ -1538,6 +1614,261 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![TemporaryReturnKind::Locate, TemporaryReturnKind::Navigation,]
         );
+    }
+
+    #[test]
+    fn keyboard_undo_applies_geometry_then_clears_all_temporary_returns() {
+        let mut state = demo_state();
+        let initial_positions = state
+            .scene
+            .as_ref()
+            .expect("scene should exist")
+            .positions()
+            .to_vec();
+        let initial_layout = state.layout_mode;
+        let _ = update(&mut state, Message::SetLayout(LayoutMode::Circular));
+        let circular_positions = state
+            .scene
+            .as_ref()
+            .expect("scene should exist")
+            .positions()
+            .to_vec();
+        assert_ne!(circular_positions, initial_positions);
+        assert!(state.geometry_history.can_undo());
+
+        let (stale_selection, stale_camera, _) = push_stale_aggregate_return_stack(&mut state);
+        let latest_camera = prime_pending_aggregate_click_chain(&mut state);
+        assert_ne!(Some(latest_camera), Some(stale_camera));
+        assert_eq!(state.temporary_returns.len(), 4);
+        assert!(state.aggregate_click_tracker.press.is_some());
+        assert!(state.aggregate_click_tracker.last_click.is_some());
+
+        send_undo_shortcut(&mut state);
+
+        assert_eq!(state.layout_mode, initial_layout);
+        assert_eq!(
+            state
+                .scene
+                .as_ref()
+                .expect("scene should exist")
+                .positions(),
+            initial_positions.as_slice()
+        );
+        assert!(!state.geometry_history.can_undo());
+        assert!(state.geometry_history.can_redo());
+        assert!(state.temporary_returns.is_empty());
+        assert!(state.aggregate_click_tracker.press.is_none());
+        assert!(state.aggregate_click_tracker.last_click.is_none());
+        assert_eq!(state.selection, Selection::None);
+        assert_eq!(state.camera, Some(latest_camera));
+
+        let _ = update(
+            &mut state,
+            Message::SelectPage(PanelPage::AggregateMembers, 2),
+        );
+        send_escape(&mut state);
+
+        assert_ne!(state.selection, stale_selection);
+        assert_ne!(state.camera, Some(stale_camera));
+        assert_eq!(state.camera, Some(latest_camera));
+        assert_eq!(
+            state.workbench.page(PanelPage::AggregateMembers),
+            2,
+            "Escape must not restore the cleared aggregate return"
+        );
+        assert!(state.temporary_returns.is_empty());
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn keyboard_redo_applies_geometry_then_clears_all_temporary_returns() {
+        let mut state = demo_state();
+        let initial_positions = state
+            .scene
+            .as_ref()
+            .expect("scene should exist")
+            .positions()
+            .to_vec();
+        let initial_layout = state.layout_mode;
+        let _ = update(&mut state, Message::SetLayout(LayoutMode::Circular));
+        let circular_positions = state
+            .scene
+            .as_ref()
+            .expect("scene should exist")
+            .positions()
+            .to_vec();
+        assert_ne!(circular_positions, initial_positions);
+        state.undo_geometry();
+        assert_eq!(state.layout_mode, initial_layout);
+        assert!(state.geometry_history.can_redo());
+
+        let (stale_selection, stale_camera, _) = push_stale_aggregate_return_stack(&mut state);
+        let latest_camera = prime_pending_aggregate_click_chain(&mut state);
+        assert_ne!(Some(latest_camera), Some(stale_camera));
+        assert_eq!(state.temporary_returns.len(), 4);
+        assert!(state.aggregate_click_tracker.press.is_some());
+        assert!(state.aggregate_click_tracker.last_click.is_some());
+
+        send_redo_shortcut(&mut state);
+
+        assert_eq!(state.layout_mode, LayoutMode::Circular);
+        assert_eq!(
+            state
+                .scene
+                .as_ref()
+                .expect("scene should exist")
+                .positions(),
+            circular_positions.as_slice()
+        );
+        assert!(state.geometry_history.can_undo());
+        assert!(!state.geometry_history.can_redo());
+        assert!(state.temporary_returns.is_empty());
+        assert!(state.aggregate_click_tracker.press.is_none());
+        assert!(state.aggregate_click_tracker.last_click.is_none());
+        assert_eq!(state.selection, Selection::None);
+        assert_eq!(state.camera, Some(latest_camera));
+
+        let _ = update(
+            &mut state,
+            Message::SelectPage(PanelPage::AggregateMembers, 2),
+        );
+        send_escape(&mut state);
+
+        assert_ne!(state.selection, stale_selection);
+        assert_ne!(state.camera, Some(stale_camera));
+        assert_eq!(state.camera, Some(latest_camera));
+        assert_eq!(
+            state.workbench.page(PanelPage::AggregateMembers),
+            2,
+            "Escape must not restore the cleared aggregate return"
+        );
+        assert!(state.temporary_returns.is_empty());
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn undo_and_redo_without_targets_preserve_temporary_returns() {
+        for redo in [false, true] {
+            let mut state = demo_state();
+            assert!(!state.geometry_history.can_undo());
+            assert!(!state.geometry_history.can_redo());
+            let (stale_selection, stale_camera, stale_page) =
+                push_stale_aggregate_return_stack(&mut state);
+            let drilled_selection = state.selection.clone();
+            let drilled_camera = state.camera;
+            let drilled_page = state.workbench.page(PanelPage::AggregateMembers);
+
+            let _ = update(
+                &mut state,
+                if redo {
+                    Message::RedoGeometry
+                } else {
+                    Message::UndoGeometry
+                },
+            );
+
+            assert_eq!(state.temporary_returns.len(), 4);
+            assert_eq!(
+                state.temporary_return_kind(),
+                Some(TemporaryReturnKind::AggregateDrill)
+            );
+            assert_eq!(state.selection, drilled_selection);
+            assert_eq!(state.camera, drilled_camera);
+            assert_eq!(
+                state.workbench.page(PanelPage::AggregateMembers),
+                drilled_page
+            );
+
+            send_escape(&mut state);
+            assert_eq!(state.temporary_returns.len(), 3);
+            assert_eq!(state.selection, stale_selection);
+            assert_eq!(state.camera, Some(stale_camera));
+            assert_eq!(
+                state.workbench.page(PanelPage::AggregateMembers),
+                stale_page
+            );
+            state.tile_pool.cancel_all();
+        }
+    }
+
+    #[test]
+    fn undo_and_redo_without_package_preserve_temporary_returns() {
+        for redo in [false, true] {
+            let mut state = demo_state();
+            let initial_positions = state
+                .scene
+                .as_ref()
+                .expect("scene should exist")
+                .positions()
+                .to_vec();
+            let initial_layout = state.layout_mode;
+            let _ = update(&mut state, Message::SetLayout(LayoutMode::Circular));
+            let circular_positions = state
+                .scene
+                .as_ref()
+                .expect("scene should exist")
+                .positions()
+                .to_vec();
+
+            let (expected_layout, expected_positions) = if redo {
+                state.undo_geometry();
+                (initial_layout, initial_positions.clone())
+            } else {
+                (LayoutMode::Circular, circular_positions.clone())
+            };
+
+            let (stale_selection, stale_camera, stale_page) =
+                push_stale_aggregate_return_stack(&mut state);
+            let drilled_selection = state.selection.clone();
+            let drilled_camera = state.camera;
+            let _ = update(
+                &mut state,
+                Message::SelectPage(PanelPage::AggregateMembers, 2),
+            );
+            state.package = None;
+
+            let _ = update(
+                &mut state,
+                if redo {
+                    Message::RedoGeometry
+                } else {
+                    Message::UndoGeometry
+                },
+            );
+
+            assert_eq!(state.layout_mode, expected_layout);
+            assert_eq!(
+                state
+                    .scene
+                    .as_ref()
+                    .expect("scene should exist")
+                    .positions(),
+                expected_positions.as_slice()
+            );
+            assert_eq!(state.temporary_returns.len(), 4);
+            assert_eq!(
+                state.temporary_return_kind(),
+                Some(TemporaryReturnKind::AggregateDrill)
+            );
+            assert_eq!(state.selection, drilled_selection);
+            assert_eq!(state.camera, drilled_camera);
+            assert_eq!(state.workbench.page(PanelPage::AggregateMembers), 2);
+            assert_eq!(state.geometry_history.can_undo(), !redo);
+            assert_eq!(state.geometry_history.can_redo(), redo);
+
+            send_escape(&mut state);
+            assert_eq!(state.temporary_returns.len(), 3);
+            assert_eq!(state.selection, stale_selection);
+            assert_eq!(state.camera, Some(stale_camera));
+            assert_eq!(
+                state.workbench.page(PanelPage::AggregateMembers),
+                stale_page
+            );
+            assert_eq!(state.layout_mode, expected_layout);
+            assert_eq!(state.geometry_history.can_undo(), !redo);
+            assert_eq!(state.geometry_history.can_redo(), redo);
+            state.tile_pool.cancel_all();
+        }
     }
 
     #[test]
