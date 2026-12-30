@@ -5,9 +5,9 @@ use topo_render::Scene;
 
 use super::super::{detail_kv, muted_note, page_bounds, pager_row, section_line, PANEL_PAGE_SIZE};
 use super::{
-    display_name, quick_source_button, quick_source_for_link, AppState, Message, PanelPage,
+    display_name, link_is_filtered_out, quick_source_button, quick_source_for_link, AppState,
+    Message, PanelPage,
 };
-use crate::analysis::link_visible_in_layers;
 use crate::canvas::Selection;
 use crate::ui;
 
@@ -25,10 +25,6 @@ fn port_link_page<'a>(state: &AppState, links: &'a [LinkIndex]) -> PortLinkPage<
         page,
         pages,
     }
-}
-
-fn link_is_filtered_out(state: &AppState, scene: &Scene, link_index: LinkIndex) -> bool {
-    !link_visible_in_layers(scene, link_index, state.layers, state.link_plane.as_deref())
 }
 
 fn page_source(

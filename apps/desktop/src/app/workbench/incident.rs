@@ -10,15 +10,23 @@ use super::{
     layer_label_cn, link_endpoints, link_target_button, muted_note, page_bounds, pager_row,
     section_line, status_text, AppState, Message, PanelPage,
 };
-use crate::analysis::{AnomalyRef, FocusTarget, IncidentDirection, IncidentSource, NetworkSummary};
+use crate::analysis::{
+    link_visible_in_layers, AnomalyRef, FocusTarget, IncidentAnalysis, IncidentDirection,
+    IncidentSource, NetworkSummary,
+};
 use crate::canvas::Selection;
 use crate::icons::Icon;
 use crate::ui;
 
 mod path;
 mod ports;
+mod support;
 
 const QUICK_SOURCE_PAGE_SIZE: usize = 3;
+
+fn link_is_filtered_out(state: &AppState, scene: &Scene, link_index: LinkIndex) -> bool {
+    !link_visible_in_layers(scene, link_index, state.layers, state.link_plane.as_deref())
+}
 
 fn display_name<'a>(name: &'a str, id: &'a str) -> &'a str {
     if name.trim().is_empty() {
@@ -227,7 +235,9 @@ pub(super) fn panel(state: &AppState) -> Element<'static, Message> {
         &incident.analysis,
         &state.selection,
         aggregate_view_active,
-    ) {
+    )
+    .or_else(|| support::basis_card(state, scene, &incident.analysis, &state.selection))
+    {
         children.push(basis);
     }
 
@@ -356,7 +366,7 @@ pub(super) fn panel(state: &AppState) -> Element<'static, Message> {
         scene,
         "关联逻辑链路",
         &incident.analysis.affected_business_links,
-        None,
+        Some(&incident.analysis),
         PanelPage::IncidentBusiness,
         "当前范围内没有关联逻辑链路",
     ));
@@ -374,7 +384,7 @@ pub(super) fn panel(state: &AppState) -> Element<'static, Message> {
         scene,
         "邻接链路",
         &incident.analysis.neighborhood_links,
-        Some(&incident.analysis.link_distances),
+        Some(&incident.analysis),
         PanelPage::IncidentLinks,
         "当前半径内没有邻接链路",
     ));
@@ -386,7 +396,7 @@ pub(super) fn panel(state: &AppState) -> Element<'static, Message> {
         scene,
         "跨层依赖",
         &incident.analysis.support_links,
-        Some(&incident.analysis.support_depths),
+        Some(&incident.analysis),
         PanelPage::IncidentSupport,
         "当前范围没有跨层依赖",
     ));
@@ -528,11 +538,11 @@ fn empty_panel(state: &AppState, scene: &Scene, snapshot: &Snapshot) -> Element<
             total,
             QUICK_SOURCE_PAGE_SIZE,
         );
-        for source in state
-            .workbench
-            .quick_sources
-            .page(page, QUICK_SOURCE_PAGE_SIZE)
-        {
+        let page_sources = quick_source_page(state, scene, page);
+        if page_sources.iter().any(|source| source.filtered_out) {
+            children.push(muted_note("筛选外链路点击后会临时解除筛选并定位。"));
+        }
+        for source in page_sources {
             children.push(quick_source_button(source));
         }
         children.extend(pager_row(
@@ -545,6 +555,22 @@ fn empty_panel(state: &AppState, scene: &Scene, snapshot: &Snapshot) -> Element<
         ));
     }
     Column::with_children(children).spacing(8).into()
+}
+
+fn quick_source_page(state: &AppState, scene: &Scene, page: usize) -> Vec<QuickSource> {
+    let mut sources = state
+        .workbench
+        .quick_sources
+        .page(page, QUICK_SOURCE_PAGE_SIZE);
+    for source in &mut sources {
+        let FocusTarget::Link(id) = &source.target else {
+            continue;
+        };
+        if let Some(link_index) = scene.link_index(id) {
+            source.filtered_out = link_is_filtered_out(state, scene, link_index);
+        }
+    }
+    sources
 }
 
 fn selected_source_button(target: FocusTarget, name: String) -> Element<'static, Message> {
@@ -954,7 +980,7 @@ fn link_target_section(
     scene: &Scene,
     title: &'static str,
     links: &[LinkIndex],
-    depths: Option<&[Option<u8>]>,
+    analysis: Option<&IncidentAnalysis>,
     key: PanelPage,
     empty: &'static str,
 ) -> Vec<Element<'static, Message>> {
@@ -964,6 +990,17 @@ fn link_target_section(
         return children;
     }
     let snapshot = scene.snapshot();
+    let depths = analysis.and_then(|analysis| match key {
+        PanelPage::IncidentLinks => Some(analysis.link_distances.as_slice()),
+        PanelPage::IncidentSupport => Some(analysis.support_depths.as_slice()),
+        _ => None,
+    });
+    let basis_analysis = matches!(
+        key,
+        PanelPage::IncidentBusiness | PanelPage::IncidentSupport
+    )
+    .then_some(analysis)
+    .flatten();
     let (start, end, page, pages) = page_bounds(state, key, links.len(), super::PANEL_PAGE_SIZE);
     for link_index in &links[start..end] {
         let Some(link) = snapshot.links.get(*link_index as usize) else {
@@ -983,12 +1020,36 @@ fn link_target_section(
             subtitle.push_str(" · ");
             subtitle.push_str(&depth);
         }
-        children.push(link_target_button(
+        let link_id = link.id.clone();
+        let row = link_target_button(
             link_display_name(link).to_owned(),
             subtitle,
-            FocusTarget::Link(link.id.clone()),
+            FocusTarget::Link(link_id.clone()),
             link.status,
-        ));
+        );
+        if basis_analysis.is_some_and(|analysis| analysis.has_support_basis(*link_index)) {
+            children.push(
+                Row::with_children(vec![
+                    row,
+                    button(
+                        text("依据")
+                            .size(11)
+                            .font(ui::medium_font())
+                            .color(ui::PRIMARY)
+                            .wrapping(Wrapping::None),
+                    )
+                    .on_press(Message::ShowIncidentLinkBasis(link_id))
+                    .style(ui::ghost_button_style)
+                    .padding([5, 6])
+                    .into(),
+                ])
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .into(),
+            );
+        } else {
+            children.push(row);
+        }
     }
     children.extend(pager_row(
         state,
@@ -1082,15 +1143,16 @@ fn source_title(scene: &Scene, source: &IncidentSource) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_quick_sources, display_name, group_target_section, incident_controls,
+        build_quick_sources, display_name, empty_panel, group_target_section, incident_controls,
         incident_direction_buttons, incident_radius_buttons, link_depth_label, link_display_name,
-        link_endpoint_pair, quick_source_button, quick_source_for_link, selected_source_button,
-        source_summary_card, PanelPage, QuickSource, QuickSourceCache, QuickSourceKind,
+        link_endpoint_pair, link_target_section, quick_source_button, quick_source_for_link,
+        quick_source_page, selected_source_button, source_summary_card, AppState, PanelPage,
+        QuickSource, QuickSourceCache, QuickSourceKind,
     };
     use crate::analysis::{
         FocusTarget, IncidentAnalysis, IncidentDirection, IncidentSource, NetworkSummary, ViewMode,
     };
-    use crate::app::{boot, update, Message};
+    use crate::app::{boot, update, Message, SceneOrigin, TemporaryReturnKind};
     use crate::canvas::Selection;
     use crate::cli::CliOptions;
     use crate::pipeline::load_pipeline;
@@ -1114,6 +1176,22 @@ mod tests {
         let package = topo_core::validate_bytes(&bytes, &Limits::default(), &|| false).unwrap();
         let positions = vec![Point::new(0.0, 0.0); package.snapshot.nodes.len()];
         Scene::from_validated(&package, &positions, &|| false).unwrap()
+    }
+
+    fn fixture_state(file: &str) -> AppState {
+        let loaded = load_pipeline(&fixture_path(file)).unwrap();
+        let (mut state, _) = boot(CliOptions {
+            file: None,
+            capture_dir: None,
+            bench: None,
+            smoke_exit_ms: None,
+        });
+        state.canvas_logical_size = Some(Size::new(800.0, 600.0));
+        state.content_logical_size = Size::new(1_440.0, 900.0);
+        state.dpi_scale = 1.0;
+        state.accept_normal_loaded(loaded, Some(SceneOrigin::File));
+        state.loading = false;
+        state
     }
 
     fn layout_max_right(layout: layout::Layout<'_>) -> f32 {
@@ -1259,6 +1337,119 @@ mod tests {
     }
 
     #[test]
+    fn quick_source_page_marks_current_filters_without_mutating_the_scene_cache() {
+        let mut state = fixture_state("operations.topo.json");
+        let _ = update(&mut state, Message::SetView(ViewMode::Physical));
+        let scene = Arc::clone(state.scene.as_ref().unwrap());
+        state
+            .workbench
+            .quick_sources
+            .ensure(&scene, state.summary.as_ref());
+        let cached_before = state.workbench.quick_sources.all();
+        assert_eq!(cached_before.len(), 3);
+
+        let physical_page = quick_source_page(&state, &scene, 0);
+        let physical_vpn = physical_page
+            .iter()
+            .find(|source| source.target == FocusTarget::Link("vpn-100".to_owned()))
+            .expect("VPN is on the current quick-source page");
+        let physical_phy_two = physical_page
+            .iter()
+            .find(|source| source.target == FocusTarget::Link("phy-2".to_owned()))
+            .expect("physical link is on the current quick-source page");
+        assert!(physical_vpn.filtered_out);
+        assert!(!physical_phy_two.filtered_out);
+        assert_eq!(state.workbench.quick_sources.all(), cached_before);
+
+        for width in [214.0_f32, 304.0] {
+            let panel = empty_panel(&state, &scene, scene.snapshot());
+            assert_panel_element_fits(panel, width);
+        }
+
+        let _ = update(&mut state, Message::SetView(ViewMode::L3));
+        let l3_page = quick_source_page(&state, &scene, 0);
+        assert!(l3_page
+            .iter()
+            .find(|source| source.target == FocusTarget::Link("phy-2".to_owned()))
+            .is_some_and(|source| source.filtered_out));
+        assert!(l3_page
+            .iter()
+            .find(|source| source.target == FocusTarget::Link("vpn-100".to_owned()))
+            .is_some_and(|source| !source.filtered_out));
+
+        let _ = update(&mut state, Message::SetView(ViewMode::Physical));
+        let filtered_source = quick_source_page(&state, &scene, 0)
+            .into_iter()
+            .find(|source| source.target == FocusTarget::Link("vpn-100".to_owned()))
+            .unwrap();
+        assert!(filtered_source.filtered_out);
+        let _ = update(
+            &mut state,
+            Message::SetIncidentSource(filtered_source.target),
+        );
+        assert_eq!(state.view_mode, ViewMode::Comprehensive);
+        assert_eq!(state.layers, ViewMode::Comprehensive.layer_mask());
+        assert_eq!(state.incident.as_ref().unwrap().radius, 1);
+        assert_eq!(
+            state.incident.as_ref().unwrap().source,
+            IncidentSource::Link("vpn-100".to_owned())
+        );
+        assert_eq!(
+            state.temporary_return_kind(),
+            Some(TemporaryReturnKind::Locate)
+        );
+        assert!(state
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text.contains("Esc 返回")));
+
+        let _ = state.handle_escape();
+        assert_eq!(state.view_mode, ViewMode::Physical);
+        assert_eq!(state.layers, ViewMode::Physical.layer_mask());
+        assert!(state.incident.is_none());
+        assert!(state.temporary_returns.is_empty());
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn incident_link_sections_with_basis_actions_fit_narrow_panels() {
+        let mut state = fixture_state("operations.topo.json");
+        let _ = update(&mut state, Message::SetView(ViewMode::Physical));
+        let _ = update(
+            &mut state,
+            Message::SetIncidentSource(FocusTarget::Link("phy-1".to_owned())),
+        );
+        let scene = Arc::clone(state.scene.as_ref().unwrap());
+        let analysis = Arc::clone(&state.incident.as_ref().unwrap().analysis);
+        for width in [214.0_f32, 304.0] {
+            let mut children = link_target_section(
+                &state,
+                &scene,
+                "关联逻辑链路",
+                &analysis.affected_business_links,
+                Some(&analysis),
+                PanelPage::IncidentBusiness,
+                "当前范围内没有关联逻辑链路",
+            );
+            children.extend(link_target_section(
+                &state,
+                &scene,
+                "跨层依赖",
+                &analysis.support_links,
+                Some(&analysis),
+                PanelPage::IncidentSupport,
+                "当前范围没有跨层依赖",
+            ));
+            let panel: Element<'static, Message> = Column::with_children(children)
+                .spacing(8)
+                .width(Length::Fill)
+                .into();
+            assert_panel_element_fits(panel, width);
+        }
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
     fn link_rows_follow_declared_direction_and_fallback_to_ids() {
         let scene = scene_from_value(json!({
             "schema_version": "1.0",
@@ -1379,6 +1570,11 @@ mod tests {
         assert_eq!(analysis.link_distances[adjacent_carrier as usize], Some(1));
         assert!(analysis.support_links.contains(&adjacent_carrier));
         assert_eq!(analysis.support_depths[adjacent_carrier as usize], Some(0));
+        assert!(analysis.has_support_basis(adjacent_carrier));
+        assert_eq!(
+            analysis.support_chain(adjacent_carrier),
+            Some(vec![source, adjacent_carrier])
+        );
 
         assert_eq!(
             link_depth_label(PanelPage::IncidentLinks, Some(0)).as_deref(),

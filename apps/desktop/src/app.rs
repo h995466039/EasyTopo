@@ -854,6 +854,7 @@ pub enum Message {
     Locate(FocusTarget),
     LocateIncidentLink(String),
     ShowIncidentBasis,
+    ShowIncidentLinkBasis(String),
     SetIncidentFromSelection,
     SetIncidentSource(FocusTarget),
     SetIncidentRadius(u8),
@@ -1241,6 +1242,19 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
                 y: Some(0.0),
             },
         ),
+        Message::ShowIncidentLinkBasis(link_id) => {
+            if state.show_incident_link_basis(&link_id) {
+                iced::widget::operation::scroll_to::<Message>(
+                    workbench::RIGHT_PANEL_SCROLL_ID,
+                    iced::widget::operation::AbsoluteOffset {
+                        x: None,
+                        y: Some(0.0),
+                    },
+                )
+            } else {
+                Task::none()
+            }
+        }
         Message::SetIncidentFromSelection => {
             state.set_incident_from_selection();
             Task::none()
@@ -3804,6 +3818,28 @@ impl AppState {
         }
     }
 
+    fn show_incident_link_basis(&mut self, link_id: &str) -> bool {
+        let Some(scene) = self.scene.as_deref() else {
+            return false;
+        };
+        let Some(link_index) = scene.link_index(link_id) else {
+            return false;
+        };
+        let Some(incident) = self.incident.as_ref() else {
+            return false;
+        };
+        if !incident.analysis.has_support_basis(link_index) {
+            return false;
+        }
+        self.replace_selection(Selection::Link {
+            id: link_id.to_owned(),
+        });
+        self.rebuild_labels();
+        self.bump_revision();
+        self.sync_model();
+        true
+    }
+
     fn set_incident_from_selection(&mut self) {
         let source = match &self.selection {
             Selection::Node { id } => Some(IncidentSource::Node(id.clone())),
@@ -4162,7 +4198,7 @@ impl AppState {
             self.locate_focus_target_with_return(&FocusTarget::Link(link_id.to_owned()), true);
         self.right_tab = RightTab::Details;
         self.notice = Some(WorkbenchNotice {
-            text: "已定位邻接跳并打开详情 · Esc 返回事故依据".to_owned(),
+            text: "已定位事故链路并打开详情 · Esc 返回事故依据".to_owned(),
             tone: NoticeTone::Neutral,
         });
         task
@@ -4245,7 +4281,7 @@ impl AppState {
         let task = self.restore_reveal_return(previous);
         let text = match kind {
             TemporaryReturnKind::AggregateDrill => "已返回聚合详情与放大前镜头",
-            TemporaryReturnKind::IncidentHop => "已返回事故邻接依据",
+            TemporaryReturnKind::IncidentHop => "已返回事故链路依据",
             TemporaryReturnKind::Locate => "已返回定位前的视图与分组树",
             TemporaryReturnKind::Navigation => "已返回网元导航并恢复之前视图与镜头",
         };
@@ -5874,8 +5910,8 @@ mod tests {
     use crate::canvas::{CanvasEvent, MarqueeMode, Selection, SelectionMarquee};
     use crate::cli::CliOptions;
     use crate::pipeline::{
-        load_builtin, load_demo, load_pipeline_cancellable, load_sample, BuiltinNetwork, GroupBox,
-        LoadedScene,
+        load_builtin, load_demo, load_pipeline, load_pipeline_cancellable, load_sample,
+        BuiltinNetwork, GroupBox, LoadedScene,
     };
     use iced::{keyboard, mouse, window, Size};
     use std::collections::HashSet;
@@ -6042,6 +6078,151 @@ mod tests {
             Selection::Node {
                 id: "pe-01".to_owned()
             }
+        );
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn incident_basis_action_preserves_filters_and_escape_restores_the_located_step() {
+        let mut state = app_state();
+        let loaded = load_pipeline(
+            &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/sample/operations.topo.json"),
+        )
+        .unwrap();
+        state.accept_normal_loaded(loaded, Some(SceneOrigin::File));
+        state.loading = false;
+        state.load_cancel = None;
+        state.tile_pool.cancel_all();
+
+        let _ = update(&mut state, Message::SetView(ViewMode::Physical));
+        let _ = update(
+            &mut state,
+            Message::SetIncidentSource(FocusTarget::Link("phy-1".to_owned())),
+        );
+        let _ = update(
+            &mut state,
+            Message::SetLinkPlane(Some("underlay".to_owned())),
+        );
+        let _ = update(
+            &mut state,
+            Message::Locate(FocusTarget::Node("ag-01".to_owned())),
+        );
+        let _ = update(
+            &mut state,
+            Message::SelectPage(PanelPage::IncidentSupport, 1),
+        );
+        let _ = update(
+            &mut state,
+            Message::SelectPage(PanelPage::IncidentBusiness, 1),
+        );
+
+        let selection_before = state.selection.clone();
+        let camera_before = state.camera;
+        let layers_before = state.layers;
+        let plane_before = state.link_plane.clone();
+        let pages_before = state.workbench.page_snapshot();
+        let analysis_before = Arc::clone(&state.incident.as_ref().unwrap().analysis);
+
+        let _ = update(
+            &mut state,
+            Message::ShowIncidentLinkBasis("phy-1".to_owned()),
+        );
+        assert_eq!(state.selection, selection_before);
+        assert_eq!(state.right_tab, RightTab::Incident);
+
+        let _ = update(
+            &mut state,
+            Message::ShowIncidentLinkBasis("l3-office-10".to_owned()),
+        );
+        assert_eq!(
+            state.selection,
+            Selection::Link {
+                id: "l3-office-10".to_owned()
+            }
+        );
+        assert_eq!(state.right_tab, RightTab::Incident);
+        assert_eq!(state.layers, layers_before);
+        assert_eq!(state.link_plane, plane_before);
+        assert_eq!(state.camera, camera_before);
+        assert_eq!(state.workbench.page_snapshot(), pages_before);
+        assert_eq!(state.incident.as_ref().unwrap().radius, 1);
+        assert!(Arc::ptr_eq(
+            &analysis_before,
+            &state.incident.as_ref().unwrap().analysis
+        ));
+
+        let _ = update(
+            &mut state,
+            Message::LocateIncidentLink("vpn-100".to_owned()),
+        );
+        assert_eq!(
+            state.selection,
+            Selection::Link {
+                id: "vpn-100".to_owned()
+            }
+        );
+        assert_eq!(state.right_tab, RightTab::Details);
+        assert_eq!(state.view_mode, ViewMode::Comprehensive);
+        assert_eq!(state.layers, ViewMode::Comprehensive.layer_mask());
+        assert_eq!(state.link_plane, None);
+        assert_eq!(
+            state.temporary_return_kind(),
+            Some(TemporaryReturnKind::IncidentHop)
+        );
+        assert!(state
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text.contains("事故链路")));
+
+        let _ = state.handle_escape();
+        assert_eq!(state.view_mode, ViewMode::Physical);
+        assert_eq!(state.layers, layers_before);
+        assert_eq!(state.link_plane, plane_before);
+        assert_eq!(
+            state.selection,
+            Selection::Link {
+                id: "l3-office-10".to_owned()
+            }
+        );
+        assert_eq!(state.camera, camera_before);
+        assert_eq!(state.right_tab, RightTab::Incident);
+        assert_eq!(
+            state.workbench.page(PanelPage::IncidentBusiness),
+            pages_before
+                .panel_pages
+                .get(&PanelPage::IncidentBusiness)
+                .copied()
+                .unwrap_or_default()
+        );
+        assert_eq!(
+            state.workbench.page(PanelPage::IncidentSupport),
+            pages_before
+                .panel_pages
+                .get(&PanelPage::IncidentSupport)
+                .copied()
+                .unwrap_or_default()
+        );
+        let incident = state.incident.as_ref().unwrap();
+        assert_eq!(incident.source, IncidentSource::Link("phy-1".to_owned()));
+        assert_eq!(incident.radius, 1);
+        assert_eq!(incident.direction, IncidentDirection::Both);
+        assert_eq!(incident.analysis.layers, layers_before);
+        assert!(incident
+            .analysis
+            .support_chain(
+                state
+                    .scene
+                    .as_ref()
+                    .unwrap()
+                    .link_index("l3-office-10")
+                    .unwrap()
+            )
+            .is_some());
+        assert!(state.temporary_returns.is_empty());
+        assert_eq!(
+            state.notice.as_ref().map(|notice| notice.text.as_str()),
+            Some("已返回事故链路依据")
         );
         state.tile_pool.cancel_all();
     }

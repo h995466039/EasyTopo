@@ -1649,7 +1649,7 @@ fn load_error_overlay(state: &AppState) -> Option<Element<'static, Message>> {
 fn return_banner(state: &AppState) -> Element<'static, Message> {
     let (tag, action) = match state.temporary_return_kind() {
         Some(TemporaryReturnKind::AggregateDrill) => ("聚合放大", "返回聚合详情"),
-        Some(TemporaryReturnKind::IncidentHop) => ("邻接跳", "返回事故依据"),
+        Some(TemporaryReturnKind::IncidentHop) => ("事故链路", "返回事故依据"),
         Some(TemporaryReturnKind::Navigation) => ("已选网元", "返回网元导航"),
         Some(TemporaryReturnKind::Locate) => ("已定位", "返回之前视图"),
         None => return space::horizontal().into(),

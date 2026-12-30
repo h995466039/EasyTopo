@@ -9,6 +9,7 @@ use topo_render::Scene;
 
 mod datacom_summary;
 mod incident_path;
+mod incident_support;
 #[cfg(test)]
 mod plane_tests;
 
@@ -1261,6 +1262,7 @@ pub struct IncidentAnalysis {
     pub neighborhood_links: Vec<LinkIndex>,
     pub support_links: Vec<LinkIndex>,
     pub support_depths: Vec<Option<u8>>,
+    pub support_predecessors: Vec<Option<LinkIndex>>,
     pub support_only_nodes: Vec<NodeIndex>,
     pub support_only_groups: Vec<String>,
     pub affected_groups: Vec<String>,
@@ -1392,6 +1394,7 @@ impl IncidentAnalysis {
         let mut neighborhood_link_flags = vec![false; link_count];
         let mut support_link_flags = vec![false; link_count];
         let mut support_depths = vec![None; link_count];
+        let mut support_predecessors = vec![None; link_count];
         let source_link = match resolved_source {
             ResolvedIncidentSource::Node(_) => None,
             ResolvedIncidentSource::Link(link) => Some(link),
@@ -1441,6 +1444,7 @@ impl IncidentAnalysis {
                 neighborhood_links: Vec::new(),
                 support_links: Vec::new(),
                 support_depths,
+                support_predecessors,
                 support_only_nodes: Vec::new(),
                 support_only_groups: Vec::new(),
                 affected_groups: Vec::new(),
@@ -1517,6 +1521,16 @@ impl IncidentAnalysis {
                 if depth_slot.is_none_or(|existing| next_depth < existing) {
                     *depth_slot = Some(next_depth);
                     support_queue.push_back(carrier);
+                }
+                if incident_support::prefer_predecessor(
+                    snapshot,
+                    &support_depths,
+                    &support_predecessors,
+                    &link_distances,
+                    link,
+                    carrier,
+                ) {
+                    support_predecessors[carrier as usize] = Some(link);
                 }
             }
         }
@@ -1678,6 +1692,7 @@ impl IncidentAnalysis {
             neighborhood_links,
             support_links,
             support_depths,
+            support_predecessors,
             support_only_nodes,
             support_only_groups,
             affected_groups,
@@ -1695,6 +1710,18 @@ impl IncidentAnalysis {
             &self.node_distances,
             &self.source_nodes,
             &self.node_predecessors,
+        )
+    }
+
+    pub fn has_support_basis(&self, link: LinkIndex) -> bool {
+        incident_support::has_basis(&self.support_predecessors, link)
+    }
+
+    pub fn support_chain(&self, target: LinkIndex) -> Option<Vec<LinkIndex>> {
+        incident_support::reconstruct_support_chain(
+            &self.support_depths,
+            &self.support_predecessors,
+            target,
         )
     }
 }
@@ -3325,6 +3352,14 @@ mod tests {
         assert_eq!(analysis.support_depths[link("l2-vlan-10")], Some(1));
         assert_eq!(analysis.support_depths[link("l3-office-10")], Some(2));
         assert_eq!(analysis.support_depths[link("vpn-100")], Some(1));
+        assert_eq!(
+            analysis.support_chain(link("l3-office-10") as LinkIndex),
+            Some(vec![
+                link("phy-1") as LinkIndex,
+                link("l2-vlan-10") as LinkIndex,
+                link("l3-office-10") as LinkIndex,
+            ])
+        );
     }
 
     #[test]
@@ -3394,6 +3429,15 @@ mod tests {
                 LayerMask::from_bits(LayerMask::PHYSICAL_BIT),
             )
             .unwrap();
+            let chain = |id: &str| {
+                analysis
+                    .support_chain(scene.link_index(id).unwrap())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|link| scene.snapshot().links[link as usize].id.clone())
+                    .collect::<Vec<_>>()
+            };
+            let chains = (chain("shared"), chain("top"));
             let by_id = analysis
                 .link_distances
                 .iter()
@@ -3405,7 +3449,7 @@ mod tests {
                     )
                 })
                 .collect::<std::collections::HashMap<_, _>>();
-            by_id
+            (by_id, chains)
         };
 
         let forward = links.to_vec();
@@ -3413,11 +3457,193 @@ mod tests {
         reversed.reverse();
         let forward = analyze(forward);
         let reversed = analyze(reversed);
+        assert_eq!(forward.0, reversed.0);
+        assert_eq!(forward.1, reversed.1);
+        assert_eq!(forward.0["p0"], (Some(1), Some(0)));
+        assert_eq!(forward.0["p1"], (Some(2), Some(0)));
+        assert_eq!(forward.0["shared"], (Some(1), Some(1)));
+        assert_eq!(forward.0["top"], (Some(1), Some(2)));
+        assert_eq!(
+            forward.1,
+            (
+                vec!["p0".to_owned(), "shared".to_owned()],
+                vec!["p0".to_owned(), "shared".to_owned(), "top".to_owned()],
+            )
+        );
+    }
+
+    #[test]
+    fn incident_support_predecessors_prefer_shallow_then_near_then_stable_id() {
+        let mut links = vec![
+            json!({"id": "p-a", "name": "P A", "layer": "physical", "source_port": "n0:a", "target_port": "n1:a", "direction": "both", "status": "up"}),
+            json!({"id": "p-b", "name": "P B", "layer": "physical", "source_port": "n1:b", "target_port": "n2:b", "direction": "both", "status": "up"}),
+            json!({"id": "p-z", "name": "P Z", "layer": "physical", "source_port": "n2:z", "target_port": "n3:z", "direction": "both", "status": "up"}),
+            json!({"id": "p-alt", "name": "P Alt", "layer": "physical", "source_port": "n0:alt", "target_port": "n2:alt", "direction": "both", "status": "up"}),
+            json!({"id": "mid-near", "name": "Mid near", "layer": "l2", "source_port": "n1:m1", "target_port": "n2:m1", "direction": "both", "status": "up", "supports": ["p-a"]}),
+            json!({"id": "mid-far", "name": "Mid far", "layer": "l2", "source_port": "n2:m2", "target_port": "n3:m2", "direction": "both", "status": "up", "supports": ["p-z"]}),
+            json!({"id": "mid-z", "name": "Mid Z", "layer": "l2", "source_port": "n0:mz", "target_port": "n2:mz", "direction": "both", "status": "up", "supports": ["p-alt"]}),
+            json!({"id": "mid-a", "name": "Mid A", "layer": "l2", "source_port": "n0:ma", "target_port": "n1:ma", "direction": "both", "status": "up", "supports": ["p-a"]}),
+            json!({"id": "top-near", "name": "Top near", "layer": "l3", "source_port": "n0:tn", "target_port": "n2:tn", "direction": "both", "status": "up", "supports": ["mid-far", "mid-near"]}),
+            json!({"id": "top-tie", "name": "Top tie", "layer": "l3", "source_port": "n0:tt", "target_port": "n2:tt", "direction": "both", "status": "up", "supports": ["mid-z", "mid-a"]}),
+            json!({"id": "top-shallow", "name": "Top shallow", "layer": "l3", "source_port": "n0:ts", "target_port": "n3:ts", "direction": "both", "status": "up", "supports": ["mid-near", "p-z"]}),
+        ];
+        let mut ports = Vec::new();
+        for link in &links {
+            let id = link["id"].as_str().unwrap();
+            let source_port = link["source_port"].as_str().unwrap().to_owned();
+            let target_port = link["target_port"].as_str().unwrap().to_owned();
+            let source_node = source_port.split(':').next().unwrap().to_owned();
+            let target_node = target_port.split(':').next().unwrap().to_owned();
+            ports.push(
+                json!({"id": source_port, "node_id": source_node, "name": id, "status": "up"}),
+            );
+            ports.push(
+                json!({"id": target_port, "node_id": target_node, "name": id, "status": "up"}),
+            );
+        }
+        let analyze = |ordered_links: Vec<Value>| {
+            let scene = scene_from_value(json!({
+                "schema_version": "1.0",
+                "network_id": "incident-support-rank",
+                "name": "Incident support rank",
+                "nodes": [
+                    {"id": "n0", "name": "N0", "layers": ["physical", "l2", "l3"]},
+                    {"id": "n1", "name": "N1", "layers": ["physical", "l2", "l3"]},
+                    {"id": "n2", "name": "N2", "layers": ["physical", "l2", "l3"]},
+                    {"id": "n3", "name": "N3", "layers": ["physical", "l2", "l3"]}
+                ],
+                "ports": ports,
+                "links": ordered_links
+            }));
+            let analysis = IncidentAnalysis::compute(
+                &scene,
+                IncidentSource::Node("n0".to_owned()),
+                3,
+                IncidentDirection::Both,
+                LayerMask::from_bits(LayerMask::PHYSICAL_BIT),
+            )
+            .unwrap();
+            let chain = |id: &str| {
+                analysis
+                    .support_chain(scene.link_index(id).unwrap())
+                    .unwrap()
+                    .into_iter()
+                    .map(|link| scene.snapshot().links[link as usize].id.clone())
+                    .collect::<Vec<_>>()
+            };
+            (chain("top-near"), chain("top-tie"), chain("top-shallow"))
+        };
+
+        let forward = analyze(links.clone());
+        links.reverse();
+        let reversed = analyze(links);
         assert_eq!(forward, reversed);
-        assert_eq!(forward["p0"], (Some(1), Some(0)));
-        assert_eq!(forward["p1"], (Some(2), Some(0)));
-        assert_eq!(forward["shared"], (Some(1), Some(1)));
-        assert_eq!(forward["top"], (Some(1), Some(2)));
+        assert_eq!(
+            forward,
+            (
+                vec!["p-a", "mid-near", "top-near"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+                vec!["p-a", "mid-a", "top-tie"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+                vec!["p-z", "top-shallow"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+            )
+        );
+    }
+
+    #[test]
+    fn incident_support_chains_cover_operations_evpn_and_provider_candidates() {
+        let operations = operations_scene();
+        let physical_only = LayerMask::from_bits(LayerMask::PHYSICAL_BIT);
+        let phy_one = IncidentAnalysis::compute(
+            &operations,
+            IncidentSource::Link("phy-1".to_owned()),
+            1,
+            IncidentDirection::Both,
+            physical_only,
+        )
+        .unwrap();
+        let chain_ids = |scene: &Scene, analysis: &IncidentAnalysis, id: &str| {
+            analysis
+                .support_chain(scene.link_index(id).unwrap())
+                .unwrap()
+                .into_iter()
+                .map(|link| scene.snapshot().links[link as usize].id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            chain_ids(&operations, &phy_one, "l3-office-10"),
+            vec!["phy-1", "l2-vlan-10", "l3-office-10"]
+        );
+
+        let phy_two = IncidentAnalysis::compute(
+            &operations,
+            IncidentSource::Link("phy-2".to_owned()),
+            1,
+            IncidentDirection::Both,
+            physical_only,
+        )
+        .unwrap();
+        assert_eq!(
+            chain_ids(&operations, &phy_two, "vpn-100"),
+            vec!["phy-2", "vpn-100"]
+        );
+
+        let evpn = evpn_fabric_scene();
+        let evpn_analysis = IncidentAnalysis::compute(
+            &evpn,
+            IncidentSource::Link("dc-spine-a-leaf-a".to_owned()),
+            1,
+            IncidentDirection::Both,
+            physical_only,
+        )
+        .unwrap();
+        assert_eq!(
+            chain_ids(&evpn, &evpn_analysis, "dc-overlay-vtep-a"),
+            vec!["dc-spine-a-leaf-a", "dc-overlay-vtep-a"]
+        );
+        let overlay = evpn.link_index("dc-overlay-vtep-a").unwrap();
+        assert_eq!(
+            evpn.datacom().link(overlay).and_then(|facts| facts.vni),
+            Some(10010)
+        );
+        assert!(!evpn_analysis.has_support_basis(evpn.link_index("dc-keepalive").unwrap()));
+
+        let provider = provider_wan_scene();
+        let provider_analysis = IncidentAnalysis::compute(
+            &provider,
+            IncidentSource::Link("wan-phy-p1-p2".to_owned()),
+            1,
+            IncidentDirection::Both,
+            physical_only,
+        )
+        .unwrap();
+        assert_eq!(
+            chain_ids(&provider, &provider_analysis, "wan-lsp-pe"),
+            vec!["wan-phy-p1-p2", "wan-lsp-pe"]
+        );
+        let vpn = (0..provider.snapshot().links.len())
+            .map(|index| index as LinkIndex)
+            .find(|&index| {
+                provider
+                    .datacom()
+                    .link(index)
+                    .is_some_and(|facts| facts.kind.as_deref() == Some("vpn"))
+            })
+            .expect("provider VPN link exists");
+        assert_eq!(
+            provider_analysis.support_chain(vpn),
+            Some(vec![provider.link_index("wan-phy-p1-p2").unwrap(), vpn])
+        );
+        let bgp = provider.link_index("wan-bgp-pe").unwrap();
+        assert!(!provider_analysis.support_links.contains(&bgp));
+        assert!(!provider_analysis.has_support_basis(bgp));
     }
 
     #[test]
