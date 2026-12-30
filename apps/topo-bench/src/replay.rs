@@ -9,9 +9,9 @@ use crate::report::{
     FixtureEnvironmentReport, FontCandidateReport, ProtocolReport, RoundOutcome, ScenarioReport,
 };
 use crate::sampling::{
-    append_process_artifact, run_sampled_process, summarize_all_samples, summarize_sample_window,
-    ProcessRunResult, ProcessRunSpec, SampleWindowSummary, WarmOutputSpec, CPU_PERCENT_BASIS,
-    SAMPLING_INTERVAL_MS,
+    append_process_artifact, count_cpu_samples, run_sampled_process, summarize_all_samples,
+    summarize_sample_window, ProcessRunResult, ProcessRunSpec, SampleWindowSummary, WarmOutputSpec,
+    CPU_PERCENT_BASIS, SAMPLING_INTERVAL_MS,
 };
 use crate::util::{
     absolutize, command_version, relative_path, sha256_bytes, sha256_file, truncate_file,
@@ -97,7 +97,7 @@ pub fn run_replay(args: ReplayArgs) -> Result<ExitCode, CliError> {
     };
 
     let catalog = load_fixture_catalog(&fixtures_dir, &args.sets)?;
-    let environment = collect_environment(&workspace, &desktop_bin, &catalog)?;
+    let mut environment = collect_environment(&workspace, &desktop_bin, &catalog)?;
     if !args.seconds.is_finite() || args.seconds <= 0.0 || args.seconds > MAX_TRACK_SECONDS {
         return Err(CliError::Usage(format!(
             "track seconds must be a finite number in (0, {MAX_TRACK_SECONDS}]"
@@ -201,6 +201,7 @@ pub fn run_replay(args: ReplayArgs) -> Result<ExitCode, CliError> {
         }
     }
 
+    environment.power_source_at_end = collect_power_source();
     let report = build_report(environment, protocol, scenarios, unix_now_ms());
     write_reports(&out_dir, &report).map_err(|error| {
         CliError::Runtime(format!(
@@ -508,6 +509,7 @@ fn collect_environment(
         load.is_finite().then_some(load)
     };
     let thermal_state = collect_thermal_state();
+    let power_source_at_start = collect_power_source();
     let font_candidates = collect_font_candidates();
     let cargo_lock_path = workspace.join("Cargo.lock");
     let cargo_lock_path_display = cargo_lock_path
@@ -539,6 +541,9 @@ fn collect_environment(
         arch,
         system_load_1m,
         thermal_state,
+        power_source_at_start,
+        power_source_at_end: "unknown".to_owned(),
+        filesystem_cache_policy: crate::report::FILESYSTEM_CACHE_POLICY,
         font_candidates,
         desktop_bin: desktop_bin.display().to_string(),
         desktop_bin_sha256,
@@ -572,6 +577,42 @@ fn collect_thermal_state() -> Option<String> {
     #[cfg(not(target_os = "macos"))]
     {
         None
+    }
+}
+
+fn collect_power_source() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(output) = std::process::Command::new("pmset")
+            .args(["-g", "batt"])
+            .output()
+        else {
+            return "unknown".to_owned();
+        };
+        if !output.status.success() {
+            return "unknown".to_owned();
+        }
+        let first_line = output
+            .stdout
+            .split(|byte| *byte == b'\n')
+            .next()
+            .unwrap_or_default();
+        classify_power_source_line(&String::from_utf8_lossy(first_line)).to_owned()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "unknown".to_owned()
+    }
+}
+
+fn classify_power_source_line(line: &str) -> &'static str {
+    let normalized = line.to_ascii_lowercase();
+    if normalized.contains("ac power") {
+        "AC"
+    } else if normalized.contains("battery power") {
+        "Battery"
+    } else {
+        "unknown"
     }
 }
 
@@ -726,6 +767,7 @@ fn run_cold_scenario(
 
         let (bytes, output_size, output_sha, read_error) = read_desktop_output(&output_path);
         let lifetime = summarize_all_samples(&run.samples);
+        let lifetime_cpu_sample_count = count_cpu_samples(&run.samples, None);
         let mut reasons = Vec::new();
         reasons.extend(collect_process_failure_reasons(&run));
         if let Some(error) = read_error {
@@ -747,7 +789,9 @@ fn run_cold_scenario(
                 process_id: &process_id,
                 samples_artifact: &process_rel,
                 matched: &lifetime,
+                matched_cpu_sample_count: lifetime_cpu_sample_count,
                 lifetime: &lifetime,
+                lifetime_cpu_sample_count,
                 round_window,
                 association: "process_lifetime",
                 logical_cpus: context.logical_cpus,
@@ -766,6 +810,7 @@ fn run_cold_scenario(
             raw_line: None,
             reasons,
             process_summary: lifetime,
+            cpu_sample_count: lifetime_cpu_sample_count,
             exit_code: run.exit_code,
             termination_signal: run.termination_signal,
             timed_out: run.timed_out,
@@ -936,6 +981,7 @@ fn run_warm_scenario(
     let (bytes, output_size, output_sha, read_error) = read_desktop_output(&output_path);
     let parsed = parse_jsonl(&bytes);
     let lifetime = summarize_all_samples(&run.samples);
+    let lifetime_cpu_sample_count = count_cpu_samples(&run.samples, None);
     let mut process_reasons = collect_process_failure_reasons(&run);
     let mut records = (0..context.runs).map(|_| None).collect::<Vec<_>>();
     let mut raw_lines = (0..context.runs).map(|_| None).collect::<Vec<_>>();
@@ -1096,6 +1142,12 @@ fn run_warm_scenario(
     for round_index in 0..context.runs {
         let mut reasons = round_reasons[round_index].clone();
         let mut record = records[round_index].take();
+        let round_window = record.as_ref().map(|validated| {
+            (
+                validated.round_started_unix_ms,
+                validated.round_finished_unix_ms,
+            )
+        });
         let matched = record
             .as_ref()
             .map_or_else(SampleWindowSummary::default, |validated| {
@@ -1107,20 +1159,20 @@ fn run_warm_scenario(
                     )),
                 )
             });
+        let cpu_sample_count =
+            round_window.map_or(0, |window| count_cpu_samples(&run.samples, Some(window)));
         if record.is_some() && matched.sample_count == 0 {
             push_reason(&mut reasons, "missing_process_samples".to_owned());
         }
         if let Some(validated) = record.as_mut() {
-            let round_window = Some((
-                validated.round_started_unix_ms,
-                validated.round_finished_unix_ms,
-            ));
             let process_field = build_process_field(ProcessFieldContext {
                 run: &run,
                 process_id: &process_id,
                 samples_artifact: &process_rel,
                 matched: &matched,
+                matched_cpu_sample_count: cpu_sample_count,
                 lifetime: &lifetime,
+                lifetime_cpu_sample_count,
                 round_window,
                 association: "round_started_unix_ms..=round_finished_unix_ms",
                 logical_cpus: context.logical_cpus,
@@ -1134,6 +1186,7 @@ fn run_warm_scenario(
             raw_line: raw_lines[round_index],
             reasons: reasons.clone(),
             process_summary: matched,
+            cpu_sample_count,
             exit_code: if process_failure_round == Some(round_index) {
                 run.exit_code
             } else {
@@ -1418,7 +1471,9 @@ struct ProcessFieldContext<'a> {
     process_id: &'a str,
     samples_artifact: &'a str,
     matched: &'a SampleWindowSummary,
+    matched_cpu_sample_count: usize,
     lifetime: &'a SampleWindowSummary,
+    lifetime_cpu_sample_count: usize,
     round_window: Option<(u64, u64)>,
     association: &'a str,
     logical_cpus: usize,
@@ -1431,7 +1486,9 @@ fn build_process_field(context: ProcessFieldContext<'_>) -> Value {
         process_id,
         samples_artifact,
         matched,
+        matched_cpu_sample_count,
         lifetime,
+        lifetime_cpu_sample_count,
         round_window,
         association,
         logical_cpus,
@@ -1461,10 +1518,15 @@ fn build_process_field(context: ProcessFieldContext<'_>) -> Value {
         "runtime_error": run.runtime_error,
         "sampling_error": run.sampling_error,
         "sample_count": matched.sample_count,
+        "cpu_sample_count": matched_cpu_sample_count,
+        "cpu_sample_missing_count": matched
+            .sample_count
+            .saturating_sub(matched_cpu_sample_count),
         "rss_bytes_peak": matched.rss_bytes_peak,
         "cpu_percent_peak": matched.cpu_percent_peak,
         "cpu_percent_single_core_equivalent_peak": matched.cpu_percent_single_core_equivalent_peak,
         "total_sample_count": run.samples.len(),
+        "process_lifetime_cpu_sample_count": lifetime_cpu_sample_count,
         "process_lifetime_rss_bytes_peak": lifetime.rss_bytes_peak,
         "process_lifetime_cpu_percent_peak": lifetime.cpu_percent_peak
     });
@@ -1618,12 +1680,16 @@ fn push_reason(reasons: &mut Vec<String>, reason: String) {
 mod tests {
     use super::{
         apply_warm_sampling_errors, attach_process_level_failure, build_process_field,
-        collect_process_failure_reasons, load_fixture_catalog, route_targeted_sampling_errors,
-        standard_manifest_reasons, standard_protocol_reasons, ProcessFieldContext,
+        classify_power_source_line, collect_process_failure_reasons, load_fixture_catalog,
+        route_targeted_sampling_errors, standard_manifest_reasons, standard_protocol_reasons,
+        ProcessFieldContext,
     };
     use crate::cli::{BenchMode, ReplayArgs};
     use crate::report::{build_scenario_report, RoundOutcome};
-    use crate::sampling::{ProcessRunResult, ProcessSample, SampleWindowSummary};
+    use crate::sampling::{
+        count_cpu_samples, summarize_all_samples, summarize_sample_window, ProcessRunResult,
+        ProcessSample, SampleWindowSummary,
+    };
     use crate::util::sha256_bytes;
     use serde_json::json;
     use std::collections::BTreeMap;
@@ -1795,6 +1861,7 @@ mod tests {
             raw_line: None,
             reasons,
             process_summary: SampleWindowSummary::default(),
+            cpu_sample_count: 0,
             exit_code: None,
             termination_signal: None,
             timed_out: false,
@@ -1856,7 +1923,9 @@ mod tests {
             process_id: "D3-cold-round-00000",
             samples_artifact: "process/D3-cold.jsonl",
             matched: &summary,
+            matched_cpu_sample_count: 0,
             lifetime: &summary,
+            lifetime_cpu_sample_count: 0,
             round_window: Some((900, 3_100)),
             association: "process_lifetime",
             logical_cpus: 1,
@@ -1893,7 +1962,9 @@ mod tests {
             process_id: "D3-cold-round-00000",
             samples_artifact: "process/D3-cold.jsonl",
             matched: &summary,
+            matched_cpu_sample_count: 0,
             lifetime: &summary,
+            lifetime_cpu_sample_count: 0,
             round_window: Some((900, 3_100)),
             association: "process_lifetime",
             logical_cpus: 1,
@@ -1901,6 +1972,55 @@ mod tests {
         });
         assert_eq!(process["sampling_error"], json!(null));
         assert!(process.get("sampling_error_times_unix_ms").is_none());
+    }
+
+    #[test]
+    fn process_field_exposes_cpu_sample_denominators_without_imputing_zero() {
+        let run = process_run(None, Vec::new(), vec![sample(950)]);
+        let round_window = Some((900, 1_000));
+        let matched = summarize_sample_window(&run.samples, round_window);
+        let lifetime = summarize_all_samples(&run.samples);
+        assert_eq!(matched.sample_count, 1);
+        assert_eq!(matched.cpu_percent_peak, None);
+        assert_eq!(count_cpu_samples(&run.samples, round_window), 0);
+        assert_eq!(count_cpu_samples(&run.samples, None), 0);
+
+        let process = build_process_field(ProcessFieldContext {
+            run: &run,
+            process_id: "D3-warm",
+            samples_artifact: "process/D3-warm.jsonl",
+            matched: &matched,
+            matched_cpu_sample_count: 0,
+            lifetime: &lifetime,
+            lifetime_cpu_sample_count: 0,
+            round_window,
+            association: "round_started_unix_ms..=round_finished_unix_ms",
+            logical_cpus: 1,
+            sampling_error_times_unix_ms: &run.sampling_error_times_unix_ms,
+        });
+        assert_eq!(process["sample_count"], 1);
+        assert_eq!(process["cpu_sample_count"], 0);
+        assert_eq!(process["cpu_sample_missing_count"], 1);
+        assert_eq!(process["cpu_percent_peak"], json!(null));
+        assert_eq!(process["total_sample_count"], 1);
+        assert_eq!(process["process_lifetime_cpu_sample_count"], 0);
+    }
+
+    #[test]
+    fn power_source_classification_accepts_only_documented_categories() {
+        assert_eq!(
+            classify_power_source_line("Now drawing from 'AC Power'"),
+            "AC"
+        );
+        assert_eq!(
+            classify_power_source_line("Now drawing from 'Battery Power'"),
+            "Battery"
+        );
+        assert_eq!(
+            classify_power_source_line("Now drawing from 'UPS Power'"),
+            "unknown"
+        );
+        assert_eq!(classify_power_source_line(""), "unknown");
     }
 
     #[test]

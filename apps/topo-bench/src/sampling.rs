@@ -364,18 +364,20 @@ pub fn summarize_sample_window(
     samples: &[ProcessSample],
     window: Option<(u64, u64)>,
 ) -> SampleWindowSummary {
-    let selected = samples.iter().filter(|sample| match window {
-        Some((started, finished)) => sample.unix_ms >= started && sample.unix_ms <= finished,
-        None => true,
-    });
     let mut summary = SampleWindowSummary::default();
-    for sample in selected {
+    for (index, sample) in samples.iter().enumerate() {
+        if !sample_is_in_window(sample, window) {
+            continue;
+        }
         summary.sample_count += 1;
         summary.rss_bytes_peak = Some(
             summary
                 .rss_bytes_peak
                 .map_or(sample.rss_bytes, |current| current.max(sample.rss_bytes)),
         );
+        if !cpu_interval_is_complete(samples, index, window) {
+            continue;
+        }
         summary.cpu_percent_peak = Some(
             summary
                 .cpu_percent_peak
@@ -394,6 +396,41 @@ pub fn summarize_sample_window(
     summary
 }
 
+#[must_use]
+pub fn count_cpu_samples(samples: &[ProcessSample], window: Option<(u64, u64)>) -> usize {
+    (0..samples.len())
+        .filter(|index| cpu_interval_is_complete(samples, *index, window))
+        .count()
+}
+
+fn sample_is_in_window(sample: &ProcessSample, window: Option<(u64, u64)>) -> bool {
+    window.is_none_or(|(started, finished)| sample.unix_ms >= started && sample.unix_ms <= finished)
+}
+
+fn cpu_interval_is_complete(
+    samples: &[ProcessSample],
+    index: usize,
+    window: Option<(u64, u64)>,
+) -> bool {
+    let Some(current) = samples.get(index) else {
+        return false;
+    };
+    let Some(previous) = index
+        .checked_sub(1)
+        .and_then(|previous| samples.get(previous))
+    else {
+        return false;
+    };
+    if previous.unix_ms > current.unix_ms || !sample_is_in_window(current, window) {
+        return false;
+    }
+    window.is_none_or(|(started, finished)| {
+        previous.unix_ms >= started
+            && sample_is_in_window(previous, window)
+            && current.unix_ms <= finished
+    })
+}
+
 pub fn append_process_artifact(
     path: &Path,
     set: &str,
@@ -408,7 +445,11 @@ pub fn append_process_artifact(
     }
     let file = OpenOptions::new().create(true).append(true).open(path)?;
     let mut writer = BufWriter::new(file);
-    for sample in samples {
+    for (index, sample) in samples.iter().enumerate() {
+        let cpu_interval_start_unix_ms = index
+            .checked_sub(1)
+            .and_then(|previous| samples.get(previous))
+            .map(|previous| previous.unix_ms);
         let line = json!({
             "schema_version": "m0-process-1",
             "set": set,
@@ -420,6 +461,8 @@ pub fn append_process_artifact(
             "rss_bytes": sample.rss_bytes,
             "cpu_percent": sample.cpu_percent,
             "cpu_percent_single_core_equivalent": sample.cpu_percent_single_core_equivalent,
+            "cpu_percent_has_baseline": cpu_interval_start_unix_ms.is_some(),
+            "cpu_interval_start_unix_ms": cpu_interval_start_unix_ms,
             "process_count": sample.process_count,
             "pids": sample.pids,
             "cpu_percent_basis": CPU_PERCENT_BASIS,
@@ -581,10 +624,13 @@ fn signal_process_group(_pid: u32, _signal: Signal) {}
 #[cfg(test)]
 mod tests {
     use super::{
-        normalized_cpu_percent, sample_elapsed_ms, sample_process_tree, settle_missing_sample,
-        summarize_sample_window, MissingSampleWaitOutcome, ProcessSample,
+        append_process_artifact, count_cpu_samples, normalized_cpu_percent, sample_elapsed_ms,
+        sample_process_tree, settle_missing_sample, summarize_all_samples, summarize_sample_window,
+        MissingSampleWaitOutcome, ProcessSample,
     };
+    use serde_json::Value;
     use std::collections::HashMap;
+    use std::fs;
     use std::time::{Duration, Instant};
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
@@ -623,6 +669,110 @@ mod tests {
         assert_eq!(summary.rss_bytes_peak, None);
         assert_eq!(summary.cpu_percent_peak, None);
         assert_eq!(summary.cpu_percent_single_core_equivalent_peak, None);
+    }
+
+    #[test]
+    fn first_sample_without_cpu_baseline_only_contributes_rss() {
+        let samples = vec![sample(1_000, 20, 0.0), sample(1_050, 30, 12.5)];
+        let first_only = summarize_sample_window(&samples, Some((1_000, 1_000)));
+        assert_eq!(first_only.sample_count, 1);
+        assert_eq!(first_only.rss_bytes_peak, Some(20));
+        assert_eq!(first_only.cpu_percent_peak, None);
+        assert_eq!(first_only.cpu_percent_single_core_equivalent_peak, None);
+        assert_eq!(count_cpu_samples(&samples, Some((1_000, 1_000))), 0);
+
+        let lifetime = summarize_all_samples(&samples);
+        assert_eq!(lifetime.sample_count, 2);
+        assert_eq!(lifetime.rss_bytes_peak, Some(30));
+        assert_eq!(lifetime.cpu_percent_peak, Some(12.5));
+        assert_eq!(count_cpu_samples(&samples, None), 1);
+    }
+
+    #[test]
+    fn warm_window_excludes_cross_boundary_cpu_and_includes_equal_boundaries() {
+        let samples = vec![
+            sample(950, 10, 10.0),
+            sample(1_000, 20, 99.0),
+            sample(1_100, 30, 3.0),
+            sample(1_200, 40, 4.0),
+            sample(1_201, 50, 5.0),
+        ];
+        let summary = summarize_sample_window(&samples, Some((1_000, 1_200)));
+        assert_eq!(summary.sample_count, 3);
+        assert_eq!(summary.rss_bytes_peak, Some(40));
+        assert_eq!(summary.cpu_percent_peak, Some(4.0));
+        assert_eq!(summary.cpu_percent_single_core_equivalent_peak, Some(16.0));
+        assert_eq!(count_cpu_samples(&samples, Some((1_000, 1_200))), 2);
+    }
+
+    #[test]
+    fn shared_warm_boundary_starts_the_next_complete_interval() {
+        let samples = vec![
+            sample(1_000, 10, 0.0),
+            sample(1_100, 20, 2.0),
+            sample(1_200, 30, 50.0),
+            sample(1_300, 40, 3.0),
+            sample(1_400, 50, 4.0),
+        ];
+        let first = summarize_sample_window(&samples, Some((1_000, 1_200)));
+        assert_eq!(first.sample_count, 3);
+        assert_eq!(first.cpu_percent_peak, Some(50.0));
+        assert_eq!(count_cpu_samples(&samples, Some((1_000, 1_200))), 2);
+
+        let second = summarize_sample_window(&samples, Some((1_200, 1_400)));
+        assert_eq!(second.sample_count, 3);
+        assert_eq!(second.cpu_percent_peak, Some(4.0));
+        assert_eq!(count_cpu_samples(&samples, Some((1_200, 1_400))), 2);
+    }
+
+    #[test]
+    fn missed_successful_point_and_round_gap_cannot_seed_cpu_peak() {
+        let samples = vec![
+            sample(1_000, 10, 0.0),
+            sample(1_100, 20, 25.0),
+            sample(1_250, 30, 80.0),
+            sample(1_300, 40, 90.0),
+            sample(1_350, 50, 2.0),
+            sample(1_400, 60, 3.0),
+        ];
+        let recovery_window = summarize_sample_window(&samples, Some((1_100, 1_100)));
+        assert_eq!(recovery_window.sample_count, 1);
+        assert_eq!(recovery_window.cpu_percent_peak, None);
+
+        let next_round = summarize_sample_window(&samples, Some((1_300, 1_400)));
+        assert_eq!(next_round.sample_count, 3);
+        assert_eq!(next_round.rss_bytes_peak, Some(60));
+        assert_eq!(next_round.cpu_percent_peak, Some(3.0));
+        assert_eq!(count_cpu_samples(&samples, Some((1_300, 1_400))), 2);
+    }
+
+    #[test]
+    fn process_artifact_marks_baseline_while_preserving_raw_values() {
+        let path = std::env::temp_dir().join(format!(
+            "topo-bench-process-artifact-{}-{}.jsonl",
+            std::process::id(),
+            Instant::now().elapsed().as_nanos()
+        ));
+        let samples = vec![sample(1_000, 20, 0.0), sample(1_050, 30, 12.5)];
+        append_process_artifact(&path, "D3", "warm", "D3-warm", Some(42), None, &samples).unwrap();
+        let rows = fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["cpu_percent"], 0.0);
+        assert_eq!(rows[0]["cpu_percent_has_baseline"], false);
+        assert_eq!(rows[0]["cpu_interval_start_unix_ms"], Value::Null);
+        assert_eq!(rows[1]["cpu_percent"], 12.5);
+        assert_eq!(rows[1]["cpu_percent_has_baseline"], true);
+        assert_eq!(rows[1]["cpu_interval_start_unix_ms"], 1_000);
+        assert_eq!(rows[1]["sampling_interval_ms"], 50);
+        assert_eq!(
+            rows[1]["cpu_percent_basis"],
+            "percent_of_all_logical_cores (process-tree CPU-time delta / wall-time delta / logical CPU count)"
+        );
+        let _ = fs::remove_file(path);
     }
 
     #[test]
@@ -670,6 +820,10 @@ mod tests {
         assert_eq!(first_sample.cpu_percent, 0.0);
         assert_eq!(first_sample.cpu_percent_single_core_equivalent, 0.0);
         assert_eq!(previous_sample_instant, Some(first_success));
+        assert_eq!(
+            count_cpu_samples(std::slice::from_ref(&first_sample), None),
+            0
+        );
 
         for offset_ms in [200, 250, 300] {
             assert!(sample_process_tree(
@@ -690,7 +844,7 @@ mod tests {
             (250.0, false)
         );
         live_system.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh_kind);
-        assert!(sample_process_tree(
+        let recovery_sample = sample_process_tree(
             &live_system,
             pid,
             &mut previous_cpu,
@@ -698,8 +852,14 @@ mod tests {
             recovery,
             4,
         )
-        .is_some());
+        .expect("recovered test process should be sampled");
         assert_eq!(previous_sample_instant, Some(recovery));
+        let recovered_samples = vec![first_sample, recovery_sample];
+        assert_eq!(count_cpu_samples(&recovered_samples, None), 1);
+        assert_eq!(
+            summarize_all_samples(&recovered_samples).cpu_percent_peak,
+            Some(recovered_samples[1].cpu_percent)
+        );
     }
 
     #[test]
