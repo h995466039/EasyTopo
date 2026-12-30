@@ -43,7 +43,7 @@ macOS 2× 显示环境，保留仓库内原始桌面截图的窗口分辨率。
       <img src="artifacts/m0/ui-datacom-v2/provider-wan/normal.png" alt="MPLS L3VPN 双归属拓扑" width="100%">
       <br>
       <strong>MPLS L3VPN 双归属拓扑</strong><br>
-      展示双核心 P、双边缘 PE 与双站点 CE 的承载关系，以及 underlay/overlay 链路语义。
+      展示双核心 P、双边缘 PE、双站点 CE 及 MPLS L3VPN 业务承载关系。
     </td>
   </tr>
 </table>
@@ -67,7 +67,7 @@ EasyTopo 的标准数据流为：
 
 ## 当前已实现能力
 
-| 能力域 | `origin/main` 中的 M0 实现 |
+| 能力域 | 当前 M0 实现 |
 | --- | --- |
 | 信息包与校验 | 严格解码 UTF-8 `.topo.json`，拒绝重复键、BOM、非法数字与未知字段；执行 Schema、引用、层级、图层、端点、组环、支撑关系和资源上限校验；输出带路径/行列和稳定错误码的诊断。 |
 | 数据模型与布局 | 生成不可变快照、稠密索引和 CSR 邻接；保留源坐标并自动补齐缺失位置；提供自动、分层、环形、原始坐标四种布局及布局级撤销/重做。 |
@@ -127,7 +127,7 @@ EasyTopo 当前读取的信息包格式为 `schema_version: "1.0"`。完整契�
 [`Spec.md`](Spec.md) 与
 [`contracts/information-package-1.0.schema.json`](contracts/information-package-1.0.schema.json)。
 
-一个可打开的最小示例如下；根级 `groups`、实体的 `tier`/`status`/`position`、
+一个可打开的示例如下；根级 `groups`、实体的 `tier`/`status`/`position`、
 链路 `name` 及各类 `extensions` 等可选字段按契约可省略，根与实体的必填字段见
 Schema。ID 在同一实体类型内必须稳定且唯一。
 
@@ -195,7 +195,7 @@ Schema。ID 在同一实体类型内必须稳定且唯一。
 
 ### 验证命令
 
-以下命令是仓库的验证入口，本次 README 变更未执行构建或测试；请以实际运行结果为准：
+以下为常用验证入口；请以本地实际运行结果为准：
 
 ```bash
 cargo test --workspace --locked
@@ -233,8 +233,9 @@ Iced 软件绘制与 `present` 调用返回后的应用侧提交代理，不是�
 - [`artifacts/m0/performance/baseline-software/report.md`](artifacts/m0/performance/baseline-software/report.md)
 - [`artifacts/m0/desktop_smoke/sample-tracks.jsonl`](artifacts/m0/desktop_smoke/sample-tracks.jsonl)
 
-其中现有 `optimized-4` 报告明确标记 `standard_protocol=false`（每场景 1 轮、
-3 秒轨迹），不应解读为默认 20 轮、15 秒轨迹的正式发布门槛结论。
+其中现有 `optimized-4` 报告明确标记 `standard_protocol=false`（每场景仅 1 轮，
+未满足标准协议要求的 20 轮；轨迹为 15 秒），不应解读为默认 20 轮、15 秒轨迹的
+正式发布门槛结论。
 
 ## 实现状态与边界
 
