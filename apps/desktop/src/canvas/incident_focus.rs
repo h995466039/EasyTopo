@@ -94,16 +94,15 @@ pub(super) fn visible_link_segments(
         return Vec::new();
     }
 
-    let mut moving = false;
-    let mut points = Vec::with_capacity(geometry.points.len());
-    for point_index in 0..geometry.points.len() {
-        let Some((point_moving, point)) = moved_link_world_point(geometry, drag, point_index)
-        else {
-            return Vec::new();
-        };
-        moving |= point_moving;
-        points.push(point);
-    }
+    let moving = drag.is_some_and(|drag| {
+        drag.moving_nodes
+            .binary_search(&geometry.source_node)
+            .is_ok()
+            || drag
+                .moving_nodes
+                .binary_search(&geometry.target_node)
+                .is_ok()
+    });
     let visible = if moving {
         projection.link_filter_visible(geometry.link_index)
     } else {
@@ -111,6 +110,13 @@ pub(super) fn visible_link_segments(
     };
     if !visible {
         return Vec::new();
+    }
+    let mut points = Vec::with_capacity(geometry.points.len());
+    for point_index in 0..geometry.points.len() {
+        let Some((_, point)) = moved_link_world_point(geometry, drag, point_index) else {
+            return Vec::new();
+        };
+        points.push(point);
     }
     clipped_logical_segments(&points, transform, frame_width, frame_height, false)
 }

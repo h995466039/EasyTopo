@@ -62,7 +62,11 @@ const SOURCE_MARKER_POINTER_HALF_WIDTH: f32 = 4.0;
 const LINK_SOURCE_POINTER_OFFSET: f32 = 2.0;
 const SOURCE_MARKER_NODE_CLEARANCE: f32 = 6.0;
 const SOURCE_MARKER_LINK_NEIGHBOR_BUDGET: usize = 128;
-const SOURCE_MARKER_LINK_PADDING: f64 = 2.0;
+const SOURCE_MARKER_LINK_RAW_BUDGET: usize = 1024;
+const SOURCE_MARKER_NODE_BUDGET: usize = 512;
+// Max selected-link halo width 8.8 / 2 plus antialias margin.
+const SOURCE_MARKER_NEIGHBOR_CLEARANCE: f64 = 5.6;
+const SOURCE_MARKER_SOURCE_LINK_PADDING: f64 = 2.0;
 const SOURCE_MARKER_POINTER_TARGET_RADIUS: f64 = 6.0;
 const SOURCE_MARKER_SIDES: [SourceMarkerSide; 4] = [
     SourceMarkerSide::Above,
@@ -564,6 +568,18 @@ impl canvas::Program<crate::app::Message> for CanvasProgram {
                 None,
                 self.model.simplify_gesture,
             );
+            let source_marker = self.model.incident.as_deref().and_then(|incident| {
+                incident_source_marker(
+                    scene,
+                    projection,
+                    transform,
+                    incident,
+                    frame.width(),
+                    frame.height(),
+                    &title_placements,
+                    None,
+                )
+            });
             if let Some(incident) = self.model.incident.as_deref() {
                 draw_incident_groups(
                     &mut frame,
@@ -613,25 +629,28 @@ impl canvas::Program<crate::app::Message> for CanvasProgram {
                 Some(&preview.transform),
                 None,
                 &title_placements,
-                self.model.incident.as_deref(),
+                source_marker,
             );
-            datacom_labels::draw_annotations(datacom_labels::AnnotationContext {
-                frame: &mut frame,
-                scene,
-                projection,
-                transform,
-                groups: &self.model.groups,
-                title_placements: &title_placements,
-                label_placements: &label_placements,
-                visible_nodes: &visible_nodes,
-                selection: &self.model.selection,
-                hover: &self.model.hover,
-                drag: None,
-                prepared_drag_links: None,
-                incident: self.model.incident.as_deref(),
-                simplify_gesture: self.model.simplify_gesture,
-                aggregate_view_active: aggregate_view.is_some(),
-            });
+            datacom_labels::draw_annotations_with_source_marker(
+                datacom_labels::AnnotationContext {
+                    frame: &mut frame,
+                    scene,
+                    projection,
+                    transform,
+                    groups: &self.model.groups,
+                    title_placements: &title_placements,
+                    label_placements: &label_placements,
+                    visible_nodes: &visible_nodes,
+                    selection: &self.model.selection,
+                    hover: &self.model.hover,
+                    drag: None,
+                    prepared_drag_links: None,
+                    incident: self.model.incident.as_deref(),
+                    simplify_gesture: self.model.simplify_gesture,
+                    aggregate_view_active: aggregate_view.is_some(),
+                },
+                source_marker.map(|marker| marker.reserved_rect),
+            );
             draw_overlays(
                 &mut frame,
                 OverlayContext {
@@ -654,15 +673,7 @@ impl canvas::Program<crate::app::Message> for CanvasProgram {
                     self.model.simplify_gesture,
                     None,
                 );
-                draw_incident_source_marker(
-                    &mut frame,
-                    scene,
-                    projection,
-                    transform,
-                    incident,
-                    &title_placements,
-                    None,
-                );
+                draw_incident_source_marker_cached(&mut frame, incident, source_marker);
             }
             store_drawn_state(&self.model, false, false);
         } else {
@@ -754,6 +765,19 @@ impl canvas::Program<crate::app::Message> for CanvasProgram {
                 self.model.drag.as_ref(),
                 self.model.simplify_gesture,
             );
+            let source_marker = self.model.incident.as_deref().and_then(|incident| {
+                incident_source_marker_with_prepared(
+                    scene,
+                    projection,
+                    transform,
+                    incident,
+                    frame.width(),
+                    frame.height(),
+                    &title_placements,
+                    self.model.drag.as_ref(),
+                    prepared_drag_links.as_ref(),
+                )
+            });
             if let Some(incident) = self.model.incident.as_deref() {
                 draw_incident_groups(
                     &mut frame,
@@ -803,25 +827,28 @@ impl canvas::Program<crate::app::Message> for CanvasProgram {
                 None,
                 self.model.drag.as_ref(),
                 &title_placements,
-                self.model.incident.as_deref(),
+                source_marker,
             );
-            datacom_labels::draw_annotations(datacom_labels::AnnotationContext {
-                frame: &mut frame,
-                scene,
-                projection,
-                transform,
-                groups: &self.model.groups,
-                title_placements: &title_placements,
-                label_placements: &label_placements,
-                visible_nodes: &visible_nodes,
-                selection: &self.model.selection,
-                hover: &self.model.hover,
-                drag: self.model.drag.as_ref(),
-                prepared_drag_links: prepared_drag_links.as_ref(),
-                incident: self.model.incident.as_deref(),
-                simplify_gesture: self.model.simplify_gesture,
-                aggregate_view_active: aggregate_view.is_some(),
-            });
+            datacom_labels::draw_annotations_with_source_marker(
+                datacom_labels::AnnotationContext {
+                    frame: &mut frame,
+                    scene,
+                    projection,
+                    transform,
+                    groups: &self.model.groups,
+                    title_placements: &title_placements,
+                    label_placements: &label_placements,
+                    visible_nodes: &visible_nodes,
+                    selection: &self.model.selection,
+                    hover: &self.model.hover,
+                    drag: self.model.drag.as_ref(),
+                    prepared_drag_links: prepared_drag_links.as_ref(),
+                    incident: self.model.incident.as_deref(),
+                    simplify_gesture: self.model.simplify_gesture,
+                    aggregate_view_active: aggregate_view.is_some(),
+                },
+                source_marker.map(|marker| marker.reserved_rect),
+            );
             draw_overlays(
                 &mut frame,
                 OverlayContext {
@@ -844,15 +871,7 @@ impl canvas::Program<crate::app::Message> for CanvasProgram {
                     self.model.simplify_gesture,
                     self.model.drag.as_ref(),
                 );
-                draw_incident_source_marker(
-                    &mut frame,
-                    scene,
-                    projection,
-                    transform,
-                    incident,
-                    &title_placements,
-                    self.model.drag.as_ref(),
-                );
+                draw_incident_source_marker_cached(&mut frame, incident, source_marker);
             }
 
             let has_content =
@@ -1180,7 +1199,7 @@ fn draw_labels(
     preview_transform: Option<&PreviewTransform>,
     drag: Option<&DragOverlay>,
     title_placements: &[GroupTitlePlacement],
-    incident: Option<&IncidentAnalysis>,
+    source_marker: Option<IncidentSourceMarker>,
 ) -> Vec<NodeLabelPlacement> {
     let Some(labels) = labels else {
         return Vec::new();
@@ -1208,18 +1227,7 @@ fn draw_labels(
     } else {
         Vec::new()
     };
-    let reserved_source = incident.and_then(|incident| {
-        incident_source_badge_rect(
-            scene,
-            projection,
-            transform,
-            incident,
-            frame.width(),
-            frame.height(),
-            title_placements,
-            drag,
-        )
-    });
+    let reserved_source = source_marker.map(|marker| marker.reserved_rect);
     let vertical_label_need = node_label_clearance + LABEL_HEIGHT;
     let mut drawn = 0;
     let mut placed = Vec::new();
@@ -3303,6 +3311,7 @@ fn incident_source_pointer_radius(incident: &IncidentAnalysis, transform: ViewTr
     }
 }
 
+#[cfg(test)]
 fn draw_incident_source_marker(
     frame: &mut canvas::Frame<iced::Renderer>,
     scene: &Scene,
@@ -3312,7 +3321,7 @@ fn draw_incident_source_marker(
     title_placements: &[GroupTitlePlacement],
     drag: Option<&DragOverlay>,
 ) {
-    let Some(marker) = incident_source_marker(
+    let source_marker = incident_source_marker(
         scene,
         projection,
         transform,
@@ -3321,7 +3330,16 @@ fn draw_incident_source_marker(
         frame.height(),
         title_placements,
         drag,
-    ) else {
+    );
+    draw_incident_source_marker_cached(frame, incident, source_marker);
+}
+
+fn draw_incident_source_marker_cached(
+    frame: &mut canvas::Frame<iced::Renderer>,
+    incident: &IncidentAnalysis,
+    source_marker: Option<IncidentSourceMarker>,
+) {
+    let Some(marker) = source_marker else {
         return;
     };
     let layout = marker.layout;
@@ -3739,6 +3757,7 @@ fn source_marker_link_obstacles(
     candidates: &[SourceMarkerLayout],
     source_link: LinkIndex,
     drag: Option<&DragOverlay>,
+    prepared_drag_links: Option<&PreparedDragLinks>,
     frame_width: f32,
     frame_height: f32,
 ) -> Option<Vec<Vec<[Point; 2]>>> {
@@ -3746,25 +3765,25 @@ fn source_marker_link_obstacles(
         .iter()
         .map(|layout| layout.reserved_rect())
         .reduce(ScreenRect::union)?;
+    let obstacle_rect = ScreenRect {
+        min_x: query_rect.min_x - SOURCE_MARKER_NEIGHBOR_CLEARANCE,
+        min_y: query_rect.min_y - SOURCE_MARKER_NEIGHBOR_CLEARANCE,
+        max_x: query_rect.max_x + SOURCE_MARKER_NEIGHBOR_CLEARANCE,
+        max_y: query_rect.max_y + SOURCE_MARKER_NEIGHBOR_CLEARANCE,
+    };
     let world_bounds =
-        screen_rect_to_world_bounds(query_rect, transform, SOURCE_MARKER_LINK_PADDING)?;
-    let mut link_indices =
-        scene.links_in_world_rect_bounded(world_bounds, SOURCE_MARKER_LINK_NEIGHBOR_BUDGET)?;
-    if let Some(drag) = drag {
-        if drag.moving_links.len() > SOURCE_MARKER_LINK_NEIGHBOR_BUDGET {
-            return None;
-        }
-        link_indices.extend_from_slice(&drag.moving_links);
-    }
-    link_indices.sort_unstable();
-    link_indices.dedup();
-    link_indices.retain(|&link_index| link_index != source_link);
-    if link_indices.len() > SOURCE_MARKER_LINK_NEIGHBOR_BUDGET {
+        screen_rect_to_world_bounds(query_rect, transform, SOURCE_MARKER_NEIGHBOR_CLEARANCE)?;
+    let static_links =
+        scene.links_in_world_rect_bounded(world_bounds, SOURCE_MARKER_LINK_RAW_BUDGET)?;
+    let moving_links = drag.map_or(&[][..], |drag| drag.moving_links.as_slice());
+    if moving_links.len() > SOURCE_MARKER_LINK_RAW_BUDGET {
         return None;
     }
-
     let mut obstacles = Vec::new();
-    for link_index in link_indices {
+    for link_index in static_links {
+        if link_index == source_link || moving_links.binary_search(&link_index).is_ok() {
+            continue;
+        }
         let segments = incident_focus::visible_link_segments(
             scene,
             projection,
@@ -3774,11 +3793,95 @@ fn source_marker_link_obstacles(
             frame_width,
             frame_height,
         );
-        if !segments.is_empty() {
+        if segments
+            .iter()
+            .any(|segment| datacom_labels::segment_intersects_rect(*segment, obstacle_rect, 0.0))
+        {
+            if obstacles.len() >= SOURCE_MARKER_LINK_NEIGHBOR_BUDGET {
+                return None;
+            }
             obstacles.push(segments);
         }
     }
+    let Some(drag) = drag else {
+        return Some(obstacles);
+    };
+    let mut seen_moving = HashSet::with_capacity(moving_links.len());
+    for &link_index in moving_links {
+        if link_index == source_link || !seen_moving.insert(link_index) {
+            continue;
+        }
+        let segments = if let Some(prepared) = prepared_drag_links {
+            let Some(runs) = prepared.runs_for(link_index) else {
+                continue;
+            };
+            if !runs.iter().any(|run| {
+                run.windows(2).any(|pair| {
+                    datacom_labels::segment_intersects_rect([pair[0], pair[1]], obstacle_rect, 0.0)
+                })
+            }) {
+                continue;
+            }
+            let mut segments = Vec::new();
+            for run in runs {
+                for pair in run.windows(2) {
+                    segments.push([pair[0], pair[1]]);
+                }
+            }
+            segments
+        } else {
+            let Some(geometry) = scene.link_geometry(link_index) else {
+                continue;
+            };
+            if geometry.points.len() < 2 || !projection.link_filter_visible(link_index) {
+                continue;
+            }
+            if !moved_link_bounds_intersect(geometry, drag, world_bounds) {
+                continue;
+            }
+            let segments = incident_focus::visible_link_segments(
+                scene,
+                projection,
+                transform,
+                link_index,
+                Some(drag),
+                frame_width,
+                frame_height,
+            );
+            if !segments.iter().any(|segment| {
+                datacom_labels::segment_intersects_rect(*segment, obstacle_rect, 0.0)
+            }) {
+                continue;
+            }
+            segments
+        };
+        if obstacles.len() >= SOURCE_MARKER_LINK_NEIGHBOR_BUDGET {
+            return None;
+        }
+        obstacles.push(segments);
+    }
     Some(obstacles)
+}
+
+fn moved_link_bounds_intersect(
+    geometry: &LinkGeometry,
+    drag: &DragOverlay,
+    bounds: WorldRect,
+) -> bool {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for point_index in 0..geometry.points.len() {
+        let Some((_, point)) = moved_link_world_point(geometry, Some(drag), point_index) else {
+            return false;
+        };
+        min_x = min_x.min(point.x);
+        min_y = min_y.min(point.y);
+        max_x = max_x.max(point.x);
+        max_y = max_y.max(point.y);
+    }
+    min_x <= bounds.max_x && max_x >= bounds.min_x && min_y <= bounds.max_y && max_y >= bounds.min_y
 }
 
 fn source_marker_link_layout_clear(
@@ -3789,7 +3892,7 @@ fn source_marker_link_layout_clear(
 ) -> bool {
     let badge = layout.badge_rect();
     if source.segments.iter().any(|segment| {
-        datacom_labels::segment_intersects_rect(*segment, badge, SOURCE_MARKER_LINK_PADDING)
+        datacom_labels::segment_intersects_rect(*segment, badge, SOURCE_MARKER_SOURCE_LINK_PADDING)
     }) {
         return false;
     }
@@ -3805,11 +3908,11 @@ fn source_marker_link_layout_clear(
 
     let pointer = layout.pointer_rect();
     !obstacles.iter().flatten().any(|segment| {
-        datacom_labels::segment_intersects_rect(*segment, badge, SOURCE_MARKER_LINK_PADDING)
+        datacom_labels::segment_intersects_rect(*segment, badge, SOURCE_MARKER_NEIGHBOR_CLEARANCE)
             || datacom_labels::segment_intersects_rect(
                 *segment,
                 pointer,
-                SOURCE_MARKER_LINK_PADDING,
+                SOURCE_MARKER_NEIGHBOR_CLEARANCE,
             )
     })
 }
@@ -3881,10 +3984,15 @@ fn source_marker_overlaps_nodes(
         }
     };
 
-    scene
-        .nodes_in_world_rect(query_bounds)
-        .into_iter()
-        .any(&mut overlaps)
+    let Some(node_indices) =
+        scene.nodes_in_world_rect_bounded(query_bounds, SOURCE_MARKER_NODE_BUDGET)
+    else {
+        return true;
+    };
+    if drag.is_some_and(|drag| drag.moving_nodes.len() > SOURCE_MARKER_NODE_BUDGET) {
+        return true;
+    }
+    node_indices.into_iter().any(&mut overlaps)
         || drag.is_some_and(|drag| drag.moving_nodes.iter().copied().any(&mut overlaps))
 }
 
@@ -3904,6 +4012,31 @@ fn incident_source_marker(
     frame_height: f32,
     title_placements: &[GroupTitlePlacement],
     drag: Option<&DragOverlay>,
+) -> Option<IncidentSourceMarker> {
+    incident_source_marker_with_prepared(
+        scene,
+        projection,
+        transform,
+        incident,
+        frame_width,
+        frame_height,
+        title_placements,
+        drag,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn incident_source_marker_with_prepared(
+    scene: &Scene,
+    projection: &Projection,
+    transform: ViewTransform,
+    incident: &IncidentAnalysis,
+    frame_width: f32,
+    frame_height: f32,
+    title_placements: &[GroupTitlePlacement],
+    drag: Option<&DragOverlay>,
+    prepared_drag_links: Option<&PreparedDragLinks>,
 ) -> Option<IncidentSourceMarker> {
     if projection.detail_level() == DetailLevel::Overview {
         return None;
@@ -3981,6 +4114,7 @@ fn incident_source_marker(
                 &candidates,
                 source.link_index,
                 drag,
+                prepared_drag_links,
                 frame_width,
                 frame_height,
             )?;
@@ -4828,7 +4962,7 @@ mod tests {
                 !datacom_labels::segment_intersects_rect(
                     *segment,
                     marker.layout.badge_rect(),
-                    SOURCE_MARKER_LINK_PADDING,
+                    SOURCE_MARKER_SOURCE_LINK_PADDING,
                 ),
                 "source marker badge crosses its own link: {marker:?}"
             );
@@ -4858,7 +4992,7 @@ mod tests {
                     !datacom_labels::segment_intersects_rect(
                         segment,
                         marker.layout.badge_rect(),
-                        SOURCE_MARKER_LINK_PADDING,
+                        SOURCE_MARKER_NEIGHBOR_CLEARANCE,
                     ),
                     "source marker badge crosses neighbor {id}: {marker:?}"
                 );
@@ -4866,7 +5000,7 @@ mod tests {
                     !datacom_labels::segment_intersects_rect(
                         segment,
                         marker.layout.pointer_rect(),
-                        SOURCE_MARKER_LINK_PADDING,
+                        SOURCE_MARKER_NEIGHBOR_CLEARANCE,
                     ),
                     "source marker pointer crosses neighbor {id}: {marker:?}"
                 );
@@ -6961,63 +7095,59 @@ mod tests {
     }
 
     #[test]
-    fn canvas_incident_link_source_marker_hides_when_neighbor_query_exceeds_budget() {
-        let mut nodes = vec![
-            json!({"id": "source-top", "name": "Source top", "tier": "core", "status": "up", "layers": ["physical"]}),
-            json!({"id": "source-bottom", "name": "Source bottom", "tier": "core", "status": "up", "layers": ["physical"]}),
-        ];
-        let mut ports = vec![
-            json!({"id": "source-top-p", "node_id": "source-top", "name": "P", "status": "up"}),
-            json!({"id": "source-bottom-p", "node_id": "source-bottom", "name": "P", "status": "up"}),
-        ];
-        let mut links = vec![json!({
-            "id": "source",
-            "name": "Source",
-            "layer": "physical",
-            "source_port": "source-top-p",
-            "target_port": "source-bottom-p",
-            "direction": "both",
-            "status": "up"
-        })];
-        let mut positions = vec![WorldPoint::new(0.0, -200.0), WorldPoint::new(0.0, 200.0)];
-        for index in 0..129 {
-            let left = format!("left-{index}");
-            let right = format!("right-{index}");
-            nodes.push(
-                json!({"id": left, "name": left, "tier": "core", "status": "up", "layers": ["physical"]}),
-            );
-            nodes.push(
-                json!({"id": right, "name": right, "tier": "core", "status": "up", "layers": ["physical"]}),
-            );
-            ports.push(
-                json!({"id": format!("{left}-p"), "node_id": left, "name": "P", "status": "up"}),
-            );
-            ports.push(
-                json!({"id": format!("{right}-p"), "node_id": right, "name": "P", "status": "up"}),
-            );
-            links.push(json!({
-                "id": format!("cross-{index}"),
-                "name": "Cross",
+    fn canvas_incident_link_source_marker_counts_only_visible_nearby_neighbors() {
+        let marker_scene = |neighbor_layer: &str| {
+            let node_layers = json!(["physical", "l2"]);
+            let mut nodes = vec![
+                json!({"id": "source-top", "name": "Source top", "tier": "core", "status": "up", "layers": node_layers}),
+                json!({"id": "source-bottom", "name": "Source bottom", "tier": "core", "status": "up", "layers": node_layers}),
+            ];
+            let mut ports = vec![
+                json!({"id": "source-top-p", "node_id": "source-top", "name": "P", "status": "up"}),
+                json!({"id": "source-bottom-p", "node_id": "source-bottom", "name": "P", "status": "up"}),
+            ];
+            let mut links = vec![json!({
+                "id": "source",
+                "name": "Source",
                 "layer": "physical",
-                "source_port": format!("{left}-p"),
-                "target_port": format!("{right}-p"),
+                "source_port": "source-top-p",
+                "target_port": "source-bottom-p",
                 "direction": "both",
                 "status": "up"
-            }));
-            positions.push(WorldPoint::new(-200.0, 0.0));
-            positions.push(WorldPoint::new(200.0, 0.0));
-        }
-        let scene = scene_from_json(
-            json!({
-                "schema_version": "1.0",
-                "network_id": "bounded-marker-neighbors",
-                "name": "Bounded marker neighbors",
-                "nodes": nodes,
-                "ports": ports,
-                "links": links
-            }),
-            &positions,
-        );
+            })];
+            let mut positions = vec![WorldPoint::new(0.0, -200.0), WorldPoint::new(0.0, 200.0)];
+            for index in 0..129 {
+                let left = format!("left-{index}");
+                let right = format!("right-{index}");
+                nodes.push(json!({"id": left, "name": left, "tier": "core", "status": "up", "layers": node_layers}));
+                nodes.push(json!({"id": right, "name": right, "tier": "core", "status": "up", "layers": node_layers}));
+                ports.push(json!({"id": format!("{left}-p"), "node_id": left, "name": "P", "status": "up"}));
+                ports.push(json!({"id": format!("{right}-p"), "node_id": right, "name": "P", "status": "up"}));
+                links.push(json!({
+                    "id": format!("cross-{index}"),
+                    "name": "Cross",
+                    "layer": neighbor_layer,
+                    "source_port": format!("{left}-p"),
+                    "target_port": format!("{right}-p"),
+                    "direction": "both",
+                    "status": "up"
+                }));
+                positions.push(WorldPoint::new(-200.0, 0.0));
+                positions.push(WorldPoint::new(200.0, 0.0));
+            }
+            scene_from_json(
+                json!({
+                    "schema_version": "1.0",
+                    "network_id": format!("bounded-marker-{neighbor_layer}"),
+                    "name": "Bounded marker neighbors",
+                    "nodes": nodes,
+                    "ports": ports,
+                    "links": links
+                }),
+                &positions,
+            )
+        };
+        let scene = marker_scene("physical");
         let projection = projection_for(&scene, 1.0, ProjectionConfig::default());
         let transform = ViewTransform::from_projection(&projection);
         let incident = IncidentAnalysis::compute(
@@ -7039,6 +7169,70 @@ mod tests {
             None,
         )
         .is_none());
+
+        let filtered_scene = marker_scene("l2");
+        let filtered_projection = projection_for(
+            &filtered_scene,
+            1.0,
+            ProjectionConfig {
+                layers: LayerMask::from_bits(LayerMask::PHYSICAL_BIT),
+                ..ProjectionConfig::default()
+            },
+        );
+        let filtered_transform = ViewTransform::from_projection(&filtered_projection);
+        let filtered_incident = IncidentAnalysis::compute(
+            &filtered_scene,
+            IncidentSource::Link("source".to_owned()),
+            2,
+            IncidentDirection::Both,
+            LayerMask::from_bits(LayerMask::PHYSICAL_BIT),
+        )
+        .unwrap();
+        let filtered_marker = incident_source_marker(
+            &filtered_scene,
+            &filtered_projection,
+            filtered_transform,
+            &filtered_incident,
+            800.0,
+            600.0,
+            &[],
+            None,
+        )
+        .expect("filtered neighbors must not consume the visible obstacle budget");
+        assert_eq!(filtered_marker.layout.side, SourceMarkerSide::Right);
+
+        let moving_links = (0..129)
+            .map(|index| scene.link_index(&format!("cross-{index}")).unwrap())
+            .collect::<Vec<_>>();
+        let mut moving_nodes = (0..129)
+            .flat_map(|index| {
+                [
+                    scene.node_index(&format!("left-{index}")).unwrap(),
+                    scene.node_index(&format!("right-{index}")).unwrap(),
+                ]
+            })
+            .collect::<Vec<_>>();
+        moving_nodes.sort_unstable();
+        let drag = DragOverlay {
+            group_id: None,
+            moving_nodes,
+            moving_links,
+            delta_world: WorldPoint::new(5_000.0, 5_000.0),
+        };
+        let prepared = prepare_drag_links(&scene, &projection, transform, &drag, 800.0, 600.0);
+        let moved_marker = incident_source_marker_with_prepared(
+            &scene,
+            &projection,
+            transform,
+            &incident,
+            800.0,
+            600.0,
+            &[],
+            Some(&drag),
+            Some(&prepared),
+        )
+        .expect("offscreen moving links must not consume the nearby obstacle budget");
+        assert_eq!(moved_marker.layout.side, SourceMarkerSide::Right);
     }
 
     #[test]
@@ -7106,7 +7300,7 @@ mod tests {
                 .all(|segment| !datacom_labels::segment_intersects_rect(
                     *segment,
                     marker.layout.badge_rect(),
-                    SOURCE_MARKER_LINK_PADDING,
+                    SOURCE_MARKER_SOURCE_LINK_PADDING,
                 )),
             "HRP marker badge must clear the visible link geometry"
         );

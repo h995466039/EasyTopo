@@ -58,6 +58,9 @@ const LINK_ARROW_CLEARANCE: f64 = 7.0;
 const FOCUS_OCCUPANCY_RADIUS: f64 = 260.0;
 const LARGE_GRAPH_NODE_OCCUPANCY_BUDGET: usize = 96;
 const LARGE_GRAPH_LINK_NEIGHBOR_BUDGET: usize = 128;
+const ZOOM_CONTROLS_SAFE_WIDTH: f64 = 160.0;
+const ZOOM_CONTROLS_SAFE_HEIGHT: f64 = 34.0;
+const ZOOM_CONTROLS_SAFE_MARGIN: f64 = 12.0;
 const LINK_ANCHOR_FRACTIONS: [f64; 11] = [
     0.28, 0.72, 0.20, 0.80, 0.34, 0.66, 0.42, 0.58, 0.46, 0.54, 0.50,
 ];
@@ -145,6 +148,7 @@ enum NodeAnnotationPhase {
 #[derive(Default)]
 struct OccupiedRects {
     rects: Vec<ScreenRect>,
+    fixed_rects: Vec<ScreenRect>,
     leader_rects: Vec<ScreenRect>,
     segments: Vec<[Point; 2]>,
 }
@@ -159,6 +163,10 @@ impl OccupiedRects {
         self.rects.push(rect);
     }
 
+    fn insert_fixed_obstacle(&mut self, rect: ScreenRect) {
+        self.fixed_rects.push(rect);
+    }
+
     fn insert_segment(&mut self, segment: [Point; 2]) {
         self.segments.push(segment);
     }
@@ -166,6 +174,7 @@ impl OccupiedRects {
     fn intersects(&self, rect: ScreenRect, padding: f64) -> bool {
         self.rects
             .iter()
+            .chain(self.fixed_rects.iter())
             .any(|existing| existing.intersects_padded(rect, padding))
             || self
                 .segments
@@ -176,6 +185,7 @@ impl OccupiedRects {
     fn intersects_segment(&self, segment: [Point; 2], padding: f64) -> bool {
         self.leader_rects
             .iter()
+            .chain(self.fixed_rects.iter())
             .any(|existing| segment_intersects_rect(segment, *existing, padding))
             || self
                 .segments
@@ -193,11 +203,22 @@ struct RenderedLinkPath {
     segments: Vec<[Point; 2]>,
 }
 
-pub(super) fn draw_annotations(context: AnnotationContext<'_>) {
-    let _ = draw_annotations_report(context);
+pub(super) fn draw_annotations_with_source_marker(
+    context: AnnotationContext<'_>,
+    source_marker: Option<ScreenRect>,
+) {
+    let _ = draw_annotations_report_impl(context, Some(source_marker));
 }
 
-fn draw_annotations_report(mut context: AnnotationContext<'_>) -> AnnotationReport {
+#[cfg(test)]
+fn draw_annotations_report(context: AnnotationContext<'_>) -> AnnotationReport {
+    draw_annotations_report_impl(context, None)
+}
+
+fn draw_annotations_report_impl(
+    mut context: AnnotationContext<'_>,
+    cached_source_marker: Option<Option<ScreenRect>>,
+) -> AnnotationReport {
     let mut report = AnnotationReport::default();
     if !context.scene.datacom().has_data()
         || context.aggregate_view_active
@@ -223,7 +244,29 @@ fn draw_annotations_report(mut context: AnnotationContext<'_>) -> AnnotationRepo
     if !annotations_need_occupied_rects(corpus_enabled, &focus_nodes, &focus_links) {
         return report;
     }
-    let mut occupied = base_occupied_rects(&context, small_graph, &focus_nodes, &focus_links);
+    let source_marker = if let Some(rect) = cached_source_marker {
+        rect
+    } else {
+        context.incident.and_then(|incident| {
+            incident_source_badge_rect(
+                context.scene,
+                context.projection,
+                context.transform,
+                incident,
+                context.frame.width(),
+                context.frame.height(),
+                context.title_placements,
+                context.drag,
+            )
+        })
+    };
+    let mut occupied = base_occupied_rects_with_source(
+        &context,
+        small_graph,
+        &focus_nodes,
+        &focus_links,
+        source_marker,
+    );
 
     if context.drag.is_none() {
         draw_node_annotations(
@@ -257,21 +300,15 @@ fn annotations_need_occupied_rects(
     corpus_enabled || !focus_nodes.is_empty() || !focus_links.is_empty()
 }
 
+#[cfg(test)]
 fn base_occupied_rects(
     context: &AnnotationContext<'_>,
     small_graph: bool,
     focus_nodes: &[NodeIndex],
     focus_links: &[LinkIndex],
 ) -> OccupiedRects {
-    let mut occupied = OccupiedRects::default();
-    for placement in context.label_placements {
-        occupied.insert(placement.rect);
-    }
-    for placement in context.title_placements {
-        occupied.insert(placement.rect);
-    }
-    if let Some(incident) = context.incident {
-        if let Some(rect) = incident_source_badge_rect(
+    let source_marker = context.incident.and_then(|incident| {
+        incident_source_badge_rect(
             context.scene,
             context.projection,
             context.transform,
@@ -280,10 +317,38 @@ fn base_occupied_rects(
             context.frame.height(),
             context.title_placements,
             context.drag,
-        ) {
-            occupied.insert(rect);
-        }
+        )
+    });
+    base_occupied_rects_with_source(
+        context,
+        small_graph,
+        focus_nodes,
+        focus_links,
+        source_marker,
+    )
+}
+
+fn base_occupied_rects_with_source(
+    context: &AnnotationContext<'_>,
+    small_graph: bool,
+    focus_nodes: &[NodeIndex],
+    focus_links: &[LinkIndex],
+    source_marker: Option<ScreenRect>,
+) -> OccupiedRects {
+    let mut occupied = OccupiedRects::default();
+    for placement in context.label_placements {
+        occupied.insert(placement.rect);
     }
+    for placement in context.title_placements {
+        occupied.insert(placement.rect);
+    }
+    if let Some(rect) = source_marker {
+        occupied.insert(rect);
+    }
+    occupied.insert_fixed_obstacle(zoom_controls_safe_rect(
+        context.frame.width(),
+        context.frame.height(),
+    ));
 
     let style = super::NodeRenderStyle::from_zoom(context.transform.camera.zoom);
     let port_clearance = if context.projection.detail_level() == DetailLevel::Inspection {
@@ -375,6 +440,17 @@ fn base_occupied_rects(
         });
     }
     occupied
+}
+
+fn zoom_controls_safe_rect(frame_width: f32, frame_height: f32) -> ScreenRect {
+    let width = f64::from(frame_width);
+    let height = f64::from(frame_height);
+    ScreenRect {
+        min_x: (width - ZOOM_CONTROLS_SAFE_MARGIN - ZOOM_CONTROLS_SAFE_WIDTH).max(0.0),
+        min_y: (height - ZOOM_CONTROLS_SAFE_MARGIN - ZOOM_CONTROLS_SAFE_HEIGHT).max(0.0),
+        max_x: width,
+        max_y: height,
+    }
 }
 
 fn annotation_focus_anchors(
@@ -4012,6 +4088,18 @@ mod tests {
             "unfocused generic primary/backup labels must not drift onto crossing links: {:?}",
             fixture.report.links
         );
+        let zoom_controls = zoom_controls_safe_rect(904.0, 820.0);
+        assert!(fixture
+            .report
+            .nodes
+            .iter()
+            .all(|annotation| !annotation.rect.intersects_padded(zoom_controls, 0.0)));
+        let server = fixture.scene.node_index("n11").expect("server exists");
+        assert!(fixture.report.nodes.iter().any(|annotation| {
+            annotation.node_index == server
+                && annotation.texts.iter().any(|text| text == "服务器")
+                && !annotation.rect.intersects_padded(zoom_controls, 0.0)
+        }));
     }
 
     #[test]
