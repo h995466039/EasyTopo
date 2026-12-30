@@ -41,9 +41,9 @@ jobs:
         shell: pwsh
         run: |
           $exe = "target/package/EasyTopo-Windows-x64/EasyTopo.exe"
-          & $exe --help
-          if ($LASTEXITCODE -ne 0) {
-            throw "Packaged executable exited with code $LASTEXITCODE"
+          $process = Start-Process -FilePath $exe -ArgumentList "--help" -Wait -PassThru
+          if ($process.ExitCode -ne 0) {
+            throw "Packaged executable exited with code $($process.ExitCode)"
           }
 
       - name: Upload Windows desktop artifact

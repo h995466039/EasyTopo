@@ -12,6 +12,7 @@ pub const REPORT_SCHEMA_VERSION: &str = "m0-report-1";
 pub const FAILURE_POLICY: &str = "Rounds are never retried or dropped. Expected rounds are the denominator, and completed plus failed rounds equals expected rounds.";
 pub const AGGREGATION_POLICY: &str = "Metrics aggregate every validated raw record, including rounds failed for process or track reasons. Missing or null fields are omitted and never imputed. The count field is the number of actual values.";
 pub const PRESENTATION_PROXY_NOTE: &str = "提交侧代理、非平台扫描输出。本报告只使用 desktop 记录的 Iced 提交侧代理指标，不能替代平台扫描输出确认，也不代表平台呈现达标。";
+pub const FILESYSTEM_CACHE_POLICY: &str = "系统管理；topo-bench 未主动清理";
 
 #[derive(Clone, Debug)]
 pub(crate) struct RoundOutcome {
@@ -20,6 +21,7 @@ pub(crate) struct RoundOutcome {
     pub raw_line: Option<usize>,
     pub reasons: Vec<String>,
     pub process_summary: SampleWindowSummary,
+    pub cpu_sample_count: usize,
     pub exit_code: Option<i32>,
     pub termination_signal: Option<i32>,
     pub timed_out: bool,
@@ -61,6 +63,9 @@ pub struct EnvironmentReport {
     pub arch: String,
     pub system_load_1m: Option<f64>,
     pub thermal_state: Option<String>,
+    pub power_source_at_start: String,
+    pub power_source_at_end: String,
+    pub filesystem_cache_policy: &'static str,
     pub font_candidates: Vec<FontCandidateReport>,
     pub desktop_bin: String,
     pub desktop_bin_sha256: String,
@@ -252,7 +257,9 @@ pub struct ProcessSummary {
     pub cpu_percent_peak: SummaryStats,
     pub cpu_percent_single_core_equivalent_peak: SummaryStats,
     pub matched_sample_count: SummaryStats,
+    pub matched_cpu_sample_count: SummaryStats,
     pub missing_sample_rounds: usize,
+    pub missing_cpu_rounds: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -672,7 +679,9 @@ fn summarize_process(outcomes: &[RoundOutcome]) -> ProcessSummary {
     let mut cpu = Vec::new();
     let mut cpu_single = Vec::new();
     let mut sample_counts = Vec::new();
+    let mut cpu_sample_counts = Vec::new();
     let mut missing_sample_rounds = 0;
+    let mut missing_cpu_rounds = 0;
     for outcome in outcomes {
         if let Some(value) = outcome.process_summary.rss_bytes_peak {
             rss.push(value as f64);
@@ -688,8 +697,12 @@ fn summarize_process(outcomes: &[RoundOutcome]) -> ProcessSummary {
         }
         if outcome.record.is_some() {
             sample_counts.push(outcome.process_summary.sample_count as f64);
+            cpu_sample_counts.push(outcome.cpu_sample_count as f64);
             if outcome.process_summary.sample_count == 0 {
                 missing_sample_rounds += 1;
+            }
+            if outcome.cpu_sample_count == 0 {
+                missing_cpu_rounds += 1;
             }
         }
     }
@@ -698,7 +711,9 @@ fn summarize_process(outcomes: &[RoundOutcome]) -> ProcessSummary {
         cpu_percent_peak: summarize(&cpu),
         cpu_percent_single_core_equivalent_peak: summarize(&cpu_single),
         matched_sample_count: summarize(&sample_counts),
+        matched_cpu_sample_count: summarize(&cpu_sample_counts),
         missing_sample_rounds,
+        missing_cpu_rounds,
     }
 }
 
@@ -798,6 +813,9 @@ fn render_markdown(report: &Report) -> String {
         "- `n` 是实际参与汇总的样本数；“缺测”表示没有可用汇总值（JSON 中为 `null`），不按 0 处理，失败轮次也不会因已有指标而改记为完成。\n\n",
     );
     output.push_str(
+        "- 进程 RSS 按轮窗内采样峰值汇总；CPU 峰值只取前后成功样本均完整落在同一暖轮闭区间内的差分，冷启沿用整进程生命周期。无基线样本仍计 RSS，缺测由 `sample_count` / `cpu_sample_count` / `missing_cpu_rounds` 留证，不填零，也不额外判失败。\n\n",
+    );
+    output.push_str(
         "| 场景（规模 / 模式） | 完成 / 应跑 | 失败轮数 | 启动 p95（ms） | 帧间隔 p95（各轨，ms） | 输入 p95 最慢（ms） | 清晰恢复 p95 最慢（ms） | 峰值 RSS max（MiB） | 摘要缺测 |\n",
     );
     output.push_str("|---|---:|---:|---:|---|---|---|---:|---|\n");
@@ -873,6 +891,12 @@ fn render_markdown(report: &Report) -> String {
             .thermal_state
             .as_deref()
             .map_or_else(|| "unknown".to_owned(), escape_markdown)
+    ));
+    output.push_str(&format!(
+        "- 供电：开始 {}，结束 {}；文件系统缓存：{}。\n",
+        escape_markdown(&report.environment.power_source_at_start),
+        escape_markdown(&report.environment.power_source_at_end),
+        escape_markdown(report.environment.filesystem_cache_policy)
     ));
     let font_present = report
         .environment
@@ -980,7 +1004,7 @@ fn render_markdown(report: &Report) -> String {
     ));
 
     output.push_str("## 场景总览\n\n");
-    output.push_str("| Set | Mode | Expected | Raw | Completed | Failed | First interactive ms p50/p95/max | Peak RSS MiB (max) | Peak CPU % all cores p50/p95/max | All OK |\n");
+    output.push_str("| Set | Mode | Expected | Raw | Completed | Failed | First interactive ms p50/p95/max | Peak RSS MiB (max) | Peak CPU % all cores p50/p95/max (n; 缺测轮) | All OK |\n");
     output.push_str("|---|---|---:|---:|---:|---:|---|---:|---:|---|\n");
     for scenario in &report.scenarios {
         output.push_str(&format!(
@@ -993,7 +1017,11 @@ fn render_markdown(report: &Report) -> String {
             scenario.failed_rounds,
             fmt_triplet(&scenario.summary.first_interactive_ms, 2),
             fmt_rss_mib(&scenario.summary.process.rss_bytes_peak),
-            fmt_triplet(&scenario.summary.process.cpu_percent_peak, 2),
+            fmt_triplet_with_coverage(
+                &scenario.summary.process.cpu_percent_peak,
+                scenario.expected_rounds,
+                2
+            ),
             scenario.all_rounds_succeeded
         ));
     }
@@ -1397,6 +1425,19 @@ fn fmt_triplet(stats: &SummaryStats, decimals: usize) -> String {
     )
 }
 
+fn fmt_triplet_with_coverage(stats: &SummaryStats, expected: usize, decimals: usize) -> String {
+    let missing = expected.saturating_sub(stats.count);
+    if missing == 0 {
+        format!("{} (n={})", fmt_triplet(stats, decimals), stats.count)
+    } else {
+        format!(
+            "{} (n={}; 缺 {missing} 轮)",
+            fmt_triplet(stats, decimals),
+            stats.count
+        )
+    }
+}
+
 fn fmt_value(value: Option<f64>, decimals: usize) -> String {
     value.map_or_else(
         || "null".to_owned(),
@@ -1438,7 +1479,7 @@ fn escape_markdown(value: &str) -> String {
 mod tests {
     use super::{
         build_report, build_scenario_report, fmt_p95_by_track, fmt_slowest_track_p95,
-        render_markdown,
+        render_markdown, FILESYSTEM_CACHE_POLICY,
     };
     use crate::records::{StartupMetrics, TrackMetrics, ValidatedRecord, PRESENTATION_PROXY};
     use crate::report::{
@@ -1464,6 +1505,7 @@ mod tests {
                 raw_line: None,
                 reasons: vec!["timeout".to_owned()],
                 process_summary: SampleWindowSummary::default(),
+                cpu_sample_count: 0,
                 exit_code: None,
                 termination_signal: Some(9),
                 timed_out: true,
@@ -1505,6 +1547,9 @@ mod tests {
                 < markdown.find("## 环境").expect("environment heading")
         );
         assert!(markdown.contains("字体候选：共 2 项（存在 1 项，缺失 1 项）"));
+        assert!(markdown.contains(
+            "- 供电：开始 AC，结束 Battery；文件系统缓存：系统管理；topo-bench 未主动清理。"
+        ));
         assert!(markdown.contains("<details>\n<summary>字体候选完整清单（2 项）</summary>"));
         let font_details_start = markdown.find("<details>").expect("font details");
         let font_details_end = markdown[font_details_start..]
@@ -1530,6 +1575,7 @@ mod tests {
                 raw_line: Some(1),
                 reasons: Vec::new(),
                 process_summary: SampleWindowSummary::default(),
+                cpu_sample_count: 0,
                 exit_code: Some(0),
                 termination_signal: None,
                 timed_out: false,
@@ -1546,6 +1592,7 @@ mod tests {
                 raw_line: Some(2),
                 reasons: Vec::new(),
                 process_summary: SampleWindowSummary::default(),
+                cpu_sample_count: 0,
                 exit_code: Some(0),
                 termination_signal: None,
                 timed_out: false,
@@ -1594,6 +1641,51 @@ mod tests {
     }
 
     #[test]
+    fn markdown_and_summary_record_missing_cpu_baseline_evidence() {
+        let outcome = RoundOutcome {
+            round_index: 0,
+            record: Some(validated_record(BTreeMap::new())),
+            raw_line: Some(1),
+            reasons: Vec::new(),
+            process_summary: SampleWindowSummary {
+                sample_count: 1,
+                rss_bytes_peak: Some(1_024),
+                cpu_percent_peak: None,
+                cpu_percent_single_core_equivalent_peak: None,
+            },
+            cpu_sample_count: 0,
+            exit_code: Some(0),
+            termination_signal: None,
+            timed_out: false,
+            desktop_output: "desktop/D3-cold/round-00000.jsonl".to_owned(),
+            stdout_log: "logs/out.log".to_owned(),
+            stderr_log: "logs/err.log".to_owned(),
+            desktop_output_bytes: Some(1),
+            desktop_output_sha256: Some("00".to_owned()),
+            stderr_excerpt: None,
+        };
+        let scenario = build_scenario_report(
+            "D3",
+            "warm",
+            &["pan".to_owned()],
+            "raw/D3-warm.jsonl".to_owned(),
+            "process/D3-warm.jsonl".to_owned(),
+            "failures/D3-warm.jsonl".to_owned(),
+            &[outcome],
+        );
+        let process = &scenario.summary.process;
+        assert_eq!(process.cpu_percent_peak.count, 0);
+        assert_eq!(process.matched_sample_count.count, 1);
+        assert_eq!(process.matched_cpu_sample_count.count, 1);
+        assert_eq!(process.missing_sample_rounds, 0);
+        assert_eq!(process.missing_cpu_rounds, 1);
+
+        let markdown = render_markdown(&test_report(vec![scenario], 1, Vec::new()));
+        assert!(markdown.contains("`sample_count` / `cpu_sample_count` / `missing_cpu_rounds`"));
+        assert!(markdown.contains("null / null / null (n=0; 缺 1 轮)"));
+    }
+
+    #[test]
     fn slowest_track_p95_is_max_of_each_track_p95_and_keeps_missing_tracks() {
         let pan = summarize(&[10.0, 20.0, 30.0]);
         let zoom = summarize(&[40.0, 50.0, 60.0]);
@@ -1626,6 +1718,9 @@ mod tests {
                 arch: "test".to_owned(),
                 system_load_1m: None,
                 thermal_state: None,
+                power_source_at_start: "AC".to_owned(),
+                power_source_at_end: "Battery".to_owned(),
+                filesystem_cache_policy: FILESYSTEM_CACHE_POLICY,
                 font_candidates,
                 desktop_bin: "desktop".to_owned(),
                 desktop_bin_sha256: "00".to_owned(),

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use iced::{keyboard, mouse, window, Element, Size, Subscription, Task, Theme};
 use iced_tiny_skia::{renderer_timings, RendererTimings};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use topo_core::{Diagnostic, LayerMask, LinkIndex, NodeIndex, Point as WorldPoint};
+use topo_core::{Diagnostic, Layer, LayerMask, LinkIndex, NodeIndex, Point as WorldPoint};
 use topo_render::{
     layout_labels, pick_at_default, Camera, DetailLevel, LabelBudget, LabelBudgetTier,
     LabelPriority, LogicalPoint, PickHit, Projection, ProjectionConfig, ProjectionStats, Scene,
@@ -19,8 +19,8 @@ use topo_render::{
 };
 
 use crate::analysis::{
-    circular_positions, hierarchical_positions, original_positions, FocusTarget, IncidentAnalysis,
-    IncidentDirection, IncidentSource, LayoutMode, NetworkSummary, ViewMode,
+    link_visible_in_layers, original_positions, FocusTarget, IncidentAnalysis, IncidentDirection,
+    IncidentSource, LayoutMode, NetworkSummary, ViewMode,
 };
 use crate::canvas::{
     CanvasEvent, CanvasModel, DragOverlay, Hover, MarqueeMode, PreviewModel, Selection,
@@ -44,6 +44,9 @@ use crate::replay::{
 use crate::ui;
 use crate::worker::{TileJob, TilePool, MAX_INFLIGHT_TILES};
 
+mod arrange;
+mod drill;
+mod filters;
 mod history;
 mod search_shortcuts;
 mod selection;
@@ -135,12 +138,14 @@ fn boot(options: CliOptions) -> (AppState, Task<Message>) {
         scene: None,
         camera: None,
         layers: ViewMode::Comprehensive.layer_mask(),
+        link_plane: None,
         view_mode: ViewMode::Comprehensive,
         layout_mode: LayoutMode::Auto,
         summary: None,
         hierarchical_positions: None,
         circular_positions: None,
         original_positions: None,
+        solution_positions: None,
         left_panel_open: true,
         right_panel_open: true,
         right_tab: RightTab::Details,
@@ -174,6 +179,8 @@ fn boot(options: CliOptions) -> (AppState, Task<Message>) {
         load_request: None,
         load_cancel: None,
         retry_request: None,
+        layout_request_seq: 0,
+        pending_layout: None,
         geometry_history: history::GeometryHistory::default(),
         saved_positions: Vec::new(),
         document_generation: 0,
@@ -183,7 +190,8 @@ fn boot(options: CliOptions) -> (AppState, Task<Message>) {
         save_request_seq: 0,
         save_in_flight: None,
         notice: None,
-        reveal_return: None,
+        temporary_returns: VecDeque::new(),
+        aggregate_click_tracker: drill::AggregateClickTracker::default(),
         workbench: workbench::WorkbenchState::default(),
         pointer: None,
         space_down: false,
@@ -204,6 +212,8 @@ fn boot(options: CliOptions) -> (AppState, Task<Message>) {
             .map(|config| BenchController::new(config, boot_instant, boot_unix_ms)),
         pending_screenshot: None,
         normal_capture_done: false,
+        #[cfg(test)]
+        layout_force_async: false,
         smoke_deadline: options
             .smoke_exit_ms
             .map(|ms| boot_instant + Duration::from_millis(ms)),
@@ -414,8 +424,11 @@ fn search_focused_message(
 
 #[derive(Clone)]
 struct RevealReturn {
+    kind: TemporaryReturnKind,
+    right_tab: RightTab,
     view_mode: ViewMode,
     layers: LayerMask,
+    link_plane: Option<String>,
     selection: Selection,
     selection_sources: selection::SelectionSources,
     camera: Option<Camera>,
@@ -423,9 +436,45 @@ struct RevealReturn {
     group_tree_page: usize,
     group_tree_scroll_y: f32,
     pages: workbench::PageSnapshot,
+    navigation_category: NavigationCategory,
     left_panel_open: bool,
+    right_panel_open: bool,
     drawer: Option<DrawerSide>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TemporaryReturnKind {
+    AggregateDrill,
+    IncidentHop,
+    Locate,
+    Navigation,
+}
+
+#[cfg(test)]
+const REPRESENTATIVE_GEOMETRY_RETURN_KINDS: [TemporaryReturnKind; 2] = [
+    TemporaryReturnKind::AggregateDrill,
+    TemporaryReturnKind::IncidentHop,
+];
+
+#[cfg(test)]
+fn seed_representative_geometry_returns(state: &mut AppState) {
+    for kind in REPRESENTATIVE_GEOMETRY_RETURN_KINDS {
+        let previous = state.capture_reveal_return(kind);
+        state.push_temporary_return(previous);
+    }
+}
+
+#[cfg(test)]
+fn assert_representative_geometry_returns(state: &AppState) {
+    let kinds = state
+        .temporary_returns
+        .iter()
+        .map(|previous| previous.kind)
+        .collect::<Vec<_>>();
+    assert_eq!(kinds, REPRESENTATIVE_GEOMETRY_RETURN_KINDS);
+}
+
+pub(super) const MAX_TEMPORARY_RETURNS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PanelPage {
@@ -461,6 +510,59 @@ pub enum PanelPage {
     IncidentDownstream,
     IncidentBypass,
     IncidentGroups,
+    NavigationLevels,
+    NavigationRoles,
+    NavigationDevices,
+    NavigationRedundancy,
+    NavigationDomains,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum NavigationCategory {
+    #[default]
+    Levels,
+    Roles,
+    Devices,
+    Redundancy,
+    Domains,
+}
+
+impl NavigationCategory {
+    pub const ALL: [Self; 5] = [
+        Self::Levels,
+        Self::Roles,
+        Self::Devices,
+        Self::Redundancy,
+        Self::Domains,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Levels => "层级",
+            Self::Roles => "角色",
+            Self::Devices => "设备",
+            Self::Redundancy => "双机",
+            Self::Domains => "网络域",
+        }
+    }
+
+    pub const fn page(self) -> PanelPage {
+        match self {
+            Self::Levels => PanelPage::NavigationLevels,
+            Self::Roles => PanelPage::NavigationRoles,
+            Self::Devices => PanelPage::NavigationDevices,
+            Self::Redundancy => PanelPage::NavigationRedundancy,
+            Self::Domains => PanelPage::NavigationDomains,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlignmentAction {
+    Left,
+    Top,
+    DistributeHorizontally,
+    DistributeVertically,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -480,12 +582,14 @@ struct AppState {
     scene: Option<Arc<Scene>>,
     camera: Option<Camera>,
     layers: LayerMask,
+    link_plane: Option<String>,
     view_mode: ViewMode,
     layout_mode: LayoutMode,
     summary: Option<NetworkSummary>,
     hierarchical_positions: Option<Vec<WorldPoint>>,
     circular_positions: Option<Vec<WorldPoint>>,
     original_positions: Option<Vec<WorldPoint>>,
+    solution_positions: Option<Vec<WorldPoint>>,
     left_panel_open: bool,
     right_panel_open: bool,
     right_tab: RightTab,
@@ -519,6 +623,8 @@ struct AppState {
     load_request: Option<LoadRequest>,
     load_cancel: Option<Arc<AtomicBool>>,
     retry_request: Option<LoadRequest>,
+    layout_request_seq: u64,
+    pending_layout: Option<arrange::PendingLayout>,
     geometry_history: history::GeometryHistory,
     saved_positions: Vec<WorldPoint>,
     document_generation: u64,
@@ -528,7 +634,8 @@ struct AppState {
     save_request_seq: u64,
     save_in_flight: Option<SaveIdentity>,
     notice: Option<WorkbenchNotice>,
-    reveal_return: Option<RevealReturn>,
+    temporary_returns: VecDeque<RevealReturn>,
+    aggregate_click_tracker: drill::AggregateClickTracker,
     workbench: workbench::WorkbenchState,
     pointer: Option<LogicalPoint>,
     space_down: bool,
@@ -546,6 +653,8 @@ struct AppState {
     bench: Option<BenchController>,
     pending_screenshot: Option<ScreenshotTarget>,
     normal_capture_done: bool,
+    #[cfg(test)]
+    layout_force_async: bool,
     smoke_deadline: Option<Instant>,
     closing: bool,
     exit_code_error: bool,
@@ -686,6 +795,10 @@ pub enum Message {
         request_seq: u64,
         result: Box<Result<LoadedScene, LoadFailure>>,
     },
+    LayoutReady {
+        request_id: u64,
+        result: Box<arrange::LayoutTaskResult>,
+    },
     PickedFile(Option<PathBuf>),
     Screenshot(window::Screenshot),
     OpenFile,
@@ -694,6 +807,7 @@ pub enum Message {
     ToggleViewMenu,
     ToggleDiagnostics,
     CancelLoad,
+    CancelLayout,
     DismissLoadError,
     RetryLoad,
     SaveLayout,
@@ -716,7 +830,16 @@ pub enum Message {
     ZoomIn,
     ZoomOut,
     SetView(ViewMode),
+    SelectLayer(Layer),
+    ToggleLayer(Layer),
+    SetLinkPlane(Option<String>),
+    ClearFilters,
+    ToggleFilterPanel,
+    CloseFilterPanel,
+    PlanePage(isize),
     SetLayout(LayoutMode),
+    RearrangeSolution,
+    AlignSelection(AlignmentAction),
     UndoGeometry,
     RedoGeometry,
     ToggleLeftPanel,
@@ -729,11 +852,16 @@ pub enum Message {
     ToggleGroup(String),
     SelectGroup(String),
     Locate(FocusTarget),
+    LocateIncidentLink(String),
+    ShowIncidentBasis,
+    ShowIncidentLinkBasis(String),
     SetIncidentFromSelection,
     SetIncidentSource(FocusTarget),
     SetIncidentRadius(u8),
     SetIncidentDirection(IncidentDirection),
     ClearIncident,
+    SelectNavigationCategory(NavigationCategory),
+    SelectNavigationBucket(usize),
     SelectPage(PanelPage, usize),
     SearchFocus,
     SearchChanged(String),
@@ -827,12 +955,27 @@ fn keeps_search_focus(message: &Message) -> bool {
             | Message::Tick(_)
             | Message::WindowEvent(_, _)
             | Message::Loaded { .. }
+            | Message::LayoutReady { .. }
+            | Message::CancelLayout
             | Message::Screenshot(_)
             | Message::LayoutSaved { .. }
             | Message::CloseWindow
             | Message::SaveAndContinue
             | Message::DiscardChangesAndContinue
             | Message::CancelPendingReplacement
+    )
+}
+
+fn preserves_aggregate_click(message: &Message) -> bool {
+    matches!(
+        message,
+        Message::Frame(_)
+            | Message::Tick(_)
+            | Message::CanvasEvent(_)
+            | Message::CanvasSize { .. }
+            | Message::WindowEvent(_, _)
+            | Message::Screenshot(_)
+            | Message::KeepPointerRegion(_)
     )
 }
 
@@ -866,6 +1009,25 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
     {
         return Task::none();
     }
+    if state.pending_layout.is_some()
+        && !matches!(
+            &message,
+            Message::LayoutReady { .. }
+                | Message::CancelLayout
+                | Message::WindowEvent(_, _)
+                | Message::Frame(_)
+                | Message::Tick(_)
+                | Message::Keyboard(_)
+                | Message::CanvasSize { .. }
+                | Message::Screenshot(_)
+                | Message::CloseWindow
+        )
+    {
+        return Task::none();
+    }
+    if !preserves_aggregate_click(&message) {
+        state.cancel_aggregate_click();
+    }
     match message {
         Message::WindowEvent(id, event) => state.handle_window_event(id, event),
         Message::Frame(at) => state.handle_frame(at),
@@ -883,6 +1045,10 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
             request_seq,
             result,
         } => state.handle_loaded(request_seq, *result),
+        Message::LayoutReady { request_id, result } => {
+            state.handle_layout_ready(request_id, *result);
+            Task::none()
+        }
         Message::PickedFile(path) => request_picked_file(state, path),
         Message::Screenshot(screenshot) => state.handle_screenshot(screenshot),
         Message::OpenFile => {
@@ -909,6 +1075,10 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::CancelLoad => {
             state.cancel_active_load();
+            Task::none()
+        }
+        Message::CancelLayout => {
+            state.cancel_pending_layout();
             Task::none()
         }
         Message::DismissLoadError => {
@@ -972,8 +1142,44 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
             state.set_view(view);
             Task::none()
         }
+        Message::SelectLayer(layer) => {
+            state.select_layer(layer);
+            Task::none()
+        }
+        Message::ToggleLayer(layer) => {
+            state.toggle_layer(layer);
+            Task::none()
+        }
+        Message::SetLinkPlane(plane) => {
+            state.set_link_plane(plane);
+            Task::none()
+        }
+        Message::ClearFilters => {
+            state.clear_link_filters();
+            Task::none()
+        }
+        Message::ToggleFilterPanel => {
+            state.workbench.toggle_filter_panel();
+            Task::none()
+        }
+        Message::CloseFilterPanel => {
+            state.workbench.close_filter_panel();
+            Task::none()
+        }
+        Message::PlanePage(delta) => {
+            state.move_plane_page(delta);
+            Task::none()
+        }
         Message::SetLayout(layout) => {
-            state.set_layout(layout);
+            state.workbench.close_filter_panel();
+            state.set_layout(layout)
+        }
+        Message::RearrangeSolution => {
+            state.workbench.close_filter_panel();
+            state.rearrange_solution_layout()
+        }
+        Message::AlignSelection(action) => {
+            state.align_selection(action);
             Task::none()
         }
         Message::UndoGeometry => {
@@ -1015,6 +1221,7 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::ReturnFromLocate => state.return_from_locate(),
         Message::SelectRightTab(tab) => {
+            state.clear_incident_hop_returns();
             state.right_tab = tab;
             Task::none()
         }
@@ -1027,6 +1234,27 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Locate(target) => state.locate_focus_target(&target),
+        Message::LocateIncidentLink(link_id) => state.locate_incident_link(&link_id),
+        Message::ShowIncidentBasis => iced::widget::operation::scroll_to::<Message>(
+            workbench::RIGHT_PANEL_SCROLL_ID,
+            iced::widget::operation::AbsoluteOffset {
+                x: None,
+                y: Some(0.0),
+            },
+        ),
+        Message::ShowIncidentLinkBasis(link_id) => {
+            if state.show_incident_link_basis(&link_id) {
+                iced::widget::operation::scroll_to::<Message>(
+                    workbench::RIGHT_PANEL_SCROLL_ID,
+                    iced::widget::operation::AbsoluteOffset {
+                        x: None,
+                        y: Some(0.0),
+                    },
+                )
+            } else {
+                Task::none()
+            }
+        }
         Message::SetIncidentFromSelection => {
             state.set_incident_from_selection();
             Task::none()
@@ -1047,6 +1275,14 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
             state.clear_incident();
             Task::none()
         }
+        Message::SelectNavigationCategory(category) => {
+            state.workbench.set_navigation_category(category);
+            Task::none()
+        }
+        Message::SelectNavigationBucket(index) => {
+            state.select_navigation_bucket(index);
+            Task::none()
+        }
         Message::SelectPage(page, value) => {
             state.workbench.set_page(page, value);
             if page == PanelPage::GroupTree {
@@ -1062,6 +1298,7 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
             }
             state.workbench.close_view_menu();
             state.workbench.close_diagnostics();
+            state.workbench.close_filter_panel();
             state
                 .workbench
                 .begin_search(state.scene.as_deref(), state.summary.as_ref());
@@ -1142,6 +1379,7 @@ impl AppState {
 
     fn needs_tick(&self) -> bool {
         self.loading
+            || self.pending_layout.is_some()
             || self.bench_active()
             || self.zoom_preview.is_some()
             || self.pan_gesture.is_some()
@@ -1305,7 +1543,7 @@ impl AppState {
     }
 
     fn request_normal_load(&mut self, path: PathBuf) -> Task<Message> {
-        if self.pending_replacement.is_some() {
+        if self.pending_replacement.is_some() || self.pending_layout.is_some() {
             return Task::none();
         }
         if self.modified && self.bench.is_none() {
@@ -1315,6 +1553,7 @@ impl AppState {
             });
             self.workbench.close_builtin_dropdown();
             self.workbench.close_shortcuts();
+            self.workbench.close_filter_panel();
             self.workbench.dismiss_keep_query();
             return Task::none();
         }
@@ -1322,7 +1561,7 @@ impl AppState {
     }
 
     fn request_builtin_load(&mut self, entry: BuiltinNetwork) -> Task<Message> {
-        if self.pending_replacement.is_some() {
+        if self.pending_replacement.is_some() || self.pending_layout.is_some() {
             return Task::none();
         }
         if self.modified && self.bench.is_none() {
@@ -1332,6 +1571,7 @@ impl AppState {
             });
             self.workbench.close_builtin_dropdown();
             self.workbench.close_shortcuts();
+            self.workbench.close_filter_panel();
             self.workbench.dismiss_keep_query();
             return Task::none();
         }
@@ -1339,6 +1579,9 @@ impl AppState {
     }
 
     fn begin_load(&mut self, request: LoadRequest) -> Task<Message> {
+        if self.pending_layout.is_some() {
+            return Task::none();
+        }
         if let Some(cancel) = self.load_cancel.take() {
             cancel.store(true, Ordering::Release);
         }
@@ -1353,6 +1596,7 @@ impl AppState {
         self.space_down = false;
         self.workbench.close_builtin_dropdown();
         self.workbench.close_shortcuts();
+        self.workbench.close_filter_panel();
         self.workbench.dismiss_keep_query();
         let _ = self.cancel_active_pointer_interaction();
         self.pointer = None;
@@ -1407,6 +1651,9 @@ impl AppState {
     }
 
     fn retry_last_load(&mut self) -> Task<Message> {
+        if self.pending_layout.is_some() {
+            return Task::none();
+        }
         let request = self
             .retry_request
             .take()
@@ -1491,6 +1738,7 @@ impl AppState {
     }
 
     fn accept_normal_loaded(&mut self, loaded: LoadedScene, origin: Option<SceneOrigin>) {
+        self.abandon_pending_layout();
         self.tile_pool.cancel_all();
         self.tile_cache.clear();
         self.handle_cache.clear();
@@ -1514,11 +1762,13 @@ impl AppState {
         self.last_drag_report = None;
         self.view_mode = ViewMode::Comprehensive;
         self.layers = self.view_mode.layer_mask();
+        self.link_plane = None;
         self.layout_mode = LayoutMode::Auto;
         self.right_tab = RightTab::Details;
         self.incident = None;
         self.geometry_history.clear();
-        self.reveal_return = None;
+        self.clear_temporary_returns();
+        self.cancel_aggregate_click();
         self.modified = false;
         self.pending_replacement = None;
         self.notice = None;
@@ -1535,6 +1785,7 @@ impl AppState {
         self.original_positions = Some(original);
         self.hierarchical_positions = None;
         self.circular_positions = None;
+        self.solution_positions = None;
         self.summary = Some(summary);
         self.package = Some(package);
         self.scene = Some(Arc::new(scene));
@@ -1564,10 +1815,16 @@ impl AppState {
             self.rebuild_projection(self.base_projection_config(), None);
         }
         self.workbench.reset_scene();
+        if let Some(summary) = self.summary.as_ref() {
+            self.workbench.rebuild_navigation(summary);
+        }
         self.rebuild_group_tree_index();
     }
 
     fn begin_save_layout(&mut self, resume: bool) -> Task<Message> {
+        if self.pending_layout.is_some() {
+            return Task::none();
+        }
         if self.save_in_flight.is_some() {
             if resume {
                 if let Some(pending) = self.pending_replacement.as_mut() {
@@ -1808,6 +2065,7 @@ impl AppState {
     fn base_projection_config(&self) -> ProjectionConfig {
         ProjectionConfig {
             layers: self.layers,
+            link_plane: self.link_plane.clone(),
             ..ProjectionConfig::default()
         }
     }
@@ -2303,13 +2561,14 @@ impl AppState {
                 Task::none()
             }
             window::Event::Unfocused => {
+                self.cancel_aggregate_click();
                 self.modifiers = keyboard::Modifiers::default();
                 self.space_down = false;
                 let _ = self.cancel_active_pointer_interaction();
                 Task::none()
             }
             window::Event::FileDropped(path) => {
-                if self.bench.is_some() {
+                if self.bench.is_some() || self.pending_layout.is_some() {
                     Task::none()
                 } else {
                     self.request_normal_load(path)
@@ -2317,6 +2576,7 @@ impl AppState {
             }
             window::Event::CloseRequested => self.request_close(),
             window::Event::Closed => {
+                self.abandon_pending_layout();
                 self.closing = true;
                 Task::none()
             }
@@ -2327,6 +2587,9 @@ impl AppState {
     fn request_close(&mut self) -> Task<Message> {
         if self.closing {
             return Task::none();
+        }
+        if self.pending_layout.is_some() {
+            self.cancel_pending_layout();
         }
         if self.pending_replacement.is_some() {
             return Task::none();
@@ -2357,6 +2620,7 @@ impl AppState {
     }
 
     fn handle_keyboard(&mut self, event: &keyboard::Event) -> Task<Message> {
+        self.cancel_aggregate_click();
         if let keyboard::Event::ModifiersChanged(modifiers) = event {
             self.modifiers = *modifiers;
             return Task::none();
@@ -2384,6 +2648,27 @@ impl AppState {
                         }
                     }
                 }
+            }
+            return Task::none();
+        }
+        if self.pending_layout.is_some() {
+            if let keyboard::Event::KeyPressed {
+                key, repeat: false, ..
+            } = event
+            {
+                if matches!(
+                    key.as_ref(),
+                    keyboard::Key::Named(keyboard::key::Named::Escape)
+                ) {
+                    return self.handle_escape();
+                }
+            }
+            if matches!(
+                event,
+                keyboard::Event::KeyReleased { key, .. }
+                    if matches!(key.as_ref(), keyboard::Key::Named(keyboard::key::Named::Space))
+            ) {
+                self.space_down = false;
             }
             return Task::none();
         }
@@ -2524,7 +2809,10 @@ impl AppState {
     }
 
     fn handle_escape(&mut self) -> Task<Message> {
-        if self.workbench.search_focused {
+        self.cancel_aggregate_click();
+        if self.pending_layout.is_some() {
+            self.cancel_pending_layout();
+        } else if self.workbench.search_focused {
             self.workbench.dismiss_and_clear();
         } else if self.cancel_active_pointer_interaction() {
         } else if self.load_error.is_some() {
@@ -2532,6 +2820,8 @@ impl AppState {
             self.retry_request = None;
         } else if self.loading {
             return Task::none();
+        } else if self.workbench.filter_panel_open {
+            self.workbench.close_filter_panel();
         } else if self.workbench.shortcuts_open {
             self.workbench.close_shortcuts();
         } else if self.workbench.builtin_dropdown_open {
@@ -2540,7 +2830,7 @@ impl AppState {
             self.workbench.close_view_menu();
         } else if self.workbench.diagnostics_open {
             self.workbench.close_diagnostics();
-        } else if self.reveal_return.is_some() {
+        } else if self.has_temporary_return() {
             return self.return_from_locate();
         } else if self.incident.is_some() {
             self.clear_incident();
@@ -2554,6 +2844,7 @@ impl AppState {
     }
 
     fn cancel_active_pointer_interaction(&mut self) -> bool {
+        self.cancel_aggregate_click();
         if self.drag.is_some() {
             self.cancel_drag();
             self.pointer = None;
@@ -2597,7 +2888,12 @@ impl AppState {
             CanvasEvent::PointerMoved { x, y } => {
                 self.handle_pointer_move(LogicalPoint::new(x, y));
             }
+            CanvasEvent::PointerMovedOutside { x, y } => {
+                self.cancel_aggregate_click();
+                self.handle_pointer_move(LogicalPoint::new(x, y));
+            }
             CanvasEvent::PointerLeft => {
+                self.cancel_aggregate_click();
                 if self.drag.is_none()
                     && self.drag_candidate.is_none()
                     && self.marquee.is_none()
@@ -2622,6 +2918,10 @@ impl AppState {
             CanvasEvent::ButtonReleased { button, x, y } => {
                 self.handle_pointer_release(LogicalPoint::new(x, y), button);
             }
+            CanvasEvent::ButtonReleasedOutside { button, x, y } => {
+                self.cancel_aggregate_click();
+                self.handle_pointer_release(LogicalPoint::new(x, y), button);
+            }
             CanvasEvent::Wheel {
                 x,
                 y,
@@ -2636,6 +2936,7 @@ impl AppState {
 
     fn handle_pointer_move(&mut self, pointer: LogicalPoint) {
         self.pointer = Some(pointer);
+        self.aggregate_click_tracker.cancel_if_pressed_away(pointer);
         if let Some(pan) = self.pan_gesture.as_mut() {
             let dx = pointer.x - pan.start_pointer.x;
             let dy = pointer.y - pan.start_pointer.y;
@@ -2724,14 +3025,20 @@ impl AppState {
             || self.space_down
             || (button == mouse::Button::Left && self.workbench.canvas_tool.is_pan())
         {
+            self.cancel_aggregate_click();
             self.start_pan(pointer, button, false);
             return;
         }
         if button != mouse::Button::Left || self.drag.is_some() || self.zoom_preview.is_some() {
+            self.cancel_aggregate_click();
             return;
         }
         let edit_mode = MarqueeMode::from_modifiers(self.modifiers);
+        if !self.modifiers.is_empty() {
+            self.cancel_aggregate_click();
+        }
         if let Some(group) = self.hit_group_title(pointer) {
+            self.cancel_aggregate_click();
             if edit_mode != MarqueeMode::Replace {
                 self.apply_group_selection_hits(&group, edit_mode);
                 self.drag_candidate = None;
@@ -2765,6 +3072,7 @@ impl AppState {
             .and_then(|(scene, projection)| pick_at_default(scene, projection, pointer));
         match hit {
             Some(PickHit::Node(node)) => {
+                self.cancel_aggregate_click();
                 if edit_mode == MarqueeMode::Replace {
                     let preserve_multi = matches!(
                         &self.selection,
@@ -2811,13 +3119,15 @@ impl AppState {
                 self.sync_model();
             }
             Some(PickHit::Aggregate(aggregate)) => {
-                if edit_mode == MarqueeMode::Replace {
+                if edit_mode == MarqueeMode::Replace && self.modifiers.is_empty() {
+                    self.record_aggregate_click_press(pointer, &aggregate, Instant::now());
                     self.replace_selection(Selection::Aggregate {
                         key: aggregate.key,
                         member_ids: aggregate.member_ids,
                         center_world: aggregate.center_world,
                     });
                 } else {
+                    self.cancel_aggregate_click();
                     self.apply_node_selection_hits(&aggregate.member_ids, edit_mode, true);
                 }
                 self.drag_candidate = None;
@@ -2827,6 +3137,7 @@ impl AppState {
                 self.sync_model();
             }
             Some(PickHit::Link(link)) => {
+                self.cancel_aggregate_click();
                 self.replace_selection(Selection::Link { id: link.link_id });
                 self.drag_candidate = None;
                 self.marquee = None;
@@ -2835,6 +3146,7 @@ impl AppState {
                 self.sync_model();
             }
             Some(PickHit::Port(port)) => {
+                self.cancel_aggregate_click();
                 let world_position = self
                     .projection
                     .as_ref()
@@ -2852,6 +3164,7 @@ impl AppState {
                 self.sync_model();
             }
             None => {
+                self.cancel_aggregate_click();
                 self.drag_candidate = None;
                 self.hover = Hover::None;
                 self.marquee = Some(SelectionMarquee {
@@ -2869,6 +3182,7 @@ impl AppState {
     fn handle_pointer_release(&mut self, pointer: LogicalPoint, button: mouse::Button) {
         if let Some(pan) = self.pan_gesture.as_ref() {
             if pan.button == button {
+                self.cancel_aggregate_click();
                 let pan = self.pan_gesture.take().expect("pan gesture checked above");
                 if !pan.moved && pan.clear_on_click && !self.selection.is_none() {
                     self.clear_selection();
@@ -2880,9 +3194,11 @@ impl AppState {
             }
         }
         if button != mouse::Button::Left {
+            self.cancel_aggregate_click();
             return;
         }
         if let Some(mut marquee) = self.marquee.take() {
+            self.cancel_aggregate_click();
             marquee.update(pointer);
             if marquee.active {
                 self.apply_marquee_selection(marquee);
@@ -2896,7 +3212,12 @@ impl AppState {
             return;
         }
         if self.drag.is_some() {
+            self.cancel_aggregate_click();
             self.finish_drag(pointer);
+            return;
+        }
+        if self.finish_aggregate_click_release(pointer, Instant::now()) {
+            self.drag_candidate = None;
             return;
         }
         if let Some(DragCandidate::Nodes {
@@ -2915,6 +3236,7 @@ impl AppState {
     }
 
     fn start_pan(&mut self, pointer: LogicalPoint, button: mouse::Button, clear_on_click: bool) {
+        self.cancel_aggregate_click();
         self.finish_current_zoom_preview();
         let Some(camera) = self.camera else {
             return;
@@ -2934,6 +3256,7 @@ impl AppState {
     }
 
     fn begin_drag_from_candidate(&mut self, pointer: LogicalPoint) {
+        self.cancel_aggregate_click();
         let Some(candidate) = self.drag_candidate.take() else {
             return;
         };
@@ -3090,8 +3413,9 @@ impl AppState {
             };
             self.notice = Some(WorkbenchNotice {
                 text: format!(
-                    "已移动 {} 个网元{hidden_note} · ⌘Z 可撤销",
-                    drag.start_positions.len()
+                    "已移动 {} 个网元{hidden_note} · {}",
+                    drag.start_positions.len(),
+                    ui::shortcut_labels().undo_hint
                 ),
                 tone: NoticeTone::Success,
             });
@@ -3401,23 +3725,13 @@ impl AppState {
                 .node_index(id)
                 .and_then(|index| scene.snapshot().nodes.get(index as usize))
                 .is_some_and(|node| node.layers.bits() & self.layers.bits() != 0),
-            IncidentSource::Link(id) => scene
-                .link_index(id)
-                .and_then(|index| scene.snapshot().links.get(index as usize))
-                .is_some_and(|link| self.layers.contains(link.layer)),
+            IncidentSource::Link(id) => scene.link_index(id).is_some_and(|index| {
+                link_visible_in_layers(scene, index, self.layers, self.link_plane.as_deref())
+            }),
         }
     }
 
-    fn set_view(&mut self, view: ViewMode) {
-        if self.view_mode == view {
-            return;
-        }
-        self.zoom_preview = None;
-        let _ = self.discard_pointer_interaction();
-        self.reveal_return = None;
-        self.view_mode = view;
-        self.layers = view.layer_mask();
-        self.hover = Hover::None;
+    fn reconcile_incident_with_filters(&mut self) {
         if self
             .incident
             .as_ref()
@@ -3425,99 +3739,8 @@ impl AppState {
         {
             self.incident = None;
             self.workbench.reset_incident_pages();
-        } else {
+        } else if self.incident.is_some() {
             self.recompute_incident();
-        }
-        self.view_generation = self.view_generation.wrapping_add(1).max(1);
-        if self.scene.is_some() && self.canvas_logical_size.is_some() {
-            self.rebuild_projection(self.base_projection_config(), None);
-        } else {
-            self.rebuild_labels();
-            self.bump_revision();
-            self.sync_model();
-        }
-    }
-
-    fn positions_for_layout(&mut self, mode: LayoutMode) -> Option<Vec<WorldPoint>> {
-        let snapshot = self.scene.as_ref()?.snapshot().clone();
-        match mode {
-            LayoutMode::Auto => Some(self.initial_positions.clone()),
-            LayoutMode::Hierarchical => {
-                if self.hierarchical_positions.is_none() {
-                    self.hierarchical_positions =
-                        Some(hierarchical_positions(&snapshot, &self.initial_positions));
-                }
-                self.hierarchical_positions.clone()
-            }
-            LayoutMode::Circular => {
-                if self.circular_positions.is_none() {
-                    self.circular_positions = Some(circular_positions(&snapshot));
-                }
-                self.circular_positions.clone()
-            }
-            LayoutMode::Original => {
-                if self.original_positions.is_none() {
-                    self.original_positions =
-                        Some(original_positions(&snapshot, &self.initial_positions));
-                }
-                self.original_positions.clone()
-            }
-        }
-    }
-
-    fn set_layout(&mut self, mode: LayoutMode) {
-        if self.layout_mode == mode {
-            return;
-        }
-        let Some(package) = self.package.clone() else {
-            self.layout_mode = mode;
-            return;
-        };
-        let Some(positions) = self.positions_for_layout(mode) else {
-            return;
-        };
-        let Ok(scene) = Scene::from_validated(&package, &positions, &|| false) else {
-            return;
-        };
-        let before_snapshot = self.geometry_snapshot();
-        let geometry_changed = self
-            .scene
-            .as_ref()
-            .is_some_and(|current| current.positions() != positions.as_slice());
-        self.tile_pool.cancel_all();
-        self.tile_cache.clear();
-        self.handle_cache.clear();
-        self.tiles.clear();
-        self.visible_tile_keys = None;
-        self.session_id = self.session_id.wrapping_add(1).max(1);
-        self.zoom_preview = None;
-        let _ = self.discard_pointer_interaction();
-        self.hover = Hover::None;
-        self.scene = Some(Arc::new(scene));
-        self.layout_mode = mode;
-        self.reveal_return = None;
-        if geometry_changed {
-            if let Some(snapshot) = before_snapshot {
-                self.record_geometry_snapshot(snapshot);
-            }
-            self.edit_version = self.edit_version.wrapping_add(1).max(1);
-            self.refresh_modified();
-            self.notice = Some(WorkbenchNotice {
-                text: format!("已切换为{}布局 · ⌘Z 可撤销", mode.label()),
-                tone: NoticeTone::Success,
-            });
-        } else {
-            self.notice = Some(WorkbenchNotice {
-                text: format!("已切换为{}布局", mode.label()),
-                tone: NoticeTone::Neutral,
-            });
-        }
-        self.rebuild_groups();
-        self.fit_all();
-        if self.projection.is_none() {
-            self.rebuild_labels();
-            self.bump_revision();
-            self.sync_model();
         }
     }
 
@@ -3531,8 +3754,15 @@ impl AppState {
         let Some(scene) = self.scene.as_ref() else {
             return;
         };
-        let analysis =
-            IncidentAnalysis::compute(scene, source, radius, direction, self.layers).map(Arc::new);
+        let analysis = IncidentAnalysis::compute_filtered(
+            scene,
+            source,
+            radius,
+            direction,
+            self.layers,
+            self.link_plane.as_deref(),
+        )
+        .map(Arc::new);
         if let Some(analysis) = analysis {
             if let Some(state) = self.incident.as_mut() {
                 state.analysis = analysis;
@@ -3546,6 +3776,7 @@ impl AppState {
     }
 
     fn set_incident_source(&mut self, source: IncidentSource) {
+        self.clear_incident_hop_returns();
         if !self.incident_source_visible(&source) {
             self.right_tab = RightTab::Incident;
             return;
@@ -3554,7 +3785,7 @@ impl AppState {
             .incident
             .as_ref()
             .is_none_or(|incident| incident.source != source);
-        let radius = self.incident.as_ref().map_or(2, |incident| incident.radius);
+        let radius = self.incident.as_ref().map_or(1, |incident| incident.radius);
         let direction = self
             .incident
             .as_ref()
@@ -3562,9 +3793,14 @@ impl AppState {
         let Some(scene) = self.scene.as_ref() else {
             return;
         };
-        let Some(analysis) =
-            IncidentAnalysis::compute(scene, source.clone(), radius, direction, self.layers)
-        else {
+        let Some(analysis) = IncidentAnalysis::compute_filtered(
+            scene,
+            source.clone(),
+            radius,
+            direction,
+            self.layers,
+            self.link_plane.as_deref(),
+        ) else {
             return;
         };
         if source_changed {
@@ -3581,6 +3817,28 @@ impl AppState {
             self.bump_revision();
             self.sync_model();
         }
+    }
+
+    fn show_incident_link_basis(&mut self, link_id: &str) -> bool {
+        let Some(scene) = self.scene.as_deref() else {
+            return false;
+        };
+        let Some(link_index) = scene.link_index(link_id) else {
+            return false;
+        };
+        let Some(incident) = self.incident.as_ref() else {
+            return false;
+        };
+        if !incident.analysis.has_support_basis(link_index) {
+            return false;
+        }
+        self.replace_selection(Selection::Link {
+            id: link_id.to_owned(),
+        });
+        self.rebuild_labels();
+        self.bump_revision();
+        self.sync_model();
+        true
     }
 
     fn set_incident_from_selection(&mut self) {
@@ -3609,7 +3867,8 @@ impl AppState {
     }
 
     fn set_incident_radius(&mut self, radius: u8) {
-        let radius = radius.clamp(1, 4);
+        let radius = radius.clamp(1, 8);
+        self.clear_incident_hop_returns();
         if let Some(incident) = self.incident.as_mut() {
             if incident.radius == radius {
                 return;
@@ -3623,6 +3882,7 @@ impl AppState {
     }
 
     fn set_incident_direction(&mut self, direction: IncidentDirection) {
+        self.clear_incident_hop_returns();
         if let Some(incident) = self.incident.as_mut() {
             if incident.direction == direction {
                 return;
@@ -3636,6 +3896,7 @@ impl AppState {
     }
 
     fn clear_incident(&mut self) {
+        self.clear_incident_hop_returns();
         if self.incident.take().is_some() {
             self.workbench.reset_incident_pages();
             self.bump_revision();
@@ -3696,12 +3957,50 @@ impl AppState {
         }
     }
 
+    fn focus_target_filter_hidden(&self, scene: &Scene, target: &FocusTarget) -> (bool, bool) {
+        let hidden_in_layers = match target {
+            FocusTarget::Link(id) => scene
+                .link_index(id)
+                .is_none_or(|index| !link_visible_in_layers(scene, index, self.layers, None)),
+            _ => !self.focus_target_visible_in_layers(scene, self.layers, target),
+        };
+        let hidden_in_plane = match target {
+            FocusTarget::Link(id) => {
+                let Some(plane) = self.link_plane.as_deref() else {
+                    return (hidden_in_layers, false);
+                };
+                scene.link_index(id).is_none_or(|index| {
+                    !link_visible_in_layers(
+                        scene,
+                        index,
+                        ViewMode::Comprehensive.layer_mask(),
+                        Some(plane),
+                    )
+                })
+            }
+            _ => false,
+        };
+        (hidden_in_layers, hidden_in_plane)
+    }
+
     fn locate_focus_target(&mut self, target: &FocusTarget) -> Task<Message> {
+        self.locate_focus_target_with_return(target, false)
+    }
+
+    fn locate_focus_target_with_return(
+        &mut self,
+        target: &FocusTarget,
+        preserve_incident_hop_return: bool,
+    ) -> Task<Message> {
+        if !preserve_incident_hop_return {
+            self.clear_incident_hop_returns();
+        }
         let Some(scene) = self.scene.clone() else {
             return Task::none();
         };
-        let hidden_in_current_layer =
-            !self.focus_target_visible_in_layers(&scene, self.layers, target);
+        let (hidden_in_current_layer, hidden_in_current_plane) =
+            self.focus_target_filter_hidden(&scene, target);
+        let hidden_by_filter = hidden_in_current_layer || hidden_in_current_plane;
         let mut group_reveal_id = None;
         let (selection, world) = match target {
             FocusTarget::Node(id) => {
@@ -3775,20 +4074,9 @@ impl AppState {
         let group_tree_reveal = group_reveal_id
             .as_deref()
             .is_some_and(|id| self.group_tree_reveal_requires_return(id));
-        if (hidden_in_current_layer || group_tree_reveal) && self.reveal_return.is_none() {
-            self.reveal_return = Some(RevealReturn {
-                view_mode: self.view_mode,
-                layers: self.layers,
-                selection: self.selection.clone(),
-                selection_sources: self.selection_sources.clone(),
-                camera: self.camera,
-                collapsed_groups: self.collapsed_groups.clone(),
-                group_tree_page: self.workbench.page(PanelPage::GroupTree),
-                group_tree_scroll_y: self.workbench.group_tree_scroll_y(),
-                pages: self.workbench.page_snapshot(),
-                left_panel_open: self.left_panel_open,
-                drawer: self.workbench.drawer,
-            });
+        if (hidden_by_filter || group_tree_reveal) && !preserve_incident_hop_return {
+            let previous = self.capture_reveal_return(TemporaryReturnKind::Locate);
+            self.push_temporary_return(previous);
         }
         // Keep the preview camera for either the target projection or the return
         // snapshot, and leave the preview without rebuilding its obsolete projection.
@@ -3798,6 +4086,14 @@ impl AppState {
             self.view_mode = ViewMode::Comprehensive;
             self.layers = self.view_mode.layer_mask();
             self.hover = Hover::None;
+        }
+        if hidden_in_current_plane {
+            self.link_plane = None;
+            self.hover = Hover::None;
+        }
+        if hidden_by_filter {
+            self.tile_pool.cancel_all();
+            self.view_generation = self.view_generation.wrapping_add(1).max(1);
             if self.incident.is_some() {
                 self.recompute_incident();
             }
@@ -3806,9 +4102,19 @@ impl AppState {
         let reveal_task = group_reveal_id
             .as_deref()
             .map_or_else(Task::none, |id| self.reveal_group_in_tree(id));
-        if hidden_in_current_layer {
+        if hidden_in_current_layer && hidden_in_current_plane {
+            self.notice = Some(WorkbenchNotice {
+                text: "已临时解除图层与平面筛选并定位 · Esc 返回".to_owned(),
+                tone: NoticeTone::Neutral,
+            });
+        } else if hidden_in_current_layer {
             self.notice = Some(WorkbenchNotice {
                 text: "已跨图层定位并切换到综合视图 · Esc 返回".to_owned(),
+                tone: NoticeTone::Neutral,
+            });
+        } else if hidden_in_current_plane {
+            self.notice = Some(WorkbenchNotice {
+                text: "已临时解除平面筛选并定位 · Esc 返回".to_owned(),
                 tone: NoticeTone::Neutral,
             });
         } else if group_tree_reveal {
@@ -3832,6 +4138,71 @@ impl AppState {
         self.bump_revision();
         self.sync_model();
         reveal_task
+    }
+
+    fn capture_reveal_return(&self, kind: TemporaryReturnKind) -> RevealReturn {
+        RevealReturn {
+            kind,
+            right_tab: self.right_tab,
+            view_mode: self.view_mode,
+            layers: self.layers,
+            link_plane: self.link_plane.clone(),
+            selection: self.selection.clone(),
+            selection_sources: self.selection_sources.clone(),
+            camera: self.camera,
+            collapsed_groups: self.collapsed_groups.clone(),
+            group_tree_page: self.workbench.page(PanelPage::GroupTree),
+            group_tree_scroll_y: self.workbench.group_tree_scroll_y(),
+            pages: self.workbench.page_snapshot(),
+            navigation_category: self.workbench.navigation_category(),
+            left_panel_open: self.left_panel_open,
+            right_panel_open: self.right_panel_open,
+            drawer: self.workbench.drawer,
+        }
+    }
+
+    fn push_temporary_return(&mut self, previous: RevealReturn) {
+        if self.temporary_returns.len() >= MAX_TEMPORARY_RETURNS {
+            self.temporary_returns.pop_front();
+        }
+        self.temporary_returns.push_back(previous);
+    }
+
+    pub(super) fn clear_temporary_returns(&mut self) {
+        self.temporary_returns.clear();
+    }
+
+    pub(super) fn clear_incident_hop_returns(&mut self) {
+        self.temporary_returns
+            .retain(|previous| previous.kind != TemporaryReturnKind::IncidentHop);
+    }
+
+    fn locate_incident_link(&mut self, link_id: &str) -> Task<Message> {
+        if self.incident.is_none() {
+            return Task::none();
+        }
+        let available = self.scene.as_ref().is_some_and(|scene| {
+            scene.link_index(link_id).is_some() && scene.link_geometry_by_id(link_id).is_some()
+        });
+        if !available {
+            return Task::none();
+        }
+        if !self
+            .temporary_returns
+            .iter()
+            .any(|previous| previous.kind == TemporaryReturnKind::IncidentHop)
+        {
+            let previous = self.capture_reveal_return(TemporaryReturnKind::IncidentHop);
+            self.push_temporary_return(previous);
+        }
+        let task =
+            self.locate_focus_target_with_return(&FocusTarget::Link(link_id.to_owned()), true);
+        self.right_tab = RightTab::Details;
+        self.notice = Some(WorkbenchNotice {
+            text: "已定位事故链路并打开详情 · Esc 返回事故依据".to_owned(),
+            tone: NoticeTone::Neutral,
+        });
+        task
     }
 
     fn group_tree_reveal_requires_return(&self, id: &str) -> bool {
@@ -3895,13 +4266,40 @@ impl AppState {
         self.workbench.group_tree_location(id)
     }
 
+    pub(super) fn temporary_return_kind(&self) -> Option<TemporaryReturnKind> {
+        self.temporary_returns.back().map(|previous| previous.kind)
+    }
+
+    pub(super) fn has_temporary_return(&self) -> bool {
+        self.temporary_return_kind().is_some()
+    }
+
     fn return_from_locate(&mut self) -> Task<Message> {
-        let Some(previous) = self.reveal_return.take() else {
+        let Some(previous) = self.temporary_returns.pop_back() else {
             return Task::none();
         };
+        let kind = previous.kind;
+        let task = self.restore_reveal_return(previous);
+        let text = match kind {
+            TemporaryReturnKind::AggregateDrill => "已返回聚合详情与放大前镜头",
+            TemporaryReturnKind::IncidentHop => "已返回事故链路依据",
+            TemporaryReturnKind::Locate => "已返回定位前的视图与分组树",
+            TemporaryReturnKind::Navigation => "已返回网元导航并恢复之前视图与镜头",
+        };
+        self.notice = Some(WorkbenchNotice {
+            text: text.to_owned(),
+            tone: NoticeTone::Neutral,
+        });
+        task
+    }
+
+    fn restore_reveal_return(&mut self, previous: RevealReturn) -> Task<Message> {
         let RevealReturn {
+            kind: _,
+            right_tab,
             view_mode,
             layers,
+            link_plane,
             selection,
             selection_sources,
             camera,
@@ -3909,39 +4307,33 @@ impl AppState {
             group_tree_page,
             group_tree_scroll_y,
             pages,
+            navigation_category,
             left_panel_open,
+            right_panel_open,
             drawer,
         } = previous;
         self.zoom_preview = None;
         let _ = self.discard_pointer_interaction();
+        self.right_tab = right_tab;
         self.view_mode = view_mode;
         self.layers = layers;
+        self.link_plane = link_plane;
         self.selection = selection;
         self.workbench.restore_page_snapshot(pages);
         self.selection_sources = selection_sources;
         self.camera = camera;
+        self.workbench.set_navigation_category(navigation_category);
         self.collapsed_groups = collapsed_groups;
         self.rebuild_group_tree_index();
         self.workbench
             .set_page(PanelPage::GroupTree, group_tree_page);
         self.workbench.set_group_tree_scroll_y(group_tree_scroll_y);
         self.left_panel_open = left_panel_open;
+        self.right_panel_open = right_panel_open;
         self.workbench.drawer = drawer;
         self.hover = Hover::None;
-        if self
-            .incident
-            .as_ref()
-            .is_some_and(|incident| !self.incident_source_visible(&incident.source))
-        {
-            self.incident = None;
-            self.workbench.reset_incident_pages();
-        } else if self.incident.is_some() {
-            self.recompute_incident();
-        }
-        self.notice = Some(WorkbenchNotice {
-            text: "已返回定位前的视图与分组树".to_owned(),
-            tone: NoticeTone::Neutral,
-        });
+        self.tile_pool.cancel_all();
+        self.reconcile_incident_with_filters();
         self.view_generation = self.view_generation.wrapping_add(1).max(1);
         if self.scene.is_some() && self.canvas_logical_size.is_some() {
             self.rebuild_projection(self.base_projection_config(), None);
@@ -4023,6 +4415,7 @@ impl AppState {
     }
 
     fn handle_tick(&mut self, now: Instant) -> Task<Message> {
+        self.expire_layout_task_if_due(now);
         if let Some(deadline) = self.smoke_deadline {
             if now >= deadline && !self.closing {
                 self.closing = true;
@@ -4155,6 +4548,7 @@ impl AppState {
     }
 
     fn accept_bench_loaded(&mut self, loaded: LoadedScene) {
+        self.abandon_pending_layout();
         self.tile_pool.cancel_all();
         self.tile_cache.clear();
         self.handle_cache.clear();
@@ -4179,6 +4573,7 @@ impl AppState {
         self.pointer = None;
         self.view_mode = ViewMode::Comprehensive;
         self.layers = self.view_mode.layer_mask();
+        self.link_plane = None;
         self.layout_mode = LayoutMode::Auto;
         self.right_tab = RightTab::Details;
         self.left_panel_open = true;
@@ -4186,7 +4581,8 @@ impl AppState {
         self.incident = None;
         self.scene_origin = None;
         self.geometry_history.clear();
-        self.reveal_return = None;
+        self.clear_temporary_returns();
+        self.cancel_aggregate_click();
         self.modified = false;
         self.notice = None;
         self.fixture_path = Some(loaded.path.clone());
@@ -4200,6 +4596,7 @@ impl AppState {
         self.original_positions = Some(original);
         self.hierarchical_positions = None;
         self.circular_positions = None;
+        self.solution_positions = None;
         self.summary = Some(summary);
         self.diagnostics = loaded.package.diagnostics.records.clone();
         self.package = Some(Arc::new(loaded.package));
@@ -4207,6 +4604,9 @@ impl AppState {
         self.view_generation = self.view_generation.wrapping_add(1).max(1);
         self.rebuild_groups();
         self.workbench.reset_scene();
+        if let Some(summary) = self.summary.as_ref() {
+            self.workbench.rebuild_navigation(summary);
+        }
         self.rebuild_group_tree_index();
 
         let fixture_path = loaded.path.to_string_lossy().into_owned();
@@ -4404,6 +4804,7 @@ impl AppState {
     }
 
     fn prepare_track(&mut self, index: usize) {
+        self.abandon_pending_layout();
         let Some(kind) = self
             .bench
             .as_ref()
@@ -4450,7 +4851,10 @@ impl AppState {
         self.layout_mode = LayoutMode::Auto;
         self.right_tab = RightTab::Details;
         self.incident = None;
+        self.clear_temporary_returns();
+        self.cancel_aggregate_click();
         self.layers = self.view_mode.layer_mask();
+        self.link_plane = None;
         self.scene = Some(Arc::new(scene));
         self.rebuild_groups();
 
@@ -5046,6 +5450,7 @@ impl AppState {
     }
 
     fn clear_loaded_state(&mut self) {
+        self.abandon_pending_layout();
         self.tile_pool.cancel_all();
         self.tile_cache.clear();
         self.handle_cache.clear();
@@ -5077,11 +5482,13 @@ impl AppState {
         self.modifiers = keyboard::Modifiers::default();
         self.view_mode = ViewMode::Comprehensive;
         self.layers = self.view_mode.layer_mask();
+        self.link_plane = None;
         self.layout_mode = LayoutMode::Auto;
         self.summary = None;
         self.hierarchical_positions = None;
         self.circular_positions = None;
         self.original_positions = None;
+        self.solution_positions = None;
         self.right_tab = RightTab::Details;
         self.left_panel_open = true;
         self.right_panel_open = true;
@@ -5097,7 +5504,8 @@ impl AppState {
         self.pending_replacement = None;
         self.save_in_flight = None;
         self.notice = None;
-        self.reveal_return = None;
+        self.clear_temporary_returns();
+        self.cancel_aggregate_click();
         self.workbench.reset_scene();
         self.bump_revision();
         self.sync_model();
@@ -5493,16 +5901,18 @@ mod tests {
     use super::{
         boot, polyline_midpoint, refreshed_aggregate_selection, search_focused_message, update,
         window_title, workbench::CanvasTool, AppState, DragCandidate, DragState, DrawerSide,
-        LoadRequest, Message, NoticeTone, PanelPage, PendingDestination, PendingReplacement,
-        SceneOrigin, UiError, VisibleTileKeys, WorkbenchNotice,
+        LoadRequest, Message, NavigationCategory, NoticeTone, PanelPage, PendingDestination,
+        PendingReplacement, RightTab, SceneOrigin, TemporaryReturnKind, UiError, VisibleTileKeys,
+        WorkbenchNotice,
     };
     use crate::analysis::{
         FocusTarget, GroupTreeEntry, IncidentDirection, IncidentSource, LayoutMode, ViewMode,
     };
-    use crate::canvas::{MarqueeMode, Selection, SelectionMarquee};
+    use crate::canvas::{CanvasEvent, MarqueeMode, Selection, SelectionMarquee};
     use crate::cli::CliOptions;
     use crate::pipeline::{
-        load_demo, load_pipeline_cancellable, load_sample, BuiltinNetwork, GroupBox, LoadedScene,
+        load_builtin, load_demo, load_pipeline, load_pipeline_cancellable, load_sample,
+        BuiltinNetwork, GroupBox, LoadedScene,
     };
     use iced::{keyboard, mouse, window, Size};
     use std::collections::HashSet;
@@ -5573,6 +5983,406 @@ mod tests {
         state.accept_normal_loaded(loaded, None);
         state.tile_pool.cancel_all();
         state
+    }
+
+    #[test]
+    fn incident_path_locates_link_details_and_escape_restores_incident_state() {
+        let mut state = app_state();
+        state.set_view(ViewMode::Physical);
+        let _ = update(
+            &mut state,
+            Message::SetIncidentSource(FocusTarget::Node("pe-01".to_owned())),
+        );
+        let incident = state.incident.as_ref().unwrap();
+        assert_eq!(incident.radius, 1);
+        assert_eq!(incident.direction, IncidentDirection::Both);
+        let _ = update(
+            &mut state,
+            Message::Locate(FocusTarget::Node("ag-01".to_owned())),
+        );
+        let _ = update(&mut state, Message::SelectPage(PanelPage::IncidentLinks, 1));
+        let camera_before = state.camera;
+        let selection_before = state.selection.clone();
+        let layers_before = state.layers;
+        let plane_before = state.link_plane.clone();
+        let pages_before = state.workbench.page_snapshot();
+
+        let _ = update(&mut state, Message::LocateIncidentLink("phy-1".to_owned()));
+        assert_eq!(
+            state.selection,
+            Selection::Link {
+                id: "phy-1".to_owned()
+            }
+        );
+        assert_eq!(state.right_tab, RightTab::Details);
+        assert_ne!(state.camera, camera_before);
+        assert_eq!(state.temporary_returns.len(), 1);
+        assert_eq!(
+            state.temporary_return_kind(),
+            Some(TemporaryReturnKind::IncidentHop)
+        );
+
+        let _ = state.handle_escape();
+        assert_eq!(state.selection, selection_before);
+        assert_eq!(state.camera, camera_before);
+        assert_eq!(state.right_tab, RightTab::Incident);
+        assert_eq!(state.layers, layers_before);
+        assert_eq!(state.link_plane, plane_before);
+        assert_eq!(
+            state.workbench.page(PanelPage::IncidentLinks),
+            pages_before
+                .panel_pages
+                .get(&PanelPage::IncidentLinks)
+                .copied()
+                .unwrap_or_default()
+        );
+        assert_eq!(
+            state.workbench.page(PanelPage::GroupTree),
+            pages_before
+                .panel_pages
+                .get(&PanelPage::GroupTree)
+                .copied()
+                .unwrap_or_default()
+        );
+        assert!(state.temporary_returns.is_empty());
+        assert_eq!(state.incident.as_ref().unwrap().radius, 1);
+
+        let pointer = node_logical_point(&state, "ag-01");
+        let _ = update(
+            &mut state,
+            Message::CanvasEvent(CanvasEvent::ButtonPressed {
+                button: mouse::Button::Left,
+                x: pointer.x,
+                y: pointer.y,
+            }),
+        );
+        let _ = update(
+            &mut state,
+            Message::CanvasEvent(CanvasEvent::ButtonReleased {
+                button: mouse::Button::Left,
+                x: pointer.x,
+                y: pointer.y,
+            }),
+        );
+        assert_eq!(
+            state.selection,
+            Selection::Node {
+                id: "ag-01".to_owned()
+            }
+        );
+        let _ = update(
+            &mut state,
+            Message::Locate(FocusTarget::Node("pe-01".to_owned())),
+        );
+        assert_eq!(
+            state.selection,
+            Selection::Node {
+                id: "pe-01".to_owned()
+            }
+        );
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn incident_basis_action_preserves_filters_and_escape_restores_the_located_step() {
+        let mut state = app_state();
+        let loaded = load_pipeline(
+            &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/sample/operations.topo.json"),
+        )
+        .unwrap();
+        state.accept_normal_loaded(loaded, Some(SceneOrigin::File));
+        state.loading = false;
+        state.load_cancel = None;
+        state.tile_pool.cancel_all();
+
+        let _ = update(&mut state, Message::SetView(ViewMode::Physical));
+        let _ = update(
+            &mut state,
+            Message::SetIncidentSource(FocusTarget::Link("phy-1".to_owned())),
+        );
+        let _ = update(
+            &mut state,
+            Message::SetLinkPlane(Some("underlay".to_owned())),
+        );
+        let _ = update(
+            &mut state,
+            Message::Locate(FocusTarget::Node("ag-01".to_owned())),
+        );
+        let _ = update(
+            &mut state,
+            Message::SelectPage(PanelPage::IncidentSupport, 1),
+        );
+        let _ = update(
+            &mut state,
+            Message::SelectPage(PanelPage::IncidentBusiness, 1),
+        );
+
+        let selection_before = state.selection.clone();
+        let camera_before = state.camera;
+        let layers_before = state.layers;
+        let plane_before = state.link_plane.clone();
+        let pages_before = state.workbench.page_snapshot();
+        let analysis_before = Arc::clone(&state.incident.as_ref().unwrap().analysis);
+
+        let _ = update(
+            &mut state,
+            Message::ShowIncidentLinkBasis("phy-1".to_owned()),
+        );
+        assert_eq!(state.selection, selection_before);
+        assert_eq!(state.right_tab, RightTab::Incident);
+
+        let _ = update(
+            &mut state,
+            Message::ShowIncidentLinkBasis("l3-office-10".to_owned()),
+        );
+        assert_eq!(
+            state.selection,
+            Selection::Link {
+                id: "l3-office-10".to_owned()
+            }
+        );
+        assert_eq!(state.right_tab, RightTab::Incident);
+        assert_eq!(state.layers, layers_before);
+        assert_eq!(state.link_plane, plane_before);
+        assert_eq!(state.camera, camera_before);
+        assert_eq!(state.workbench.page_snapshot(), pages_before);
+        assert_eq!(state.incident.as_ref().unwrap().radius, 1);
+        assert!(Arc::ptr_eq(
+            &analysis_before,
+            &state.incident.as_ref().unwrap().analysis
+        ));
+
+        let _ = update(
+            &mut state,
+            Message::LocateIncidentLink("vpn-100".to_owned()),
+        );
+        assert_eq!(
+            state.selection,
+            Selection::Link {
+                id: "vpn-100".to_owned()
+            }
+        );
+        assert_eq!(state.right_tab, RightTab::Details);
+        assert_eq!(state.view_mode, ViewMode::Comprehensive);
+        assert_eq!(state.layers, ViewMode::Comprehensive.layer_mask());
+        assert_eq!(state.link_plane, None);
+        assert_eq!(
+            state.temporary_return_kind(),
+            Some(TemporaryReturnKind::IncidentHop)
+        );
+        assert!(state
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text.contains("事故链路")));
+
+        let _ = state.handle_escape();
+        assert_eq!(state.view_mode, ViewMode::Physical);
+        assert_eq!(state.layers, layers_before);
+        assert_eq!(state.link_plane, plane_before);
+        assert_eq!(
+            state.selection,
+            Selection::Link {
+                id: "l3-office-10".to_owned()
+            }
+        );
+        assert_eq!(state.camera, camera_before);
+        assert_eq!(state.right_tab, RightTab::Incident);
+        assert_eq!(
+            state.workbench.page(PanelPage::IncidentBusiness),
+            pages_before
+                .panel_pages
+                .get(&PanelPage::IncidentBusiness)
+                .copied()
+                .unwrap_or_default()
+        );
+        assert_eq!(
+            state.workbench.page(PanelPage::IncidentSupport),
+            pages_before
+                .panel_pages
+                .get(&PanelPage::IncidentSupport)
+                .copied()
+                .unwrap_or_default()
+        );
+        let incident = state.incident.as_ref().unwrap();
+        assert_eq!(incident.source, IncidentSource::Link("phy-1".to_owned()));
+        assert_eq!(incident.radius, 1);
+        assert_eq!(incident.direction, IncidentDirection::Both);
+        assert_eq!(incident.analysis.layers, layers_before);
+        assert!(incident
+            .analysis
+            .support_chain(
+                state
+                    .scene
+                    .as_ref()
+                    .unwrap()
+                    .link_index("l3-office-10")
+                    .unwrap()
+            )
+            .is_some());
+        assert!(state.temporary_returns.is_empty());
+        assert_eq!(
+            state.notice.as_ref().map(|notice| notice.text.as_str()),
+            Some("已返回事故链路依据")
+        );
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn incident_path_return_keeps_an_existing_temporary_return() {
+        let mut state = app_state();
+        state.set_view(ViewMode::L3);
+        state.selection = Selection::Node {
+            id: "pe-01".to_owned(),
+        };
+        let _ = update(
+            &mut state,
+            Message::Locate(FocusTarget::Node("as-01".to_owned())),
+        );
+        let existing = state
+            .temporary_returns
+            .back()
+            .expect("cross-layer locate should retain a return snapshot");
+        let existing_kind = existing.kind;
+        let existing_camera = existing.camera;
+        let existing_layers = existing.layers;
+        let existing_selection = existing.selection.clone();
+        let existing_right_tab = existing.right_tab;
+
+        let _ = update(
+            &mut state,
+            Message::SetIncidentSource(FocusTarget::Node("pe-01".to_owned())),
+        );
+        let _ = update(
+            &mut state,
+            Message::Locate(FocusTarget::Node("ag-01".to_owned())),
+        );
+        let incident_camera = state.camera;
+        let incident_selection = state.selection.clone();
+        let _ = update(
+            &mut state,
+            Message::LocateIncidentLink("l2-vlan-10".to_owned()),
+        );
+        assert_eq!(state.temporary_returns.len(), 2);
+        let existing = &state.temporary_returns[0];
+        assert_eq!(existing.kind, existing_kind);
+        assert_eq!(existing.camera, existing_camera);
+        assert_eq!(existing.selection, existing_selection);
+        assert_eq!(
+            state.temporary_return_kind(),
+            Some(TemporaryReturnKind::IncidentHop)
+        );
+
+        let _ = state.handle_escape();
+        assert_eq!(state.right_tab, RightTab::Incident);
+        assert_eq!(state.selection, incident_selection);
+        assert_eq!(state.camera, incident_camera);
+        assert_eq!(state.temporary_returns.len(), 1);
+        assert_eq!(state.temporary_return_kind(), Some(existing_kind));
+
+        let _ = state.handle_escape();
+        assert_eq!(state.right_tab, existing_right_tab);
+        assert_eq!(state.selection, existing_selection);
+        assert_eq!(state.camera, existing_camera);
+        assert_eq!(state.layers, existing_layers);
+        assert!(state.temporary_returns.is_empty());
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn incident_state_resynchronizes_on_source_radius_direction_layer_and_reload() {
+        let mut state = app_state();
+        let _ = update(
+            &mut state,
+            Message::SetIncidentSource(FocusTarget::Node("ag-01".to_owned())),
+        );
+        assert_eq!(state.incident.as_ref().unwrap().radius, 1);
+        assert_eq!(
+            state.incident.as_ref().unwrap().direction,
+            IncidentDirection::Both
+        );
+        let _ = update(&mut state, Message::SetIncidentRadius(8));
+        let _ = update(
+            &mut state,
+            Message::SetIncidentDirection(IncidentDirection::Upstream),
+        );
+        assert_eq!(state.incident.as_ref().unwrap().radius, 8);
+        assert_eq!(
+            state.incident.as_ref().unwrap().direction,
+            IncidentDirection::Upstream
+        );
+
+        let _ = update(&mut state, Message::SelectLayer(topo_core::Layer::L2));
+        assert_eq!(state.layers, ViewMode::L2.layer_mask());
+        assert_eq!(
+            state.incident.as_ref().unwrap().analysis.layers,
+            ViewMode::L2.layer_mask()
+        );
+        let _ = update(
+            &mut state,
+            Message::SetIncidentSource(FocusTarget::Node("pe-01".to_owned())),
+        );
+        assert_eq!(
+            state.incident.as_ref().unwrap().source,
+            IncidentSource::Node("pe-01".to_owned())
+        );
+        assert_eq!(state.incident.as_ref().unwrap().radius, 8);
+
+        state.accept_normal_loaded(
+            load_sample().unwrap(),
+            Some(SceneOrigin::Builtin(BuiltinNetwork::Sample)),
+        );
+        assert!(state.incident.is_none());
+        assert!(state.temporary_returns.is_empty());
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn incident_hop_return_clears_on_filter_layout_tab_clear_and_reload() {
+        fn state_with_hop_return() -> AppState {
+            let mut state = app_state();
+            state.set_view(ViewMode::Physical);
+            let _ = update(
+                &mut state,
+                Message::SetIncidentSource(FocusTarget::Node("pe-01".to_owned())),
+            );
+            let _ = update(
+                &mut state,
+                Message::Locate(FocusTarget::Node("ag-01".to_owned())),
+            );
+            let _ = update(&mut state, Message::LocateIncidentLink("phy-1".to_owned()));
+            assert_eq!(
+                state.temporary_return_kind(),
+                Some(TemporaryReturnKind::IncidentHop)
+            );
+            state
+        }
+
+        let mut filtered = state_with_hop_return();
+        let _ = update(&mut filtered, Message::SetView(ViewMode::L2));
+        assert!(filtered.temporary_returns.is_empty());
+
+        let mut laid_out = state_with_hop_return();
+        let _ = update(&mut laid_out, Message::SetLayout(LayoutMode::Hierarchical));
+        assert!(laid_out.temporary_returns.is_empty());
+
+        let mut tabbed = state_with_hop_return();
+        let _ = update(&mut tabbed, Message::SelectRightTab(RightTab::Incident));
+        assert!(tabbed.temporary_returns.is_empty());
+
+        let mut cleared = state_with_hop_return();
+        let _ = update(&mut cleared, Message::ClearIncident);
+        assert!(cleared.temporary_returns.is_empty());
+
+        let mut reloaded = state_with_hop_return();
+        reloaded.accept_normal_loaded(
+            load_sample().unwrap(),
+            Some(SceneOrigin::Builtin(BuiltinNetwork::Sample)),
+        );
+        assert!(reloaded.temporary_returns.is_empty());
+        for state in [filtered, laid_out, tabbed, cleared, reloaded] {
+            state.tile_pool.cancel_all();
+        }
     }
 
     #[test]
@@ -5957,7 +6767,7 @@ mod tests {
 
         state.update_zoom_preview(1.15, LogicalPoint::new(420.0, 280.0), true);
         let layout_deadline = state.zoom_preview.as_ref().unwrap().deadline;
-        state.set_layout(LayoutMode::Hierarchical);
+        let _ = state.set_layout(LayoutMode::Hierarchical);
         assert!(state.zoom_preview.is_none());
         assert_eq!(state.layout_mode, LayoutMode::Hierarchical);
         let layout_camera = state.camera.unwrap();
@@ -6050,7 +6860,10 @@ mod tests {
             2.0 * super::workbench::GROUP_TREE_ROW_PITCH
         );
         assert!(state.left_panel_open);
-        assert!(state.reveal_return.is_some());
+        assert_eq!(
+            state.temporary_return_kind(),
+            Some(TemporaryReturnKind::Locate)
+        );
 
         let node_position = node_position(&state, "n1");
         let bounds = WorldRect::point(node_position).expand(30.0);
@@ -6261,9 +7074,10 @@ mod tests {
         assert!(state.model.preview.is_none());
         assert_eq!(state.projection_generation, generation_before + 1);
         let saved = state
-            .reveal_return
-            .as_ref()
+            .temporary_returns
+            .back()
             .expect("cross-layer search should retain a return snapshot");
+        assert_eq!(saved.kind, TemporaryReturnKind::Locate);
         assert_eq!(saved.camera, Some(preview_camera));
         assert_eq!(saved.selection, old_selection);
         assert_eq!(state.view_mode, ViewMode::Comprehensive);
@@ -6277,6 +7091,134 @@ mod tests {
                 .camera(),
             target_camera
         );
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn filtered_search_reveals_hidden_link_and_escape_restores_every_workbench_field() {
+        let mut state = app_state();
+        state.accept_normal_loaded(
+            load_builtin(BuiltinNetwork::BranchHa).unwrap(),
+            Some(SceneOrigin::Builtin(BuiltinNetwork::BranchHa)),
+        );
+        state.loading = false;
+        state.load_cancel = None;
+        state.tile_pool.cancel_all();
+        state.content_logical_size = Size::new(1_440.0, 900.0);
+        state.right_tab = RightTab::Relations;
+        state.left_panel_open = false;
+        state.workbench.drawer = Some(DrawerSide::Right);
+        state.selection = Selection::Node {
+            id: "n01".to_owned(),
+        };
+        state.workbench.set_page(PanelPage::GroupTree, 1);
+        state.workbench.set_group_tree_scroll_y(37.5);
+        state.workbench.set_page(PanelPage::NodePorts, 2);
+        state.workbench.set_page(PanelPage::RelationDirect, 2);
+        state.workbench.set_page(PanelPage::IncidentLinks, 1);
+        state.workbench.move_plane_page(1, 7);
+        state
+            .workbench
+            .set_navigation_category(NavigationCategory::Roles);
+        state.set_link_plane(Some("underlay".to_owned()));
+        state.select_layer(topo_core::Layer::L2);
+        let saved_layers = state.layers;
+        let saved_plane = state.link_plane.clone();
+        let saved_selection = state.selection.clone();
+        let saved_camera = Camera::new(WorldPoint::new(-1_234.0, 567.0), 1.15).unwrap();
+        state.camera = Some(saved_camera);
+        state.view_generation = state.view_generation.wrapping_add(1).max(1);
+        let _ = state.rebuild_projection(state.base_projection_config(), None);
+        let saved_pages = state.workbench.page_snapshot();
+        let generation_before = state.projection_generation;
+        let target_id = "br-l3-ac-ap1-tunnel".to_owned();
+
+        let _ = update(&mut state, Message::SearchChanged(target_id.clone()));
+        let _ = update(&mut state, Message::SearchSubmit);
+
+        assert_eq!(
+            state.selection,
+            Selection::Link {
+                id: target_id.clone()
+            }
+        );
+        let saved = state
+            .temporary_returns
+            .back()
+            .expect("filtered search should retain a return snapshot");
+        assert_eq!(saved.kind, TemporaryReturnKind::Locate);
+        assert_eq!(saved.layers, saved_layers);
+        assert_eq!(saved.link_plane, saved_plane);
+        assert_eq!(saved.selection, saved_selection);
+        assert_eq!(saved.camera, Some(saved_camera));
+        assert_eq!(saved.right_tab, RightTab::Relations);
+        assert!(saved.right_panel_open);
+        assert_eq!(saved.pages, saved_pages);
+        assert_eq!(saved.pages.plane_page, 1);
+        assert_eq!(state.view_mode, ViewMode::Comprehensive);
+        assert_eq!(state.layers, ViewMode::Comprehensive.layer_mask());
+        assert_eq!(state.link_plane, None);
+        state.workbench.move_plane_page(-1, 7);
+        state.right_panel_open = false;
+        assert_eq!(state.workbench.plane_page(7), 0);
+        assert_eq!(
+            state
+                .projection
+                .as_ref()
+                .expect("projection should exist")
+                .config()
+                .link_plane,
+            None
+        );
+        assert!(state.projection_generation > generation_before);
+        assert!(!state.workbench.search_focused);
+
+        let _ = state.handle_escape();
+        assert_eq!(state.view_mode, ViewMode::L2);
+        assert_eq!(state.layers, saved_layers);
+        assert_eq!(state.link_plane, saved_plane);
+        assert_eq!(state.selection, saved_selection);
+        assert_eq!(state.camera, Some(saved_camera));
+        assert_eq!(state.right_tab, RightTab::Relations);
+        assert_eq!(state.workbench.page(PanelPage::GroupTree), 1);
+        assert_eq!(state.workbench.group_tree_scroll_y(), 37.5);
+        assert_eq!(state.workbench.page(PanelPage::NodePorts), 2);
+        assert_eq!(state.workbench.page(PanelPage::RelationDirect), 2);
+        assert_eq!(state.workbench.page(PanelPage::IncidentLinks), 1);
+        assert_eq!(state.workbench.plane_page(7), 1);
+        assert_eq!(
+            state.workbench.navigation_category(),
+            NavigationCategory::Roles
+        );
+        assert!(state.right_panel_open);
+        assert!(!state.left_panel_open);
+        assert_eq!(state.workbench.drawer, Some(DrawerSide::Right));
+        assert_eq!(
+            state
+                .projection
+                .as_ref()
+                .expect("restored projection should exist")
+                .config()
+                .link_plane,
+            saved_plane
+        );
+        assert!(state.temporary_returns.is_empty());
+
+        state.set_link_plane(Some("underlay".to_owned()));
+        state.select_layer(topo_core::Layer::Physical);
+        let physical_camera = state.camera;
+        let plane_target = "br-phy-fw-hb".to_owned();
+        let _ = update(&mut state, Message::SearchChanged(plane_target.clone()));
+        let _ = update(&mut state, Message::SearchSubmit);
+        assert_eq!(state.selection, Selection::Link { id: plane_target });
+        assert_eq!(state.view_mode, ViewMode::Physical);
+        assert_eq!(state.layers, ViewMode::Physical.layer_mask());
+        assert_eq!(state.link_plane, None);
+        let _ = state.handle_escape();
+        assert_eq!(state.view_mode, ViewMode::Physical);
+        assert_eq!(state.layers, ViewMode::Physical.layer_mask());
+        assert_eq!(state.link_plane.as_deref(), Some("underlay"));
+        assert_eq!(state.camera, physical_camera);
         state.tile_pool.cancel_all();
     }
 
@@ -6323,9 +7265,10 @@ mod tests {
         let _ = state.activate_search_result(0);
 
         let saved = state
-            .reveal_return
-            .as_ref()
+            .temporary_returns
+            .back()
             .expect("collapsed group search should retain a return snapshot");
+        assert_eq!(saved.kind, TemporaryReturnKind::Locate);
         assert_eq!(saved.camera, Some(old_camera));
         assert_eq!(saved.selection, old_selection);
         assert_eq!(saved.collapsed_groups, original_collapsed);
@@ -6377,7 +7320,7 @@ mod tests {
         assert_eq!(state.workbench.page(PanelPage::IncidentLinks), 2);
         assert!(!state.left_panel_open);
         assert_eq!(state.workbench.drawer, Some(DrawerSide::Right));
-        assert!(state.reveal_return.is_none());
+        assert!(state.temporary_returns.is_empty());
 
         let visible_target_collapsed = HashSet::from(["north".to_owned()]);
         state.collapsed_groups = visible_target_collapsed.clone();
@@ -6399,7 +7342,10 @@ mod tests {
         assert_eq!(state.workbench.selected_search_index(), Some(0));
         let _ = state.activate_search_result(0);
 
-        assert!(state.reveal_return.is_some());
+        assert_eq!(
+            state.temporary_return_kind(),
+            Some(TemporaryReturnKind::Locate)
+        );
         assert_eq!(state.collapsed_groups, visible_target_collapsed);
         assert_eq!(state.workbench.group_tree_visible_indices(), &[0]);
         assert!(state.collapsed_groups.contains("north"));
@@ -6917,7 +7863,7 @@ mod tests {
     fn layout_undo_redo_restores_positions_and_mode_without_rewinding_camera() {
         let mut state = app_state();
         let initial = state.scene.as_ref().unwrap().positions().to_vec();
-        state.set_layout(LayoutMode::Circular);
+        let _ = state.set_layout(LayoutMode::Circular);
         let circular = state.scene.as_ref().unwrap().positions().to_vec();
         assert_ne!(circular, initial);
         assert_eq!(state.layout_mode, LayoutMode::Circular);
@@ -7044,13 +7990,26 @@ mod tests {
         assert!(state.fit_selection());
         assert_eq!(state.camera, Some(expected_camera));
 
-        state.selection = Selection::Aggregate {
+        let aggregate_selection = Selection::Aggregate {
             key: "test".to_owned(),
             member_ids: vec!["pe-01".to_owned(), "ag-01".to_owned()],
             center_world: WorldPoint::new(-9_999.0, 9_999.0),
         };
+        state.selection = aggregate_selection.clone();
+        let aggregate_camera = Camera::new(expected.center(), expected_camera.zoom * 0.5).unwrap();
+        state.camera = Some(aggregate_camera);
+        state.view_generation = state.view_generation.wrapping_add(1).max(1);
         assert!(state.fit_selection());
         assert_eq!(state.camera, Some(expected_camera));
+        assert_eq!(
+            state.temporary_return_kind(),
+            Some(TemporaryReturnKind::AggregateDrill)
+        );
+
+        let _ = state.return_from_locate();
+        assert_eq!(state.camera, Some(aggregate_camera));
+        assert_eq!(selected_node_ids(&state.selection), vec!["pe-01", "ag-01"]);
+        assert!(state.temporary_returns.is_empty());
 
         state.selection = Selection::None;
         let expected_all =
@@ -7427,6 +8386,69 @@ mod tests {
         assert!(!state.workbench.legend_expanded);
         assert!(!state.model.pan_tool);
         assert_eq!(state.scene_origin, None);
+    }
+
+    #[test]
+    fn bench_track_reset_clears_incident_hop_and_earlier_reveal_returns() {
+        let mut state = app_state();
+        state.bench = Some(super::BenchController::new(
+            crate::cli::BenchCli {
+                mode: crate::cli::BenchMode::Cold,
+                runs: 1,
+                round_index: 0,
+                set: "demo".to_owned(),
+                output: PathBuf::from("bench-track-reset.jsonl"),
+                tracks: vec![
+                    crate::replay::TrackKind::Pan,
+                    crate::replay::TrackKind::Zoom,
+                ],
+                seconds: 1.0,
+            },
+            std::time::Instant::now(),
+            0,
+        ));
+
+        for track_index in 0..2 {
+            state.set_view(ViewMode::L3);
+            state.selection = Selection::Node {
+                id: "pe-01".to_owned(),
+            };
+            let _ = update(
+                &mut state,
+                Message::Locate(FocusTarget::Node("as-01".to_owned())),
+            );
+            assert_eq!(
+                state.temporary_return_kind(),
+                Some(TemporaryReturnKind::Locate)
+            );
+            let _ = update(
+                &mut state,
+                Message::SetIncidentSource(FocusTarget::Node("pe-01".to_owned())),
+            );
+            let _ = update(
+                &mut state,
+                Message::Locate(FocusTarget::Node("ag-01".to_owned())),
+            );
+            let _ = update(
+                &mut state,
+                Message::LocateIncidentLink("l2-vlan-10".to_owned()),
+            );
+            assert_eq!(state.temporary_returns.len(), 2);
+            assert_eq!(
+                state.temporary_return_kind(),
+                Some(TemporaryReturnKind::IncidentHop)
+            );
+            assert_eq!(state.temporary_returns[0].kind, TemporaryReturnKind::Locate);
+            assert!(state.incident.is_some());
+
+            state.prepare_track(track_index);
+
+            assert!(state.incident.is_none());
+            assert!(state.temporary_returns.is_empty());
+            assert!(state.selection.is_none());
+            assert_eq!(state.right_tab, RightTab::Details);
+        }
+        state.tile_pool.cancel_all();
     }
 
     #[test]

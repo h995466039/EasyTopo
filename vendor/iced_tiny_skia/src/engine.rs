@@ -612,10 +612,8 @@ impl Engine {
                 );
 
                 self.raster_pipeline.draw(
-                    &image.handle,
-                    image.filter_method,
+                    image,
                     *bounds,
-                    image.opacity,
                     _pixels,
                     transform,
                     clip_mask,
@@ -1054,5 +1052,100 @@ mod tests {
         assert_eq!(clip_mask.get(first).data(), path_mask(first).data());
         assert_eq!(clip_mask.get(first).data(), path_mask(first).data());
         assert_eq!(clip_mask.get(second).data(), path_mask(second).data());
+    }
+
+    #[cfg(feature = "image")]
+    #[test]
+    fn image_snap_flag_controls_real_preview_tile_edges_in_both_orders() {
+        const WIDTH: u32 = 904;
+        const HEIGHT: u32 = 820;
+        let background = [10_u8, 20, 30, 255];
+        let clip_bounds = Rectangle::new(
+            crate::core::Point::new(232.0, 52.0),
+            crate::core::Size::new(672.0, 768.0),
+        );
+        let physical_bounds = [
+            Rectangle::new(
+                crate::core::Point::new(44.0, -178.0),
+                crate::core::Size::new(320.0, 320.0),
+            ),
+            Rectangle::new(
+                crate::core::Point::new(44.0, 142.0),
+                crate::core::Size::new(320.0, 320.0),
+            ),
+        ];
+
+        let render = |snap: bool, reverse: bool| {
+            let colors = [[255_u8, 0, 0, 255], [0, 0, 255, 255]];
+            let images = colors.map(|color| {
+                let mut image = crate::core::image::Image::new(
+                    crate::core::image::Handle::from_rgba(
+                        256,
+                        256,
+                        color.repeat(256 * 256),
+                    ),
+                );
+                image.filter_method = crate::core::image::FilterMethod::Nearest;
+                image.snap = snap;
+                image
+            });
+            let mut pixels = background.repeat((WIDTH * HEIGHT) as usize);
+            let mut target = tiny_skia::PixmapMut::from_bytes(
+                bytemuck::cast_slice_mut(&mut pixels),
+                WIDTH,
+                HEIGHT,
+            )
+            .unwrap();
+            let mut raw_mask = tiny_skia::Mask::new(WIDTH, HEIGHT).unwrap();
+            let mut clip_mask = ClipMask::new(&mut raw_mask);
+            let mut engine = Engine::new();
+            let order = if reverse { [1, 0] } else { [0, 1] };
+
+            for index in order {
+                let image = Image::Raster {
+                    image: images[index].clone(),
+                    bounds: physical_bounds[index],
+                    clip_bounds,
+                };
+                engine.draw_image(
+                    &image,
+                    Transformation::scale(1.0),
+                    &mut target,
+                    &mut clip_mask,
+                    clip_bounds,
+                );
+            }
+
+            pixels
+        };
+
+        let legacy_forward = render(false, false);
+        let legacy_reverse = render(false, true);
+        let mut changed = 0;
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let offset = ((y * WIDTH + x) * 4) as usize;
+                if legacy_forward[offset..offset + 4]
+                    != legacy_reverse[offset..offset + 4]
+                {
+                    changed += 1;
+                }
+            }
+        }
+        assert_eq!(changed, 264);
+
+        let forward = render(true, false);
+        let reverse = render(true, true);
+        assert_eq!(forward, reverse);
+
+        let pixel = |x: u32, y: u32| {
+            let offset = ((y * WIDTH + x) * 4) as usize;
+            &forward[offset..offset + 4]
+        };
+        assert_eq!(pixel(300, 51), background);
+        assert_eq!(pixel(300, 141), pixel(300, 140));
+        assert_eq!(pixel(300, 142), pixel(300, 461));
+        assert_ne!(pixel(300, 141), pixel(300, 142));
+        assert_eq!(pixel(300, 462), background);
     }
 }

@@ -334,6 +334,17 @@ fn transform_rectangle(
     rectangle: Rectangle,
     transform: tiny_skia::Transform,
 ) -> (Rectangle, Radians) {
+    if transform.is_identity()
+        && rectangle.x.is_finite()
+        && rectangle.y.is_finite()
+        && rectangle.width.is_finite()
+        && rectangle.height.is_finite()
+        && rectangle.width > 0.0
+        && rectangle.height > 0.0
+    {
+        return (rectangle, Radians(0.0));
+    }
+
     let mut top_left = tiny_skia::Point {
         x: rectangle.x,
         y: rectangle.y,
@@ -509,5 +520,122 @@ pub fn into_stroke(stroke: &Stroke<'_>) -> tiny_skia::Stroke {
             )
         },
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{Point, Radians, Rectangle, Size};
+
+    fn rectangle(x: f32, y: f32, width: f32, height: f32) -> Rectangle {
+        Rectangle::new(Point::new(x, y), Size::new(width, height))
+    }
+
+    fn map_vertices(
+        rectangle: Rectangle,
+        transform: tiny_skia::Transform,
+    ) -> (Rectangle, Radians) {
+        let mut top_left = tiny_skia::Point {
+            x: rectangle.x,
+            y: rectangle.y,
+        };
+        let mut top_right = tiny_skia::Point {
+            x: rectangle.x + rectangle.width,
+            y: rectangle.y,
+        };
+        let mut bottom_left = tiny_skia::Point {
+            x: rectangle.x,
+            y: rectangle.y + rectangle.height,
+        };
+
+        transform.map_point(&mut top_left);
+        transform.map_point(&mut top_right);
+        transform.map_point(&mut bottom_left);
+
+        Rectangle::with_vertices(
+            Point::new(top_left.x, top_left.y),
+            Point::new(top_right.x, top_right.y),
+            Point::new(bottom_left.x, bottom_left.y),
+        )
+    }
+
+    #[test]
+    fn identity_transform_preserves_normal_rectangles_exactly() {
+        let cases = [
+            rectangle(196.0, -102.0, 256.0, 256.0),
+            rectangle(392.0, -204.0, 512.0, 512.0),
+            rectangle(232.0, 52.0, 904.0, 820.0),
+            rectangle(464.0, 104.0, 1808.0, 1640.0),
+        ];
+
+        for bounds in cases {
+            let (transformed, rotation) =
+                transform_rectangle(bounds, tiny_skia::Transform::identity());
+
+            assert_eq!(transformed, bounds);
+            assert_eq!(rotation, Radians(0.0));
+        }
+    }
+
+    #[test]
+    fn identity_transform_preserves_fractional_bounds_without_rounding() {
+        let cases = [
+            rectangle(-12.125, -4.75, 256.5, 255.25),
+            rectangle(0.25, 0.75, 512.125, 511.875),
+        ];
+
+        for bounds in cases {
+            let (transformed, rotation) =
+                transform_rectangle(bounds, tiny_skia::Transform::identity());
+
+            assert_eq!(transformed, bounds);
+            assert_eq!(rotation, Radians(0.0));
+        }
+    }
+
+    #[test]
+    fn other_transforms_keep_existing_vertex_mapping() {
+        let cases = [
+            (
+                rectangle(196.0, -102.0, 256.0, 256.0),
+                tiny_skia::Transform::from_scale(2.0, 2.0),
+            ),
+            (
+                rectangle(196.0, -102.0, 256.0, 256.0),
+                tiny_skia::Transform::from_scale(-1.0, 1.0),
+            ),
+            (
+                rectangle(196.0, -102.0, 256.0, 256.0),
+                tiny_skia::Transform::from_rotate(90.0),
+            ),
+            (
+                rectangle(196.0, -102.0, 256.0, 256.0),
+                tiny_skia::Transform::from_translate(232.0, 52.0),
+            ),
+            (
+                rectangle(196.0, -102.0, 0.0, 256.0),
+                tiny_skia::Transform::identity(),
+            ),
+            (
+                rectangle(196.0, -102.0, 256.0, 0.0),
+                tiny_skia::Transform::identity(),
+            ),
+            (
+                rectangle(196.0, -102.0, -256.0, 256.0),
+                tiny_skia::Transform::identity(),
+            ),
+            (
+                rectangle(196.0, -102.0, 256.0, -256.0),
+                tiny_skia::Transform::identity(),
+            ),
+        ];
+
+        for (bounds, transform) in cases {
+            assert_eq!(
+                transform_rectangle(bounds, transform),
+                map_vertices(bounds, transform)
+            );
+        }
     }
 }

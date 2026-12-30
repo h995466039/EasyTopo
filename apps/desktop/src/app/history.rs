@@ -80,6 +80,8 @@ impl AppState {
 
     pub(super) fn record_geometry_snapshot(&mut self, snapshot: GeometrySnapshot) {
         self.geometry_history.record(snapshot);
+        self.clear_temporary_returns();
+        self.cancel_aggregate_click();
     }
 
     pub(super) fn undo_geometry(&mut self) {
@@ -153,6 +155,7 @@ impl AppState {
         self.session_id = self.session_id.wrapping_add(1).max(1);
         self.zoom_preview = None;
         let _ = self.discard_pointer_interaction();
+        self.clear_temporary_returns();
         self.hover = crate::canvas::Hover::None;
         if matches!(self.selection, crate::canvas::Selection::Aggregate { .. }) {
             self.clear_selection();

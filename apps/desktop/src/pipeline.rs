@@ -438,6 +438,17 @@ pub fn save_layout_copy(path: &Path, scene: &Scene) -> Result<(), String> {
 }
 
 fn persist_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    persist_atomic_with_directory_sync(path, bytes, sync_parent_directory)
+}
+
+fn persist_atomic_with_directory_sync<F>(
+    path: &Path,
+    bytes: &[u8],
+    sync_directory: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&Path) -> io::Result<()>,
+{
     let (temporary_path, mut file) = create_temporary_file(path)?;
     let write_result = (|| -> io::Result<()> {
         file.write_all(bytes)?;
@@ -461,6 +472,31 @@ fn persist_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
             path.display()
         ));
     }
+
+    let parent = parent_directory(path);
+    if let Err(error) = sync_directory(parent) {
+        return Err(format!(
+            "目录同步失败：{} 的原子替换已完成，但父目录 {} 同步失败，目标可能已写入；请核对目标文件后重试：{error}",
+            path.display(),
+            parent.display()
+        ));
+    }
+    Ok(())
+}
+
+fn parent_directory(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+#[cfg(unix)]
+fn sync_parent_directory(parent: &Path) -> io::Result<()> {
+    File::open(parent)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_parent_directory(_parent: &Path) -> io::Result<()> {
     Ok(())
 }
 
@@ -468,10 +504,7 @@ fn create_temporary_file(path: &Path) -> Result<(PathBuf, File), String> {
     let file_name = path
         .file_name()
         .ok_or_else(|| format!("destination {} has no file name", path.display()))?;
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let parent = parent_directory(path);
 
     for _ in 0..TEMP_FILE_ATTEMPTS {
         let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -754,9 +787,10 @@ mod tests {
     use super::{
         compute_group_boxes, group_descendant_node_indices, load_demo, load_pipeline,
         load_pipeline_cancellable, load_sample, map_layout_error, map_render_error,
-        save_layout_copy, sha256_hex_cancellable, LoadFailure, CANCEL_STAGE_FILE_OPEN,
-        CANCEL_STAGE_FILE_READ, CANCEL_STAGE_HASH, CANCEL_STAGE_LAYOUT, CANCEL_STAGE_SCENE_BUILD,
-        DEMO_BYTES, HASH_CHUNK_BYTES,
+        parent_directory, persist_atomic_with_directory_sync, save_layout_copy,
+        sha256_hex_cancellable, LoadFailure, CANCEL_STAGE_FILE_OPEN, CANCEL_STAGE_FILE_READ,
+        CANCEL_STAGE_HASH, CANCEL_STAGE_LAYOUT, CANCEL_STAGE_SCENE_BUILD, DEMO_BYTES,
+        HASH_CHUNK_BYTES,
     };
     use std::collections::HashSet;
     use std::fs::{self, File};
@@ -1121,6 +1155,42 @@ mod tests {
                 std::ffi::OsString::from("occupied.topo.json")
             ]
         );
+    }
+
+    #[test]
+    fn save_layout_copy_normalizes_empty_parent_to_current_directory() {
+        assert_eq!(
+            parent_directory(Path::new("layout.topo.json")),
+            Path::new(".")
+        );
+        assert_eq!(
+            parent_directory(Path::new("layouts/layout.topo.json")),
+            Path::new("layouts")
+        );
+    }
+
+    #[test]
+    fn save_layout_copy_directory_sync_failure_keeps_installed_target_and_cleans_temp() {
+        let directory = TestDirectory::new();
+        let destination = directory.path().join("layout.topo.json");
+        fs::write(&destination, b"prior-data").unwrap();
+        let expected_parent = directory.path().to_path_buf();
+
+        let error = persist_atomic_with_directory_sync(&destination, b"installed-data", |parent| {
+            assert_eq!(parent, expected_parent);
+            assert_eq!(fs::read(&destination).unwrap(), b"installed-data");
+            Err(std::io::Error::other("injected directory sync failure"))
+        })
+        .unwrap_err();
+
+        assert!(error.contains("目录同步失败"));
+        assert!(error.contains("目标可能已写入"));
+        assert_eq!(fs::read(&destination).unwrap(), b"installed-data");
+        let entries = fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(entries, vec![std::ffi::OsString::from("layout.topo.json")]);
     }
 
     #[test]

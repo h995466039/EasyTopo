@@ -12,7 +12,7 @@ use crate::analysis::ViewMode;
 use crate::icons::Icon;
 use crate::ui;
 
-pub(super) const COMPACT_VIEW_PICKER_WIDTH: f32 = 86.0;
+pub(super) const COMPACT_VIEW_PICKER_WIDTH: f32 = 104.0;
 pub(super) const NARROW_ACTIONS_WIDTH: f32 = 191.0;
 const TOP_BAR_HORIZONTAL_PADDING: f32 = 10.0;
 const TOP_ROW_SPACING: f32 = 6.0;
@@ -123,7 +123,7 @@ pub(super) fn view_menu_panel(state: &AppState) -> Option<Element<'static, Messa
     .into()];
     children.push(ui::hairline());
     children.extend(
-        ViewMode::ALL
+        ViewMode::PRESETS
             .into_iter()
             .map(|view| view_menu_option(view, state.view_mode == view)),
     );

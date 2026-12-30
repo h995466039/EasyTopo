@@ -110,9 +110,6 @@ fn layout_action(
     if !package.datacom.has_data() {
         return Ok(LayoutAction::None);
     }
-    if !package.datacom.redundancy_groups().is_empty() {
-        return Ok(LayoutAction::Semantic);
-    }
 
     let snapshot = package.snapshot.as_ref();
     let declared_topology = package
@@ -120,6 +117,7 @@ fn layout_action(
         .topology
         .as_deref()
         .and_then(canonical_topology);
+    let has_redundancy = !package.datacom.redundancy_groups().is_empty();
     let mut has_mapped_level = false;
     let mut has_explicit_level = false;
     let mut has_source_position = false;
@@ -155,6 +153,13 @@ fn layout_action(
     if has_explicit_level {
         return Ok(LayoutAction::Semantic);
     }
+    if force_layered {
+        return Ok(if has_redundancy || has_mapped_level || has_known_role {
+            LayoutAction::Semantic
+        } else {
+            LayoutAction::None
+        });
+    }
 
     let mut classification_kind = None;
     if !hub_nodes(package).is_empty() {
@@ -167,32 +172,24 @@ fn layout_action(
         }
         classification_kind = Some(kind);
     }
-    if force_layered {
-        return Ok(if has_mapped_level || has_known_role {
-            LayoutAction::Semantic
-        } else {
-            LayoutAction::None
-        });
-    }
-    if !has_mapped_level {
-        return Ok(LayoutAction::None);
+
+    // Direct opens retain anchors; rearrangements ignore them and follow physical adjacency.
+    let preserve_source_positions = mode == AnchorMode::Preserve && has_source_position;
+    if matches!(declared_topology, Some("ring" | "chain")) && !preserve_source_positions {
+        let kind = match classification_kind {
+            Some(kind) => kind,
+            None => classify_kind(package, cancel)?,
+        };
+        if matches!(kind, NetworkKind::Ring | NetworkKind::Chain) {
+            return Ok(LayoutAction::Physical);
+        }
     }
 
-    if !matches!(declared_topology, Some("ring" | "chain")) {
-        return Ok(LayoutAction::Semantic);
-    }
-    // Direct opens retain anchors; rearrangements ignore them and follow physical adjacency.
-    if mode == AnchorMode::Preserve && has_source_position {
-        return Ok(LayoutAction::Semantic);
-    }
-    let classification_kind = classification_kind.unwrap_or(classify_kind(package, cancel)?);
-    Ok(
-        if matches!(classification_kind, NetworkKind::Ring | NetworkKind::Chain) {
-            LayoutAction::Physical
-        } else {
-            LayoutAction::Semantic
-        },
-    )
+    Ok(if has_redundancy || has_mapped_level {
+        LayoutAction::Semantic
+    } else {
+        LayoutAction::None
+    })
 }
 
 fn classify_kind(

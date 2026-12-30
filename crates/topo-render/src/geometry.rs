@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use serde::Serialize;
 use topo_core::{Point, Tier};
@@ -10,6 +10,8 @@ pub const NODE_GRID_MARGIN: f64 = 24.0;
 pub const LINK_GRID_NEIGHBOR_CELLS: i64 = 1;
 pub const TILE_SIZE_PX: u32 = 256;
 pub const TILE_PADDING_PX: u32 = 2;
+const MAX_BOUNDED_QUERY_BUCKETS: usize = 2_048;
+const MAX_BOUNDED_QUERY_ENTRIES: usize = 4_096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct LogicalPoint {
@@ -505,6 +507,84 @@ impl GridIndex {
         result.dedup();
         result
     }
+
+    /// Returns indexed entries touching `rect`, or `None` when the scan or
+    /// unique-result count exceeds `limit` or the fixed traversal budgets.
+    pub fn query_rect_bounded(&self, rect: WorldRect, limit: usize) -> Option<Vec<u32>> {
+        if rect.is_empty() {
+            return Some(Vec::new());
+        }
+        if !rect.min_x.is_finite()
+            || !rect.min_y.is_finite()
+            || !rect.max_x.is_finite()
+            || !rect.max_y.is_finite()
+            || self.overflow.len() > limit
+        {
+            return None;
+        }
+        let min_x = (rect.min_x / self.cell_size).floor() as i64;
+        let max_x = (rect.max_x / self.cell_size).floor() as i64;
+        let min_y = (rect.min_y / self.cell_size).floor() as i64;
+        let max_y = (rect.max_y / self.cell_size).floor() as i64;
+        let count_x = max_x.saturating_sub(min_x).saturating_add(1);
+        let count_y = max_y.saturating_sub(min_y).saturating_add(1);
+        let cell_span = usize::try_from(count_x.checked_mul(count_y)?).ok()?;
+        if cell_span == 0 {
+            return Some(Vec::new());
+        }
+
+        let mut result = BTreeSet::new();
+        let mut scanned_entries = self.overflow.len();
+        if scanned_entries > MAX_BOUNDED_QUERY_ENTRIES {
+            return None;
+        }
+        for &entry in &self.overflow {
+            result.insert(entry);
+        }
+
+        let mut scanned_buckets = 0usize;
+        let consume_bucket = |bucket: &[u32],
+                              result: &mut BTreeSet<u32>,
+                              scanned_entries: &mut usize|
+         -> Option<()> {
+            *scanned_entries = scanned_entries.checked_add(bucket.len())?;
+            if *scanned_entries > MAX_BOUNDED_QUERY_ENTRIES {
+                return None;
+            }
+            for &entry in bucket {
+                result.insert(entry);
+                if result.len() > limit {
+                    return None;
+                }
+            }
+            Some(())
+        };
+
+        if cell_span > self.cells.len() {
+            for (cell, bucket) in &self.cells {
+                scanned_buckets = scanned_buckets.checked_add(1)?;
+                if scanned_buckets > MAX_BOUNDED_QUERY_BUCKETS {
+                    return None;
+                }
+                if cell.x >= min_x && cell.x <= max_x && cell.y >= min_y && cell.y <= max_y {
+                    consume_bucket(bucket, &mut result, &mut scanned_entries)?;
+                }
+            }
+        } else {
+            for y in min_y..=max_y {
+                for x in min_x..=max_x {
+                    scanned_buckets = scanned_buckets.checked_add(1)?;
+                    if scanned_buckets > MAX_BOUNDED_QUERY_BUCKETS {
+                        return None;
+                    }
+                    if let Some(bucket) = self.cells.get(&GridCell::new(x, y)) {
+                        consume_bucket(bucket, &mut result, &mut scanned_entries)?;
+                    }
+                }
+            }
+        }
+        Some(result.into_iter().collect())
+    }
 }
 
 pub(crate) fn fnv1a_init() -> u64 {
@@ -744,4 +824,47 @@ pub(crate) fn polyline_intersects_rect(points: &[Point], rect: WorldRect) -> boo
     points
         .windows(2)
         .any(|pair| segment_intersects_rect(pair[0], pair[1], rect))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_query_returns_none_when_results_or_work_exceed_budget() {
+        let mut index = GridIndex::new(128.0);
+        for entry in 0..4 {
+            index.insert_cells(entry, &[GridCell::new(0, 0)]);
+        }
+        let rect = WorldRect::new(8.0, 8.0, 40.0, 40.0);
+        assert_eq!(index.query_rect_bounded(rect, 4), Some(vec![0, 1, 2, 3]));
+        assert_eq!(index.query_rect_bounded(rect, 3), None);
+
+        let mut overflow = GridIndex::new(1.0);
+        for entry in 0..2 {
+            overflow.insert_polyline(entry, &[Point::new(0.0, 0.0), Point::new(3_000.0, 0.0)], 0);
+        }
+        assert_eq!(overflow.query_rect_bounded(rect, 1), None);
+        assert_eq!(overflow.query_rect_bounded(rect, 2), Some(vec![0, 1]));
+
+        let mut wide = GridIndex::new(1.0);
+        for cell_x in 0..=MAX_BOUNDED_QUERY_BUCKETS {
+            wide.insert_cells(cell_x as u32, &[GridCell::new(cell_x as i64, 0)]);
+        }
+        let wide_rect = WorldRect::new(0.0, 0.0, MAX_BOUNDED_QUERY_BUCKETS as f64, 0.0);
+        assert_eq!(
+            wide.query_rect_bounded(wide_rect, MAX_BOUNDED_QUERY_BUCKETS + 1),
+            None
+        );
+
+        let mut dense = GridIndex::new(1.0);
+        dense.cells.insert(
+            GridCell::new(0, 0),
+            (0..=MAX_BOUNDED_QUERY_ENTRIES as u32).collect(),
+        );
+        assert_eq!(
+            dense.query_rect_bounded(WorldRect::point(Point::new(0.0, 0.0)), 5_000),
+            None
+        );
+    }
 }

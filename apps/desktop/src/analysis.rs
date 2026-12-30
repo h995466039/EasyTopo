@@ -8,6 +8,8 @@ use topo_layout::LayoutOptions;
 use topo_render::Scene;
 
 mod datacom_summary;
+mod incident_path;
+mod incident_support;
 #[cfg(test)]
 mod plane_tests;
 
@@ -15,6 +17,7 @@ pub use datacom_summary::{
     DatacomLevelBucket, DatacomNodeBucket, DatacomPlaneBucket, DatacomRedundancyBucket,
     DatacomSummary,
 };
+pub use incident_path::{IncidentHop, IncidentNodePath, IncidentPredecessor};
 
 const ALL_LAYER_BITS: u8 = LayerMask::PHYSICAL_BIT | LayerMask::L2_BIT | LayerMask::L3_BIT;
 const LOGICAL_LAYER_BITS: u8 = LayerMask::L2_BIT | LayerMask::L3_BIT;
@@ -27,15 +30,26 @@ pub enum ViewMode {
     L2,
     L3,
     Logical,
+    PhysicalL2,
+    PhysicalL3,
 }
 
 impl ViewMode {
-    pub const ALL: [Self; 5] = [
+    pub const PRESETS: [Self; 5] = [
         Self::Comprehensive,
         Self::Physical,
         Self::L2,
         Self::L3,
         Self::Logical,
+    ];
+    pub const ALL: [Self; 7] = [
+        Self::Comprehensive,
+        Self::Physical,
+        Self::L2,
+        Self::L3,
+        Self::Logical,
+        Self::PhysicalL2,
+        Self::PhysicalL3,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -45,16 +59,20 @@ impl ViewMode {
             Self::L2 => "L2",
             Self::L3 => "L3",
             Self::Logical => "逻辑业务",
+            Self::PhysicalL2 => "物理+L2",
+            Self::PhysicalL3 => "物理+L3",
         }
     }
 
     pub const fn description(self) -> &'static str {
         match self {
             Self::Comprehensive => "全部设备、端口和跨层链路",
-            Self::Physical => "物理设备、成员链路、聚合与自环",
-            Self::L2 => "VLAN 与二层链路",
+            Self::Physical => "物理设备、成员链路与自环",
+            Self::L2 => "VLAN、二层聚合与二层链路",
             Self::L3 => "路由、三层链路与方向",
             Self::Logical => "突出 forward 业务与 supports 承载关系",
+            Self::PhysicalL2 => "物理与二层链路组合",
+            Self::PhysicalL3 => "物理与三层链路组合",
         }
     }
 
@@ -65,7 +83,22 @@ impl ViewMode {
             Self::L2 => LayerMask::L2_BIT,
             Self::L3 => LayerMask::L3_BIT,
             Self::Logical => LOGICAL_LAYER_BITS,
+            Self::PhysicalL2 => LayerMask::PHYSICAL_BIT | LayerMask::L2_BIT,
+            Self::PhysicalL3 => LayerMask::PHYSICAL_BIT | LayerMask::L3_BIT,
         })
+    }
+
+    pub const fn from_layer_mask(layers: LayerMask) -> Option<Self> {
+        match layers.bits() {
+            ALL_LAYER_BITS => Some(Self::Comprehensive),
+            LayerMask::PHYSICAL_BIT => Some(Self::Physical),
+            LayerMask::L2_BIT => Some(Self::L2),
+            LayerMask::L3_BIT => Some(Self::L3),
+            LOGICAL_LAYER_BITS => Some(Self::Logical),
+            bits if bits == LayerMask::PHYSICAL_BIT | LayerMask::L2_BIT => Some(Self::PhysicalL2),
+            bits if bits == LayerMask::PHYSICAL_BIT | LayerMask::L3_BIT => Some(Self::PhysicalL3),
+            _ => None,
+        }
     }
 
     pub const fn index(self) -> usize {
@@ -75,6 +108,8 @@ impl ViewMode {
             Self::L2 => 2,
             Self::L3 => 3,
             Self::Logical => 4,
+            Self::PhysicalL2 => 5,
+            Self::PhysicalL3 => 6,
         }
     }
 }
@@ -207,7 +242,7 @@ pub struct NetworkSummary {
     pub classification: NetworkClassification,
     pub datacom: DatacomSummary,
     pub tier_counts: [usize; 4],
-    pub view_counts: [ViewCounts; 5],
+    pub view_counts: [ViewCounts; 7],
     pub group_tree: Vec<GroupTreeEntry>,
     pub down_nodes: usize,
     pub degraded_nodes: usize,
@@ -955,30 +990,61 @@ pub fn original_positions(
     snapshot: &Snapshot,
     fallback: &[topo_core::Point],
 ) -> Vec<topo_core::Point> {
-    snapshot
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(index, node)| {
-            node.position.unwrap_or_else(|| {
-                fallback
-                    .get(index)
-                    .copied()
-                    .unwrap_or_else(|| topo_core::Point::new(0.0, 0.0))
-            })
-        })
-        .collect()
+    original_positions_cancellable(snapshot, fallback, &|| false)
+        .expect("non-cancellable original layout cannot be cancelled")
+}
+
+const POSITION_CANCEL_POLL_INTERVAL: usize = 256;
+
+fn position_work_cancelled(progress: usize, cancel: &(dyn Fn() -> bool + Sync)) -> bool {
+    progress % POSITION_CANCEL_POLL_INTERVAL == 0 && cancel()
+}
+
+pub(crate) fn original_positions_cancellable(
+    snapshot: &Snapshot,
+    fallback: &[topo_core::Point],
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Option<Vec<topo_core::Point>> {
+    let mut positions = Vec::with_capacity(snapshot.nodes.len());
+    for (index, node) in snapshot.nodes.iter().enumerate() {
+        if position_work_cancelled(index, cancel) {
+            return None;
+        }
+        positions.push(node.position.unwrap_or_else(|| {
+            fallback
+                .get(index)
+                .copied()
+                .unwrap_or_else(|| topo_core::Point::new(0.0, 0.0))
+        }));
+    }
+    if cancel() {
+        return None;
+    }
+    Some(positions)
 }
 
 pub fn circular_positions(snapshot: &Snapshot) -> Vec<topo_core::Point> {
-    let node_count = snapshot.nodes.len();
-    if node_count == 0 {
-        return Vec::new();
-    }
+    circular_positions_cancellable(snapshot, &|| false)
+        .expect("non-cancellable circular layout cannot be cancelled")
+}
 
+pub(crate) fn circular_positions_cancellable(
+    snapshot: &Snapshot,
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Option<Vec<topo_core::Point>> {
+    let node_count = snapshot.nodes.len();
     let mut by_tier = [Vec::<usize>::new(), Vec::new(), Vec::new(), Vec::new()];
     for (index, node) in snapshot.nodes.iter().enumerate() {
+        if position_work_cancelled(index, cancel) {
+            return None;
+        }
         by_tier[tier_rank(node.tier)].push(index);
+    }
+    if cancel() {
+        return None;
+    }
+    if node_count == 0 {
+        return Some(Vec::new());
     }
     for indexes in &mut by_tier {
         indexes.sort_by(|&left, &right| {
@@ -989,11 +1055,20 @@ pub fn circular_positions(snapshot: &Snapshot) -> Vec<topo_core::Point> {
                 .cmp(&right_node.group_id)
                 .then_with(|| left_node.id.cmp(&right_node.id))
         });
+        if cancel() {
+            return None;
+        }
     }
 
     let known_groups = by_tier[..3].iter().map(Vec::len).sum::<usize>();
     if known_groups == 0 || known_groups * 5 < node_count * 4 {
-        let mut order = (0..node_count).collect::<Vec<_>>();
+        let mut order = Vec::with_capacity(node_count);
+        for index in 0..node_count {
+            if position_work_cancelled(index, cancel) {
+                return None;
+            }
+            order.push(index);
+        }
         order.sort_by(|&left, &right| {
             let left_node = &snapshot.nodes[left];
             let right_node = &snapshot.nodes[right];
@@ -1002,6 +1077,9 @@ pub fn circular_positions(snapshot: &Snapshot) -> Vec<topo_core::Point> {
                 .cmp(&right_node.group_id)
                 .then_with(|| left_node.id.cmp(&right_node.id))
         });
+        if cancel() {
+            return None;
+        }
         let spacing = if node_count <= 250 { 42.0 } else { 6.0 };
         let radius = if node_count == 1 {
             0.0
@@ -1010,9 +1088,15 @@ pub fn circular_positions(snapshot: &Snapshot) -> Vec<topo_core::Point> {
         };
         let mut positions = vec![topo_core::Point::new(0.0, 0.0); node_count];
         for (slot, index) in order.into_iter().enumerate() {
+            if position_work_cancelled(slot, cancel) {
+                return None;
+            }
             positions[index] = ring_point(radius, slot, node_count);
         }
-        return positions;
+        if cancel() {
+            return None;
+        }
+        return Some(positions);
     }
 
     let core_count = by_tier[0].len();
@@ -1050,9 +1134,14 @@ pub fn circular_positions(snapshot: &Snapshot) -> Vec<topo_core::Point> {
     ];
 
     let mut positions = vec![topo_core::Point::new(0.0, 0.0); node_count];
+    let mut placed = 0;
     for (group_index, indexes) in by_tier.iter().enumerate() {
         let radius = radii[group_index];
         for (slot, &node_index) in indexes.iter().enumerate() {
+            if position_work_cancelled(placed, cancel) {
+                return None;
+            }
+            placed += 1;
             positions[node_index] = if group_index == 0 && indexes.len() == 1 {
                 topo_core::Point::new(0.0, 0.0)
             } else {
@@ -1060,7 +1149,10 @@ pub fn circular_positions(snapshot: &Snapshot) -> Vec<topo_core::Point> {
             };
         }
     }
-    positions
+    if cancel() {
+        return None;
+    }
+    Some(positions)
 }
 
 fn ring_point(radius: f64, slot: usize, count: usize) -> topo_core::Point {
@@ -1073,26 +1165,38 @@ pub fn hierarchical_positions(
     snapshot: &Snapshot,
     fallback: &[topo_core::Point],
 ) -> Vec<topo_core::Point> {
+    hierarchical_positions_cancellable(snapshot, fallback, &|| false)
+        .expect("non-cancellable hierarchical layout cannot be cancelled")
+}
+
+pub(crate) fn hierarchical_positions_cancellable(
+    snapshot: &Snapshot,
+    fallback: &[topo_core::Point],
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Option<Vec<topo_core::Point>> {
     let mut stripped = snapshot.clone();
-    let nodes = snapshot
-        .nodes
-        .iter()
-        .cloned()
-        .map(|mut node| {
-            node.position = None;
-            node
-        })
-        .collect::<Vec<_>>();
+    let mut nodes = Vec::with_capacity(snapshot.nodes.len());
+    for (index, node) in snapshot.nodes.iter().enumerate() {
+        if position_work_cancelled(index, cancel) {
+            return None;
+        }
+        let mut node = node.clone();
+        node.position = None;
+        nodes.push(node);
+    }
+    if cancel() {
+        return None;
+    }
     stripped.nodes = nodes.into();
-    topo_layout::place(&stripped, &LayoutOptions::default(), &|| false)
-        .map(|layout| layout.positions)
-        .unwrap_or_else(|_| {
-            if fallback.len() == snapshot.nodes.len() {
-                fallback.to_vec()
-            } else {
-                vec![topo_core::Point::new(0.0, 0.0); snapshot.nodes.len()]
-            }
-        })
+    match topo_layout::place(&stripped, &LayoutOptions::default(), cancel) {
+        Ok(layout) => Some(layout.positions),
+        Err(topo_layout::LayoutError::Cancelled) => None,
+        Err(_) => Some(if fallback.len() == snapshot.nodes.len() {
+            fallback.to_vec()
+        } else {
+            vec![topo_core::Point::new(0.0, 0.0); snapshot.nodes.len()]
+        }),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1151,12 +1255,14 @@ pub struct IncidentAnalysis {
     pub layers: LayerMask,
     pub source_nodes: Vec<NodeIndex>,
     pub node_distances: Vec<Option<u8>>,
+    pub node_predecessors: Vec<Option<IncidentPredecessor>>,
     pub link_distances: Vec<Option<u8>>,
     pub affected_nodes: Vec<NodeIndex>,
     pub affected_links: Vec<LinkIndex>,
     pub neighborhood_links: Vec<LinkIndex>,
     pub support_links: Vec<LinkIndex>,
     pub support_depths: Vec<Option<u8>>,
+    pub support_predecessors: Vec<Option<LinkIndex>>,
     pub support_only_nodes: Vec<NodeIndex>,
     pub support_only_groups: Vec<String>,
     pub affected_groups: Vec<String>,
@@ -1167,6 +1273,51 @@ pub struct IncidentAnalysis {
     pub bypass_candidates: Vec<LinkIndex>,
 }
 
+#[derive(Clone, Copy)]
+enum IncidentSourcePolicy {
+    LegacyExplicit,
+    RequireVisible,
+}
+
+#[derive(Clone, Copy)]
+enum ResolvedIncidentSource {
+    Node(NodeIndex),
+    Link(LinkIndex),
+}
+
+fn resolve_incident_source(
+    scene: &Scene,
+    source: &IncidentSource,
+    layers: LayerMask,
+    link_plane: Option<&str>,
+    policy: IncidentSourcePolicy,
+) -> Option<ResolvedIncidentSource> {
+    let snapshot = scene.snapshot();
+    let index = scene.network_index();
+    match source {
+        IncidentSource::Node(id) => {
+            let node = index.node_index(id)?;
+            snapshot.nodes.get(node as usize)?;
+            if matches!(policy, IncidentSourcePolicy::RequireVisible)
+                && !node_visible_in_layers(snapshot, node, layers)
+            {
+                return None;
+            }
+            Some(ResolvedIncidentSource::Node(node))
+        }
+        IncidentSource::Link(id) => {
+            let link = index.link_index(id)?;
+            index.link_edges.get(link as usize)?;
+            if matches!(policy, IncidentSourcePolicy::RequireVisible)
+                && !link_visible_in_layers(scene, link, layers, link_plane)
+            {
+                return None;
+            }
+            Some(ResolvedIncidentSource::Link(link))
+        }
+    }
+}
+
 impl IncidentAnalysis {
     pub fn compute(
         scene: &Scene,
@@ -1175,7 +1326,15 @@ impl IncidentAnalysis {
         direction: IncidentDirection,
         layers: LayerMask,
     ) -> Option<Self> {
-        Self::compute_filtered(scene, source, radius, direction, layers, None)
+        Self::compute_with_source_policy(
+            scene,
+            source,
+            radius,
+            direction,
+            layers,
+            None,
+            IncidentSourcePolicy::LegacyExplicit,
+        )
     }
 
     pub fn compute_filtered(
@@ -1186,9 +1345,31 @@ impl IncidentAnalysis {
         layers: LayerMask,
         link_plane: Option<&str>,
     ) -> Option<Self> {
+        Self::compute_with_source_policy(
+            scene,
+            source,
+            radius,
+            direction,
+            layers,
+            link_plane,
+            IncidentSourcePolicy::RequireVisible,
+        )
+    }
+
+    fn compute_with_source_policy(
+        scene: &Scene,
+        source: IncidentSource,
+        radius: u8,
+        direction: IncidentDirection,
+        layers: LayerMask,
+        link_plane: Option<&str>,
+        source_policy: IncidentSourcePolicy,
+    ) -> Option<Self> {
+        let resolved_source =
+            resolve_incident_source(scene, &source, layers, link_plane, source_policy)?;
         let snapshot = scene.snapshot();
         let index = scene.network_index();
-        let radius = radius.clamp(1, 4);
+        let radius = radius.clamp(1, 8);
         let node_count = snapshot.nodes.len();
         let link_count = snapshot.links.len();
         let control_only_links = scene.datacom().has_data().then(|| {
@@ -1207,34 +1388,28 @@ impl IncidentAnalysis {
                 .is_some_and(|flags| flags[link as usize])
         };
         let mut node_distances = vec![None; node_count];
+        let mut node_predecessors = vec![None; node_count];
         let mut link_distances = vec![None; link_count];
         let mut affected_link_flags = vec![false; link_count];
         let mut neighborhood_link_flags = vec![false; link_count];
         let mut support_link_flags = vec![false; link_count];
         let mut support_depths = vec![None; link_count];
-        let source_link = match &source {
-            IncidentSource::Link(id) => Some(index.link_index(id)?),
-            IncidentSource::Node(_) => None,
+        let mut support_predecessors = vec![None; link_count];
+        let source_link = match resolved_source {
+            ResolvedIncidentSource::Node(_) => None,
+            ResolvedIncidentSource::Link(link) => Some(link),
         };
-        if link_plane.is_some()
-            && source_link
-                .is_some_and(|link| !link_visible_in_layers(scene, link, layers, link_plane))
-        {
-            return None;
-        }
         let source_control_only = source_link.is_some_and(is_control_only);
         let mut queue = VecDeque::new();
         let mut source_nodes = Vec::new();
 
-        match &source {
-            IncidentSource::Node(id) => {
-                let node = index.node_index(id)?;
+        match resolved_source {
+            ResolvedIncidentSource::Node(node) => {
                 node_distances[node as usize] = Some(0);
                 source_nodes.push(node);
                 queue.push_back(node);
             }
-            IncidentSource::Link(id) => {
-                let link = index.link_index(id)?;
+            ResolvedIncidentSource::Link(link) => {
                 let edge = index.link_edges.get(link as usize)?;
                 link_distances[link as usize] = Some(0);
                 affected_link_flags[link as usize] = true;
@@ -1262,12 +1437,14 @@ impl IncidentAnalysis {
                 layers,
                 source_nodes,
                 node_distances,
+                node_predecessors,
                 link_distances,
                 affected_nodes,
                 affected_links: source_link.into_iter().collect(),
                 neighborhood_links: Vec::new(),
                 support_links: Vec::new(),
                 support_depths,
+                support_predecessors,
                 support_only_nodes: Vec::new(),
                 support_only_groups: Vec::new(),
                 affected_groups: Vec::new(),
@@ -1300,10 +1477,27 @@ impl IncidentAnalysis {
                 affected_link_flags[entry.link as usize] = true;
                 neighborhood_link_flags[entry.link as usize] = true;
                 record_distance(&mut link_distances[entry.link as usize], next_distance);
-                let next_slot = &mut node_distances[entry.neighbor as usize];
-                if next_slot.is_none_or(|existing| next_distance < existing) {
-                    *next_slot = Some(next_distance);
+                let next_node = entry.neighbor as usize;
+                let previous_distance = node_distances[next_node];
+                if previous_distance.is_none_or(|existing| next_distance < existing) {
+                    node_distances[next_node] = Some(next_distance);
+                    node_predecessors[next_node] = Some(IncidentPredecessor {
+                        node,
+                        link: entry.link,
+                    });
                     queue.push_back(entry.neighbor);
+                } else if previous_distance == Some(next_distance) {
+                    let candidate = IncidentPredecessor {
+                        node,
+                        link: entry.link,
+                    };
+                    if incident_path::prefer_predecessor(
+                        snapshot,
+                        candidate,
+                        node_predecessors[next_node],
+                    ) {
+                        node_predecessors[next_node] = Some(candidate);
+                    }
                 }
             }
         }
@@ -1327,6 +1521,16 @@ impl IncidentAnalysis {
                 if depth_slot.is_none_or(|existing| next_depth < existing) {
                     *depth_slot = Some(next_depth);
                     support_queue.push_back(carrier);
+                }
+                if incident_support::prefer_predecessor(
+                    snapshot,
+                    &support_depths,
+                    &support_predecessors,
+                    &link_distances,
+                    link,
+                    carrier,
+                ) {
+                    support_predecessors[carrier as usize] = Some(link);
                 }
             }
         }
@@ -1481,12 +1685,14 @@ impl IncidentAnalysis {
             layers,
             source_nodes,
             node_distances,
+            node_predecessors,
             link_distances,
             affected_nodes,
             affected_links,
             neighborhood_links,
             support_links,
             support_depths,
+            support_predecessors,
             support_only_nodes,
             support_only_groups,
             affected_groups,
@@ -1496,6 +1702,27 @@ impl IncidentAnalysis {
             downstream_dependencies,
             bypass_candidates,
         })
+    }
+
+    pub fn node_path(&self, node: NodeIndex) -> Option<IncidentNodePath> {
+        incident_path::reconstruct_node_path(
+            node,
+            &self.node_distances,
+            &self.source_nodes,
+            &self.node_predecessors,
+        )
+    }
+
+    pub fn has_support_basis(&self, link: LinkIndex) -> bool {
+        incident_support::has_basis(&self.support_predecessors, link)
+    }
+
+    pub fn support_chain(&self, target: LinkIndex) -> Option<Vec<LinkIndex>> {
+        incident_support::reconstruct_support_chain(
+            &self.support_depths,
+            &self.support_predecessors,
+            target,
+        )
     }
 }
 
@@ -2061,6 +2288,8 @@ impl RelationDirectory {
                         );
                     }
                 }
+                // Declared dependencies remain followable across the active plane, including
+                // control links; incident propagation applies endpoint-only rules separately.
                 for &support in index.supports_of(link_index) {
                     if directory.total(RelationSection::Supports) >= take_limit {
                         break;
@@ -2634,6 +2863,13 @@ mod tests {
     }
 
     #[test]
+    fn physical_description_keeps_aggregation_and_vlan_on_l2() {
+        assert_eq!(ViewMode::Physical.description(), "物理设备、成员链路与自环");
+        assert!(ViewMode::L2.description().contains("聚合"));
+        assert!(ViewMode::L2.description().contains("VLAN"));
+    }
+
+    #[test]
     fn summary_indexes_port_anomalies_and_keeps_unknown_objects_separate() {
         let scene = scene_from_value(json!({
             "schema_version": "1.0",
@@ -3008,9 +3244,9 @@ mod tests {
             physical,
         )
         .unwrap();
-        assert_eq!(both.radius, 4);
-        assert_eq!(both.affected_nodes.len(), 5);
-        assert_eq!(both.affected_links.len(), 4);
+        assert_eq!(both.radius, 8);
+        assert_eq!(both.affected_nodes.len(), 6);
+        assert_eq!(both.affected_links.len(), 5);
 
         let l2 = IncidentAnalysis::compute(
             &scene,
@@ -3116,6 +3352,14 @@ mod tests {
         assert_eq!(analysis.support_depths[link("l2-vlan-10")], Some(1));
         assert_eq!(analysis.support_depths[link("l3-office-10")], Some(2));
         assert_eq!(analysis.support_depths[link("vpn-100")], Some(1));
+        assert_eq!(
+            analysis.support_chain(link("l3-office-10") as LinkIndex),
+            Some(vec![
+                link("phy-1") as LinkIndex,
+                link("l2-vlan-10") as LinkIndex,
+                link("l3-office-10") as LinkIndex,
+            ])
+        );
     }
 
     #[test]
@@ -3185,6 +3429,15 @@ mod tests {
                 LayerMask::from_bits(LayerMask::PHYSICAL_BIT),
             )
             .unwrap();
+            let chain = |id: &str| {
+                analysis
+                    .support_chain(scene.link_index(id).unwrap())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|link| scene.snapshot().links[link as usize].id.clone())
+                    .collect::<Vec<_>>()
+            };
+            let chains = (chain("shared"), chain("top"));
             let by_id = analysis
                 .link_distances
                 .iter()
@@ -3196,7 +3449,7 @@ mod tests {
                     )
                 })
                 .collect::<std::collections::HashMap<_, _>>();
-            by_id
+            (by_id, chains)
         };
 
         let forward = links.to_vec();
@@ -3204,11 +3457,519 @@ mod tests {
         reversed.reverse();
         let forward = analyze(forward);
         let reversed = analyze(reversed);
+        assert_eq!(forward.0, reversed.0);
+        assert_eq!(forward.1, reversed.1);
+        assert_eq!(forward.0["p0"], (Some(1), Some(0)));
+        assert_eq!(forward.0["p1"], (Some(2), Some(0)));
+        assert_eq!(forward.0["shared"], (Some(1), Some(1)));
+        assert_eq!(forward.0["top"], (Some(1), Some(2)));
+        assert_eq!(
+            forward.1,
+            (
+                vec!["p0".to_owned(), "shared".to_owned()],
+                vec!["p0".to_owned(), "shared".to_owned(), "top".to_owned()],
+            )
+        );
+    }
+
+    #[test]
+    fn incident_support_predecessors_prefer_shallow_then_near_then_stable_id() {
+        let mut links = vec![
+            json!({"id": "p-a", "name": "P A", "layer": "physical", "source_port": "n0:a", "target_port": "n1:a", "direction": "both", "status": "up"}),
+            json!({"id": "p-b", "name": "P B", "layer": "physical", "source_port": "n1:b", "target_port": "n2:b", "direction": "both", "status": "up"}),
+            json!({"id": "p-z", "name": "P Z", "layer": "physical", "source_port": "n2:z", "target_port": "n3:z", "direction": "both", "status": "up"}),
+            json!({"id": "p-alt", "name": "P Alt", "layer": "physical", "source_port": "n0:alt", "target_port": "n2:alt", "direction": "both", "status": "up"}),
+            json!({"id": "mid-near", "name": "Mid near", "layer": "l2", "source_port": "n1:m1", "target_port": "n2:m1", "direction": "both", "status": "up", "supports": ["p-a"]}),
+            json!({"id": "mid-far", "name": "Mid far", "layer": "l2", "source_port": "n2:m2", "target_port": "n3:m2", "direction": "both", "status": "up", "supports": ["p-z"]}),
+            json!({"id": "mid-z", "name": "Mid Z", "layer": "l2", "source_port": "n0:mz", "target_port": "n2:mz", "direction": "both", "status": "up", "supports": ["p-alt"]}),
+            json!({"id": "mid-a", "name": "Mid A", "layer": "l2", "source_port": "n0:ma", "target_port": "n1:ma", "direction": "both", "status": "up", "supports": ["p-a"]}),
+            json!({"id": "top-near", "name": "Top near", "layer": "l3", "source_port": "n0:tn", "target_port": "n2:tn", "direction": "both", "status": "up", "supports": ["mid-far", "mid-near"]}),
+            json!({"id": "top-tie", "name": "Top tie", "layer": "l3", "source_port": "n0:tt", "target_port": "n2:tt", "direction": "both", "status": "up", "supports": ["mid-z", "mid-a"]}),
+            json!({"id": "top-shallow", "name": "Top shallow", "layer": "l3", "source_port": "n0:ts", "target_port": "n3:ts", "direction": "both", "status": "up", "supports": ["mid-near", "p-z"]}),
+        ];
+        let mut ports = Vec::new();
+        for link in &links {
+            let id = link["id"].as_str().unwrap();
+            let source_port = link["source_port"].as_str().unwrap().to_owned();
+            let target_port = link["target_port"].as_str().unwrap().to_owned();
+            let source_node = source_port.split(':').next().unwrap().to_owned();
+            let target_node = target_port.split(':').next().unwrap().to_owned();
+            ports.push(
+                json!({"id": source_port, "node_id": source_node, "name": id, "status": "up"}),
+            );
+            ports.push(
+                json!({"id": target_port, "node_id": target_node, "name": id, "status": "up"}),
+            );
+        }
+        let analyze = |ordered_links: Vec<Value>| {
+            let scene = scene_from_value(json!({
+                "schema_version": "1.0",
+                "network_id": "incident-support-rank",
+                "name": "Incident support rank",
+                "nodes": [
+                    {"id": "n0", "name": "N0", "layers": ["physical", "l2", "l3"]},
+                    {"id": "n1", "name": "N1", "layers": ["physical", "l2", "l3"]},
+                    {"id": "n2", "name": "N2", "layers": ["physical", "l2", "l3"]},
+                    {"id": "n3", "name": "N3", "layers": ["physical", "l2", "l3"]}
+                ],
+                "ports": ports,
+                "links": ordered_links
+            }));
+            let analysis = IncidentAnalysis::compute(
+                &scene,
+                IncidentSource::Node("n0".to_owned()),
+                3,
+                IncidentDirection::Both,
+                LayerMask::from_bits(LayerMask::PHYSICAL_BIT),
+            )
+            .unwrap();
+            let chain = |id: &str| {
+                analysis
+                    .support_chain(scene.link_index(id).unwrap())
+                    .unwrap()
+                    .into_iter()
+                    .map(|link| scene.snapshot().links[link as usize].id.clone())
+                    .collect::<Vec<_>>()
+            };
+            (chain("top-near"), chain("top-tie"), chain("top-shallow"))
+        };
+
+        let forward = analyze(links.clone());
+        links.reverse();
+        let reversed = analyze(links);
         assert_eq!(forward, reversed);
-        assert_eq!(forward["p0"], (Some(1), Some(0)));
-        assert_eq!(forward["p1"], (Some(2), Some(0)));
-        assert_eq!(forward["shared"], (Some(1), Some(1)));
-        assert_eq!(forward["top"], (Some(1), Some(2)));
+        assert_eq!(
+            forward,
+            (
+                vec!["p-a", "mid-near", "top-near"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+                vec!["p-a", "mid-a", "top-tie"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+                vec!["p-z", "top-shallow"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+            )
+        );
+    }
+
+    #[test]
+    fn incident_support_chains_cover_operations_evpn_and_provider_candidates() {
+        let operations = operations_scene();
+        let physical_only = LayerMask::from_bits(LayerMask::PHYSICAL_BIT);
+        let phy_one = IncidentAnalysis::compute(
+            &operations,
+            IncidentSource::Link("phy-1".to_owned()),
+            1,
+            IncidentDirection::Both,
+            physical_only,
+        )
+        .unwrap();
+        let chain_ids = |scene: &Scene, analysis: &IncidentAnalysis, id: &str| {
+            analysis
+                .support_chain(scene.link_index(id).unwrap())
+                .unwrap()
+                .into_iter()
+                .map(|link| scene.snapshot().links[link as usize].id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            chain_ids(&operations, &phy_one, "l3-office-10"),
+            vec!["phy-1", "l2-vlan-10", "l3-office-10"]
+        );
+
+        let phy_two = IncidentAnalysis::compute(
+            &operations,
+            IncidentSource::Link("phy-2".to_owned()),
+            1,
+            IncidentDirection::Both,
+            physical_only,
+        )
+        .unwrap();
+        assert_eq!(
+            chain_ids(&operations, &phy_two, "vpn-100"),
+            vec!["phy-2", "vpn-100"]
+        );
+
+        let evpn = evpn_fabric_scene();
+        let evpn_analysis = IncidentAnalysis::compute(
+            &evpn,
+            IncidentSource::Link("dc-spine-a-leaf-a".to_owned()),
+            1,
+            IncidentDirection::Both,
+            physical_only,
+        )
+        .unwrap();
+        assert_eq!(
+            chain_ids(&evpn, &evpn_analysis, "dc-overlay-vtep-a"),
+            vec!["dc-spine-a-leaf-a", "dc-overlay-vtep-a"]
+        );
+        let overlay = evpn.link_index("dc-overlay-vtep-a").unwrap();
+        assert_eq!(
+            evpn.datacom().link(overlay).and_then(|facts| facts.vni),
+            Some(10010)
+        );
+        assert!(!evpn_analysis.has_support_basis(evpn.link_index("dc-keepalive").unwrap()));
+
+        let provider = provider_wan_scene();
+        let provider_analysis = IncidentAnalysis::compute(
+            &provider,
+            IncidentSource::Link("wan-phy-p1-p2".to_owned()),
+            1,
+            IncidentDirection::Both,
+            physical_only,
+        )
+        .unwrap();
+        assert_eq!(
+            chain_ids(&provider, &provider_analysis, "wan-lsp-pe"),
+            vec!["wan-phy-p1-p2", "wan-lsp-pe"]
+        );
+        let vpn = (0..provider.snapshot().links.len())
+            .map(|index| index as LinkIndex)
+            .find(|&index| {
+                provider
+                    .datacom()
+                    .link(index)
+                    .is_some_and(|facts| facts.kind.as_deref() == Some("vpn"))
+            })
+            .expect("provider VPN link exists");
+        assert_eq!(
+            provider_analysis.support_chain(vpn),
+            Some(vec![provider.link_index("wan-phy-p1-p2").unwrap(), vpn])
+        );
+        let bgp = provider.link_index("wan-bgp-pe").unwrap();
+        assert!(!provider_analysis.support_links.contains(&bgp));
+        assert!(!provider_analysis.has_support_basis(bgp));
+    }
+
+    #[test]
+    fn incident_node_paths_resolve_equal_distance_edges_by_link_then_node_id() {
+        let analyze = |reverse: bool| {
+            let link_order = if reverse {
+                vec![
+                    ("b-second", "n1", "t"),
+                    ("a-second", "n9", "t"),
+                    ("m2", "s", "n1"),
+                    ("m1", "s", "n9"),
+                    ("a-parallel", "s", "parallel"),
+                    ("z-parallel", "s", "parallel"),
+                ]
+            } else {
+                vec![
+                    ("z-parallel", "s", "parallel"),
+                    ("a-parallel", "s", "parallel"),
+                    ("m1", "s", "n9"),
+                    ("m2", "s", "n1"),
+                    ("a-second", "n9", "t"),
+                    ("b-second", "n1", "t"),
+                ]
+            };
+            let node_order = if reverse {
+                ["t", "parallel", "n1", "n9", "s"]
+            } else {
+                ["s", "n1", "n9", "t", "parallel"]
+            };
+            let nodes = node_order
+                .into_iter()
+                .map(|id| {
+                    json!({
+                        "id": id,
+                        "name": id.to_uppercase(),
+                        "tier": "unknown",
+                        "status": "up",
+                        "layers": ["physical"]
+                    })
+                })
+                .collect::<Vec<_>>();
+            let mut ports = Vec::new();
+            let mut links = Vec::new();
+            for (id, source, target) in link_order {
+                let source_port = format!("{id}:source");
+                let target_port = format!("{id}:target");
+                ports.push(json!({
+                    "id": source_port,
+                    "node_id": source,
+                    "name": "source",
+                    "status": "up"
+                }));
+                ports.push(json!({
+                    "id": target_port,
+                    "node_id": target,
+                    "name": "target",
+                    "status": "up"
+                }));
+                links.push(json!({
+                    "id": id,
+                    "name": id,
+                    "layer": "physical",
+                    "source_port": source_port,
+                    "target_port": target_port,
+                    "direction": "both",
+                    "status": "up"
+                }));
+            }
+            let scene = scene_from_value(json!({
+                "schema_version": "1.0",
+                "network_id": "incident-stable-path",
+                "name": "Incident stable path",
+                "nodes": nodes,
+                "ports": ports,
+                "links": links
+            }));
+            let analysis = IncidentAnalysis::compute(
+                &scene,
+                IncidentSource::Node("s".to_owned()),
+                2,
+                IncidentDirection::Both,
+                LayerMask::from_bits(LayerMask::PHYSICAL_BIT),
+            )
+            .unwrap();
+            let snapshot = scene.snapshot();
+            let path = analysis
+                .node_path(scene.node_index("t").unwrap())
+                .expect("target path exists");
+            let hops = path
+                .hops
+                .iter()
+                .map(|hop| {
+                    (
+                        snapshot.links[hop.link as usize].id.clone(),
+                        snapshot.nodes[hop.from_node as usize].id.clone(),
+                        snapshot.nodes[hop.to_node as usize].id.clone(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let parallel = analysis
+                .node_path(scene.node_index("parallel").unwrap())
+                .expect("parallel target path exists");
+            assert_eq!(parallel.hops.len(), 1);
+            let parallel_link = snapshot.links[parallel.hops[0].link as usize].id.clone();
+            (hops, parallel_link)
+        };
+
+        let forward = analyze(false);
+        let reversed = analyze(true);
+        assert_eq!(forward, reversed);
+        assert_eq!(
+            forward,
+            (
+                vec![
+                    ("m1".to_owned(), "s".to_owned(), "n9".to_owned()),
+                    ("a-second".to_owned(), "n9".to_owned(), "t".to_owned()),
+                ],
+                "a-parallel".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn incident_node_paths_cover_eight_hops_self_loops_and_layer_direction() {
+        let mut nodes = (0..9)
+            .map(|index| {
+                json!({
+                    "id": format!("n{index}"),
+                    "name": format!("N{index}"),
+                    "tier": "unknown",
+                    "status": "up",
+                    "layers": ["physical", "l2"]
+                })
+            })
+            .collect::<Vec<_>>();
+        nodes.reverse();
+        let mut link_order = (0..8)
+            .map(|index| {
+                (
+                    format!("l{index:02}"),
+                    format!("n{index}"),
+                    format!("n{}", index + 1),
+                    "physical",
+                    "forward",
+                )
+            })
+            .collect::<Vec<_>>();
+        link_order.push((
+            "a-l2-shortcut".to_owned(),
+            "n0".to_owned(),
+            "n2".to_owned(),
+            "l2",
+            "both",
+        ));
+        link_order.push((
+            "z-loop".to_owned(),
+            "n0".to_owned(),
+            "n0".to_owned(),
+            "physical",
+            "forward",
+        ));
+        let mut ports = Vec::new();
+        let mut links = Vec::new();
+        for (id, source, target, layer, direction) in link_order.into_iter().rev() {
+            let source_port = format!("{id}:source");
+            let target_port = format!("{id}:target");
+            ports.push(json!({
+                "id": source_port,
+                "node_id": source,
+                "name": "source",
+                "status": "up"
+            }));
+            ports.push(json!({
+                "id": target_port,
+                "node_id": target,
+                "name": "target",
+                "status": "up"
+            }));
+            links.push(json!({
+                "id": id,
+                "name": id,
+                "layer": layer,
+                "source_port": source_port,
+                "target_port": target_port,
+                "direction": direction,
+                "status": "up"
+            }));
+        }
+        let scene = scene_from_value(json!({
+            "schema_version": "1.0",
+            "network_id": "incident-eight-hop",
+            "name": "Incident eight hop",
+            "nodes": nodes,
+            "ports": ports,
+            "links": links
+        }));
+        let physical = LayerMask::from_bits(LayerMask::PHYSICAL_BIT);
+        let target = scene.node_index("n8").unwrap();
+        let seven = IncidentAnalysis::compute(
+            &scene,
+            IncidentSource::Node("n0".to_owned()),
+            7,
+            IncidentDirection::Downstream,
+            physical,
+        )
+        .unwrap();
+        assert_eq!(seven.node_distances[target as usize], None);
+        assert!(seven.node_path(target).is_none());
+
+        let eight = IncidentAnalysis::compute(
+            &scene,
+            IncidentSource::Node("n0".to_owned()),
+            8,
+            IncidentDirection::Downstream,
+            physical,
+        )
+        .unwrap();
+        assert_eq!(eight.node_distances[target as usize], Some(8));
+        let path = eight.node_path(target).unwrap();
+        assert_eq!(
+            path.hops
+                .iter()
+                .map(|hop| scene.snapshot().links[hop.link as usize].id.as_str())
+                .collect::<Vec<_>>(),
+            (0..8)
+                .map(|index| format!("l{index:02}"))
+                .collect::<Vec<_>>()
+        );
+        let source = scene.node_index("n0").unwrap();
+        assert!(eight.node_path(source).unwrap().hops.is_empty());
+        assert!(eight
+            .neighborhood_links
+            .iter()
+            .any(|&link| scene.snapshot().links[link as usize].id == "z-loop"));
+
+        let upstream = IncidentAnalysis::compute(
+            &scene,
+            IncidentSource::Node("n0".to_owned()),
+            8,
+            IncidentDirection::Upstream,
+            physical,
+        )
+        .unwrap();
+        assert_eq!(
+            upstream
+                .affected_links
+                .iter()
+                .map(|&link| scene.snapshot().links[link as usize].id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["z-loop"]
+        );
+        assert!(upstream
+            .node_path(scene.node_index("n1").unwrap())
+            .is_none());
+
+        let l2 = IncidentAnalysis::compute(
+            &scene,
+            IncidentSource::Node("n0".to_owned()),
+            1,
+            IncidentDirection::Both,
+            LayerMask::from_bits(LayerMask::L2_BIT),
+        )
+        .unwrap();
+        let shortcut = l2.node_path(scene.node_index("n2").unwrap()).unwrap();
+        assert_eq!(shortcut.hops.len(), 1);
+        assert_eq!(
+            scene.snapshot().links[shortcut.hops[0].link as usize].id,
+            "a-l2-shortcut"
+        );
+    }
+
+    #[test]
+    fn incident_paths_honor_planes_and_keep_control_sources_endpoint_only() {
+        let scene = branch_ha_scene();
+        let everything = LayerMask::from_bits(0b111);
+        let underlay = IncidentAnalysis::compute_filtered(
+            &scene,
+            IncidentSource::Node("n01".to_owned()),
+            1,
+            IncidentDirection::Both,
+            everything,
+            Some("underlay"),
+        )
+        .unwrap();
+        let target = scene.node_index("n03").unwrap();
+        let path = underlay.node_path(target).unwrap();
+        assert_eq!(path.hops.len(), 1);
+        assert_eq!(
+            scene.snapshot().links[path.hops[0].link as usize].id,
+            "br-l3-ar1-fw1"
+        );
+
+        let control_node = IncidentAnalysis::compute_filtered(
+            &scene,
+            IncidentSource::Node("n03".to_owned()),
+            8,
+            IncidentDirection::Both,
+            everything,
+            Some("control"),
+        )
+        .unwrap();
+        assert!(control_node.affected_links.is_empty());
+        assert!(control_node
+            .node_path(scene.node_index("n07").unwrap())
+            .is_none());
+
+        let control_source = IncidentAnalysis::compute_filtered(
+            &scene,
+            IncidentSource::Link("br-phy-fw-hb".to_owned()),
+            8,
+            IncidentDirection::Both,
+            everything,
+            Some("control"),
+        )
+        .unwrap();
+        assert!(control_source.source_control_only);
+        assert!(control_source
+            .node_path(scene.node_index("n03").unwrap())
+            .unwrap()
+            .hops
+            .is_empty());
+        assert!(control_source
+            .node_path(scene.node_index("n07").unwrap())
+            .unwrap()
+            .hops
+            .is_empty());
     }
 
     #[test]
@@ -3714,6 +4475,13 @@ mod tests {
         expected_control.sort_unstable();
         assert_eq!(control.label, "控制面");
         assert_eq!(control.count, 3);
+        assert_eq!(control.layer_counts, [1, 0, 2]);
+        assert_eq!(
+            control.count_for_layers(LayerMask::from_bits(
+                LayerMask::PHYSICAL_BIT | LayerMask::L3_BIT
+            )),
+            3
+        );
         assert_eq!(control.links, expected_control);
         assert!(datacom.unspecified_plane().is_none());
         assert_eq!(
@@ -3752,6 +4520,102 @@ mod tests {
         assert!(summary.datacom.device_types.is_empty());
         assert!(summary.datacom.levels.is_empty());
         assert!(summary.datacom.planes.is_empty());
+    }
+
+    #[test]
+    fn datacom_summary_keeps_node_domains_explicit_and_distinguishes_global_domain() {
+        let scene = scene_from_value(json!({
+            "schema_version": "1.0",
+            "network_id": "node-domains",
+            "name": "Node domains",
+            "nodes": [
+                {
+                    "id": "access-switch",
+                    "name": "Access switch",
+                    "status": "up",
+                    "layers": ["physical"],
+                    "extensions": {
+                        "cn.easytopo.datacom": {
+                            "device_type": "接入网 交换机"
+                        }
+                    }
+                },
+                {
+                    "id": "access-router",
+                    "name": "Access router",
+                    "status": "up",
+                    "layers": ["physical"],
+                    "extensions": {
+                        "cn.easytopo.datacom": {
+                            "device_type": "接入网 路由器"
+                        }
+                    }
+                },
+                {
+                    "id": "custom",
+                    "name": "Custom domain",
+                    "status": "up",
+                    "layers": ["physical"],
+                    "extensions": {
+                        "cn.easytopo.datacom": {
+                            "device_type": "核心网 路由器",
+                            "domain": "量子域"
+                        }
+                    }
+                },
+                {
+                    "id": "untyped",
+                    "name": "No inferred domain",
+                    "status": "up",
+                    "layers": ["physical"],
+                    "extensions": {
+                        "cn.easytopo.datacom": {
+                            "device_type": "router",
+                            "role": "core"
+                        }
+                    }
+                }
+            ],
+            "ports": [],
+            "links": [],
+            "extensions": {
+                "cn.easytopo.datacom": {
+                    "domain": "wan"
+                }
+            }
+        }));
+        let summary = NetworkSummary::from_scene(&scene);
+
+        assert_eq!(summary.datacom.domain.as_deref(), Some("wan"));
+        assert_eq!(summary.datacom.domain_label.as_deref(), Some("广域网"));
+        assert_eq!(
+            summary
+                .datacom
+                .domains
+                .iter()
+                .map(|bucket| {
+                    (
+                        bucket.key.as_str(),
+                        bucket.label.as_str(),
+                        bucket.count,
+                        bucket
+                            .nodes
+                            .iter()
+                            .map(|&node| scene.snapshot().nodes[node as usize].id.as_str())
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    "access_network",
+                    "接入网",
+                    2,
+                    vec!["access-switch", "access-router"],
+                ),
+                ("量子域", "量子域", 1, vec!["custom"]),
+            ]
+        );
     }
 
     #[test]
@@ -4451,6 +5315,32 @@ mod tests {
         assert_eq!(datacom.topology_label.as_deref(), Some("双归属"));
         assert_eq!(datacom.domain.as_deref(), Some("wan"));
         assert_eq!(datacom.domain_label.as_deref(), Some("广域网"));
+        let core = datacom
+            .domains
+            .iter()
+            .find(|bucket| bucket.key == "core_network")
+            .expect("provider WAN core network domain");
+        let access = datacom
+            .domains
+            .iter()
+            .find(|bucket| bucket.key == "access_network")
+            .expect("provider WAN access network domain");
+        assert_eq!((core.label.as_str(), core.count), ("核心网", 4));
+        assert_eq!((access.label.as_str(), access.count), ("接入网", 2));
+        let mut core_ids = core
+            .nodes
+            .iter()
+            .map(|&node| scene.snapshot().nodes[node as usize].id.as_str())
+            .collect::<Vec<_>>();
+        core_ids.sort_unstable();
+        assert_eq!(core_ids, vec!["w01", "w02", "w05", "w06"]);
+        let mut access_ids = access
+            .nodes
+            .iter()
+            .map(|&node| scene.snapshot().nodes[node as usize].id.as_str())
+            .collect::<Vec<_>>();
+        access_ids.sort_unstable();
+        assert_eq!(access_ids, vec!["w03", "w04"]);
         assert_eq!(
             datacom
                 .levels

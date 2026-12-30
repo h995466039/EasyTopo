@@ -664,8 +664,8 @@ pub(super) fn redundancy_state_value(
         mode.and_then(canonical_redundancy_mode),
     ) {
         (Some("active" | "standby"), Some("active_standby")) => redundancy_state_label(state),
-        (Some("active"), _) => "转发中/活跃".to_owned(),
-        (Some("standby"), _) => "待机/未转发".to_owned(),
+        (Some("active"), _) => "活跃".to_owned(),
+        (Some("standby"), _) => "待机".to_owned(),
         _ => redundancy_state_label(state),
     }
 }
@@ -935,8 +935,8 @@ pub(super) fn render_redundancy_card(
     rows.push(super::detail_kv("分组", card.group_id));
     rows.push(super::detail_kv("范围", card.scope));
     rows.push(super::detail_kv("协议", card.protocol));
-    rows.push(super::detail_kv("转发模式", card.mode));
-    rows.push(super::detail_kv("状态", card.state));
+    rows.push(super::detail_kv("冗余模式", card.mode));
+    rows.push(super::detail_kv("声明状态", card.state));
     rows.push(super::detail_kv("控制角色", card.control_role));
     if card.ambiguous {
         rows.push(super::muted_note(
@@ -1001,7 +1001,7 @@ mod tests {
         anomaly_counts, anomaly_row, anomaly_rows, classification_view, datacom_issue_rows,
         escape_control_chars, link_fact_rows, node_fact_rows, port_fact_rows, rate_label,
         redundancy_card_page, redundancy_cards, redundancy_instance_count,
-        redundancy_partner_count, AnomalyRow,
+        redundancy_partner_count, redundancy_state_value, AnomalyRow,
     };
     use crate::analysis::{FocusTarget, NetworkSummary};
     use crate::icons::Icon;
@@ -1219,15 +1219,115 @@ mod tests {
     #[test]
     fn mlag_both_members_are_active_active_and_point_to_each_other() {
         let scene = fixture_scene("evpn-fabric.topo.json");
-        for (id, partner) in [("e05", "e06"), ("e06", "e05")] {
+        for (id, partner, control_role) in [("e05", "e06", "主控"), ("e06", "e05", "备控")] {
             let cards = redundancy_cards(&scene, scene.node_index(id).unwrap());
             assert_eq!(cards.len(), 1);
             assert_eq!(cards[0].mode, "双活");
-            assert_eq!(cards[0].state, "转发中/活跃");
+            assert_eq!(cards[0].state, "活跃");
             assert_ne!(cards[0].state, "主用");
             assert_ne!(cards[0].state, "备用");
+            assert_eq!(cards[0].control_role, control_role);
             assert_eq!(cards[0].partners[0].id, partner);
         }
+    }
+
+    #[test]
+    fn declared_states_for_other_modes_do_not_claim_forwarding() {
+        let scene = scene_from_value(json!({
+            "schema_version": "1.0",
+            "network_id": "declared-redundancy-states",
+            "name": "Declared redundancy states",
+            "nodes": [
+                {
+                    "id": "stack",
+                    "name": "Stack",
+                    "layers": ["physical"],
+                    "extensions": {
+                        "cn.easytopo.datacom": {
+                            "redundancy": [{
+                                "group_id": "stack",
+                                "protocol": "Stack",
+                                "mode": "stack",
+                                "state": "active",
+                                "control_role": "primary"
+                            }]
+                        }
+                    }
+                },
+                {
+                    "id": "cluster",
+                    "name": "Cluster",
+                    "layers": ["physical"],
+                    "extensions": {
+                        "cn.easytopo.datacom": {
+                            "redundancy": [{
+                                "group_id": "cluster",
+                                "protocol": "Cluster",
+                                "mode": "cluster",
+                                "state": "standby",
+                                "control_role": "secondary"
+                            }]
+                        }
+                    }
+                },
+                {
+                    "id": "unknown",
+                    "name": "Unknown",
+                    "layers": ["physical"],
+                    "extensions": {
+                        "cn.easytopo.datacom": {
+                            "redundancy": [{
+                                "group_id": "unknown",
+                                "state": "active"
+                            }]
+                        }
+                    }
+                }
+            ],
+            "ports": [],
+            "links": []
+        }));
+        let stack = redundancy_cards(&scene, scene.node_index("stack").unwrap());
+        assert_eq!(stack[0].mode, "堆叠");
+        assert_eq!(stack[0].state, "活跃");
+        assert_eq!(stack[0].control_role, "主控");
+        let cluster = redundancy_cards(&scene, scene.node_index("cluster").unwrap());
+        assert_eq!(cluster[0].mode, "集群");
+        assert_eq!(cluster[0].state, "待机");
+        assert_eq!(cluster[0].control_role, "备控");
+        let unknown = redundancy_cards(&scene, scene.node_index("unknown").unwrap());
+        assert_eq!(unknown[0].mode, "未知");
+        assert_eq!(unknown[0].state, "活跃");
+        for card in [&stack[0], &cluster[0], &unknown[0]] {
+            assert!(!card.state.contains("转发"));
+            assert!(!card.state.contains("主用"));
+            assert!(!card.state.contains("备用"));
+        }
+        assert_eq!(
+            redundancy_state_value(Some("active"), Some("active_active"), false),
+            "活跃"
+        );
+        assert_eq!(
+            redundancy_state_value(Some("standby"), Some("active_active"), false),
+            "待机"
+        );
+        assert_eq!(
+            redundancy_state_value(Some("active"), Some("active_standby"), false),
+            "主用"
+        );
+        assert_eq!(
+            redundancy_state_value(Some("standby"), Some("active_standby"), false),
+            "备用"
+        );
+        assert_eq!(redundancy_state_value(Some("active"), None, false), "活跃");
+        assert_eq!(
+            redundancy_state_value(Some("standby"), Some("unknown"), false),
+            "待机"
+        );
+        assert_eq!(
+            redundancy_state_value(Some("standby"), Some("active_active"), true),
+            "standby · 待核"
+        );
     }
 
     #[test]

@@ -44,10 +44,8 @@ impl Pipeline {
 
     pub fn draw(
         &mut self,
-        handle: &raster::Handle,
-        filter_method: raster::FilterMethod,
+        image: &raster::Image,
         bounds: Rectangle,
-        opacity: f32,
         pixels: &mut tiny_skia::PixmapMut<'_>,
         transform: tiny_skia::Transform,
         clip_mask: Option<&tiny_skia::Mask>,
@@ -55,23 +53,41 @@ impl Pipeline {
     ) {
         let mut cache = self.cache.borrow_mut();
 
-        let Ok(image) = cache.allocate(handle) else {
+        let Ok(allocation) = cache.allocate(&image.handle) else {
             return;
         };
 
-        let width_scale = bounds.width / image.pixmap.width() as f32;
-        let height_scale = bounds.height / image.pixmap.height() as f32;
+        if image.snap
+            && allocation.opaque
+            && image.opacity == 1.0
+            && image.filter_method == raster::FilterMethod::Nearest
+            && try_draw_snapped_nearest_opaque(
+                allocation.pixmap,
+                pixels,
+                bounds,
+                transform,
+                clip_mask,
+                clip_bounds,
+            )
+        {
+            return;
+        }
+
+        let width_scale = bounds.width / allocation.pixmap.width() as f32;
+        let height_scale = bounds.height / allocation.pixmap.height() as f32;
 
         let transform = transform.pre_scale(width_scale, height_scale);
-        let x = (bounds.x / width_scale) as i32;
-        let y = (bounds.y / height_scale) as i32;
+        let origin_x = bounds.x / width_scale;
+        let origin_y = bounds.y / height_scale;
+        let x = origin_x as i32;
+        let y = origin_y as i32;
 
-        if image.opaque && opacity == 1.0 {
+        if allocation.opaque && image.opacity == 1.0 {
             if try_copy_opaque(
-                image.pixmap,
+                allocation.pixmap,
                 pixels,
-                x,
-                y,
+                origin_x,
+                origin_y,
                 transform,
                 clip_mask,
                 clip_bounds,
@@ -79,9 +95,9 @@ impl Pipeline {
                 return;
             }
 
-            if filter_method == raster::FilterMethod::Nearest
+            if image.filter_method == raster::FilterMethod::Nearest
                 && try_scale_nearest_opaque(
-                    image.pixmap,
+                    allocation.pixmap,
                     pixels,
                     x,
                     y,
@@ -94,7 +110,7 @@ impl Pipeline {
             }
         }
 
-        let quality = match filter_method {
+        let quality = match image.filter_method {
             raster::FilterMethod::Linear => tiny_skia::FilterQuality::Bilinear,
             raster::FilterMethod::Nearest => tiny_skia::FilterQuality::Nearest,
         };
@@ -102,10 +118,10 @@ impl Pipeline {
         pixels.draw_pixmap(
             x,
             y,
-            image.pixmap,
+            allocation.pixmap,
             &tiny_skia::PixmapPaint {
                 quality,
-                opacity,
+                opacity: image.opacity,
                 ..Default::default()
             },
             transform,
@@ -212,55 +228,77 @@ struct Entry {
     opaque: bool,
 }
 
-fn try_copy_opaque(
+fn try_draw_snapped_nearest_opaque(
     source: tiny_skia::PixmapRef<'_>,
     pixels: &mut tiny_skia::PixmapMut<'_>,
-    x: i32,
-    y: i32,
+    bounds: Rectangle,
     transform: tiny_skia::Transform,
     clip_mask: Option<&tiny_skia::Mask>,
     clip_bounds: Rectangle,
 ) -> bool {
-    if transform.sx != 1.0
-        || transform.sy != 1.0
-        || transform.kx != 0.0
-        || transform.ky != 0.0
+    let Some((left, top, right, bottom)) =
+        snapped_device_bounds(bounds, transform)
+    else {
+        return false;
+    };
+
+    let Some(target_width) = right.checked_sub(left) else {
+        return false;
+    };
+    let Some(target_height) = bottom.checked_sub(top) else {
+        return false;
+    };
+
+    if target_width <= 0 || target_height <= 0 {
+        return true;
+    }
+
+    if clip_mask.is_none()
+        && !snapped_bounds_within_clip(left, top, right, bottom, clip_bounds)
     {
         return false;
     }
 
-    let Some(translation_x) = exact_integer(transform.tx) else {
-        return false;
-    };
-    let Some(translation_y) = exact_integer(transform.ty) else {
-        return false;
-    };
-    let Some(x) = exact_integer(x as f32) else {
-        return false;
-    };
-    let Some(y) = exact_integer(y as f32) else {
-        return false;
-    };
-    if x < 0 || y < 0 {
-        return false;
+    if target_width == source.width() as i32
+        && target_height == source.height() as i32
+    {
+        return try_copy_opaque(
+            source,
+            pixels,
+            0.0,
+            0.0,
+            tiny_skia::Transform::from_translate(left as f32, top as f32),
+            clip_mask,
+            clip_bounds,
+        );
     }
-    let Some(destination_left) = x.checked_add(translation_x) else {
-        return false;
-    };
-    let Some(destination_top) = y.checked_add(translation_y) else {
-        return false;
-    };
 
-    let destination_left = i64::from(destination_left);
-    let destination_top = i64::from(destination_top);
-    let destination_right = destination_left + i64::from(source.width());
-    let destination_bottom = destination_top + i64::from(source.height());
-    let coordinate_limit = EXACT_RASTER_COORD_LIMIT as i64;
+    try_scale_snapped_nearest_opaque(
+        source,
+        pixels,
+        left,
+        top,
+        target_width,
+        target_height,
+        clip_mask,
+        clip_bounds,
+    )
+}
 
-    if destination_left < 0
-        || destination_top < 0
-        || destination_right > coordinate_limit
-        || destination_bottom > coordinate_limit
+fn try_scale_snapped_nearest_opaque(
+    source: tiny_skia::PixmapRef<'_>,
+    pixels: &mut tiny_skia::PixmapMut<'_>,
+    left: i32,
+    top: i32,
+    target_width: i32,
+    target_height: i32,
+    clip_mask: Option<&tiny_skia::Mask>,
+    clip_bounds: Rectangle,
+) -> bool {
+    // tiny-skia tiles larger destinations and shifts both the path and pattern
+    // coordinates per tile, which can change their floating-point rounding.
+    if pixels.width() > MAX_DRAW_TILER_DIMENSION
+        || pixels.height() > MAX_DRAW_TILER_DIMENSION
     {
         return false;
     }
@@ -282,6 +320,205 @@ fn try_copy_opaque(
         }
     };
 
+    let original_left = i64::from(left);
+    let original_top = i64::from(top);
+    let original_right = original_left + i64::from(target_width);
+    let original_bottom = original_top + i64::from(target_height);
+    let mut render_left = original_left.max(0);
+    let mut render_top = original_top.max(0);
+    let mut render_right = original_right.min(i64::from(pixels.width()));
+    let mut render_bottom = original_bottom.min(i64::from(pixels.height()));
+
+    if let Some((clip_left, clip_top, clip_right, clip_bottom)) = clip {
+        render_left = render_left.max(clip_left);
+        render_top = render_top.max(clip_top);
+        render_right = render_right.min(clip_right);
+        render_bottom = render_bottom.min(clip_bottom);
+    }
+
+    if render_left >= render_right || render_top >= render_bottom {
+        return true;
+    }
+
+    let render_left = render_left as usize;
+    let render_top = render_top as usize;
+    let render_right = render_right as usize;
+    let render_bottom = render_bottom as usize;
+    let column_map =
+        nearest_column_map(render_left, render_right, |destination_x| {
+            snapped_nearest_index(
+                destination_x,
+                left,
+                target_width,
+                source.width(),
+            )
+        });
+
+    draw_nearest_pixels(
+        source,
+        pixels,
+        render_left,
+        render_top,
+        render_bottom,
+        &column_map,
+        |destination_y| {
+            snapped_nearest_index(
+                destination_y,
+                top,
+                target_height,
+                source.height(),
+            )
+        },
+    );
+
+    true
+}
+
+fn snapped_nearest_index(
+    destination: usize,
+    target_start: i32,
+    target_size: i32,
+    source_size: u32,
+) -> usize {
+    let offset = (destination as i64 - i64::from(target_start)) as u64;
+    let numerator = (2 * offset + 1) * u64::from(source_size);
+    (numerator / (2 * target_size as u64)) as usize
+}
+
+fn snapped_device_bounds(
+    bounds: Rectangle,
+    transform: tiny_skia::Transform,
+) -> Option<(i32, i32, i32, i32)> {
+    if !bounds.x.is_finite()
+        || !bounds.y.is_finite()
+        || !bounds.width.is_finite()
+        || !bounds.height.is_finite()
+        || bounds.width <= 0.0
+        || bounds.height <= 0.0
+        || !transform.is_finite()
+        || transform.sx <= 0.0
+        || transform.sy <= 0.0
+        || transform.kx != 0.0
+        || transform.ky != 0.0
+    {
+        return None;
+    }
+
+    let mut top_left = tiny_skia::Point::from_xy(bounds.x, bounds.y);
+    let mut bottom_right = tiny_skia::Point::from_xy(
+        bounds.x + bounds.width,
+        bounds.y + bounds.height,
+    );
+    transform.map_point(&mut top_left);
+    transform.map_point(&mut bottom_right);
+
+    Some((
+        snapped_device_edge(top_left.x)?,
+        snapped_device_edge(top_left.y)?,
+        snapped_device_edge(bottom_right.x)?,
+        snapped_device_edge(bottom_right.y)?,
+    ))
+}
+
+fn snapped_device_edge(value: f32) -> Option<i32> {
+    if !value.is_finite() || value.abs() > EXACT_RASTER_COORD_LIMIT {
+        return None;
+    }
+
+    Some(value.round() as i32)
+}
+
+fn snapped_bounds_within_clip(
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    clip_bounds: Rectangle,
+) -> bool {
+    if clip_bounds == Rectangle::INFINITE {
+        return true;
+    }
+
+    let clip_right = clip_bounds.x + clip_bounds.width;
+    let clip_bottom = clip_bounds.y + clip_bounds.height;
+
+    left as f32 >= clip_bounds.x
+        && top as f32 >= clip_bounds.y
+        && right as f32 <= clip_right
+        && bottom as f32 <= clip_bottom
+}
+
+fn try_copy_opaque(
+    source: tiny_skia::PixmapRef<'_>,
+    pixels: &mut tiny_skia::PixmapMut<'_>,
+    x: f32,
+    y: f32,
+    transform: tiny_skia::Transform,
+    clip_mask: Option<&tiny_skia::Mask>,
+    clip_bounds: Rectangle,
+) -> bool {
+    if !transform.is_finite()
+        || transform.sx != 1.0
+        || transform.sy != 1.0
+        || transform.kx != 0.0
+        || transform.ky != 0.0
+    {
+        return false;
+    }
+
+    let Some(translation_x) = exact_integer(transform.tx) else {
+        return false;
+    };
+    let Some(translation_y) = exact_integer(transform.ty) else {
+        return false;
+    };
+    // Check the uncast source origin so fractional bounds cannot be
+    // truncated into this exact-integer path.
+    let Some(x) = exact_integer(x) else {
+        return false;
+    };
+    let Some(y) = exact_integer(y) else {
+        return false;
+    };
+    let Some(destination_left) = x.checked_add(translation_x) else {
+        return false;
+    };
+    let Some(destination_top) = y.checked_add(translation_y) else {
+        return false;
+    };
+
+    let destination_left = i64::from(destination_left);
+    let destination_top = i64::from(destination_top);
+    let destination_right = destination_left + i64::from(source.width());
+    let destination_bottom = destination_top + i64::from(source.height());
+    let coordinate_limit = EXACT_RASTER_COORD_LIMIT as i64;
+
+    if destination_left.abs() > coordinate_limit
+        || destination_top.abs() > coordinate_limit
+        || destination_right.abs() > coordinate_limit
+        || destination_bottom.abs() > coordinate_limit
+    {
+        return false;
+    }
+
+    let clip = match clip_mask {
+        None => None,
+        Some(mask) => {
+            if mask.width() != pixels.width()
+                || mask.height() != pixels.height()
+            {
+                return false;
+            }
+
+            let Some(clip) = integer_clip_rect(mask, clip_bounds) else {
+                return false;
+            };
+
+            Some(clip)
+        }
+    };
+
+    // Intersect the source, destination, and clip as half-open rectangles.
     let mut left = destination_left.max(0);
     let mut top = destination_top.max(0);
     let mut right = destination_right.min(i64::from(pixels.width()));
@@ -455,28 +692,62 @@ fn try_scale_nearest_opaque(
     let top = top as usize;
     let right = right as usize;
     let bottom = bottom as usize;
-    let destination_width = pixels.width() as usize;
-    let source_width = source.width() as usize;
-    let mut column_map = Vec::with_capacity(right - left);
-
-    for destination_x in left..right {
+    let column_map = nearest_column_map(left, right, |destination_x| {
         let seed_x = destination_x as f32 + 0.5;
         let seed_y = top as f32 + 0.5;
         let source_x = seed_x * inverse.sx + (seed_y * inverse.kx + inverse.tx);
         let source_x = source_x.max(0.0).min(source_max_x).trunc() as u32;
-        column_map.push(source_x as usize);
-    }
+        source_x as usize
+    });
 
+    draw_nearest_pixels(
+        source,
+        pixels,
+        left,
+        top,
+        bottom,
+        &column_map,
+        |destination_y| {
+            let seed_x = left as f32 + 0.5;
+            let seed_y = destination_y as f32 + 0.5;
+            let source_y =
+                seed_x * inverse.ky + (seed_y * inverse.sy + inverse.ty);
+            let source_y = source_y.max(0.0).min(source_max_y).trunc() as u32;
+            source_y as usize
+        },
+    );
+
+    true
+}
+
+fn nearest_column_map(
+    left: usize,
+    right: usize,
+    source_x: impl FnMut(usize) -> usize,
+) -> Vec<usize> {
+    let mut column_map = Vec::with_capacity(right - left);
+    column_map.extend((left..right).map(source_x));
+    column_map
+}
+
+fn draw_nearest_pixels(
+    source: tiny_skia::PixmapRef<'_>,
+    pixels: &mut tiny_skia::PixmapMut<'_>,
+    left: usize,
+    top: usize,
+    bottom: usize,
+    column_map: &[usize],
+    mut source_y_for_destination: impl FnMut(usize) -> usize,
+) {
+    let destination_width = pixels.width() as usize;
+    let source_width = source.width() as usize;
     let source_pixels = source.pixels();
     let destination_pixels = pixels.pixels_mut();
     let mut previous_source_y = None;
     let mut previous_destination_row = 0;
 
     for destination_y in top..bottom {
-        let seed_x = left as f32 + 0.5;
-        let seed_y = destination_y as f32 + 0.5;
-        let source_y = seed_x * inverse.ky + (seed_y * inverse.sy + inverse.ty);
-        let source_y = source_y.max(0.0).min(source_max_y).trunc() as u32;
+        let source_y = source_y_for_destination(destination_y);
         let destination_start = destination_y * destination_width + left;
 
         if previous_source_y == Some(source_y) {
@@ -488,11 +759,11 @@ fn try_scale_nearest_opaque(
         } else {
             let destination_row = &mut destination_pixels
                 [destination_start..destination_start + column_map.len()];
-            let source_row = &source_pixels[source_y as usize * source_width
-                ..(source_y as usize + 1) * source_width];
+            let source_row = &source_pixels
+                [source_y * source_width..(source_y + 1) * source_width];
 
             for (destination_pixel, source_x) in
-                destination_row.iter_mut().zip(&column_map)
+                destination_row.iter_mut().zip(column_map)
             {
                 *destination_pixel = source_row[*source_x];
             }
@@ -501,8 +772,6 @@ fn try_scale_nearest_opaque(
             previous_destination_row = destination_start;
         }
     }
-
-    true
 }
 
 fn raster_edge_coordinate(value: f32) -> Option<i32> {
@@ -595,6 +864,24 @@ mod tests {
         source
     }
 
+    fn coordinate_source_pixel(x: u32, y: u32) -> [u8; 4] {
+        [x as u8, y as u8, x as u8, u8::MAX]
+    }
+
+    fn coordinate_source(width: u32, height: u32) -> Vec<u8> {
+        assert!(width <= 256 && height <= 256);
+
+        let mut source = Vec::with_capacity((width * height * 4) as usize);
+
+        for y in 0..height {
+            for x in 0..width {
+                source.extend(coordinate_source_pixel(x, y));
+            }
+        }
+
+        source
+    }
+
     fn translucent_source(width: u32, height: u32) -> Vec<u8> {
         let mut source = Vec::with_capacity((width * height * 4) as usize);
 
@@ -625,6 +912,11 @@ mod tests {
         }
 
         bytes
+    }
+
+    fn pixel_at(pixels: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+        let offset = ((y * width + x) * 4) as usize;
+        pixels[offset..offset + 4].try_into().unwrap()
     }
 
     fn premultiplied_source(source: &[u8]) -> Vec<u32> {
@@ -739,11 +1031,12 @@ mod tests {
         )
         .unwrap();
 
+        let image = raster::Image::new(handle)
+            .filter_method(filter_method)
+            .opacity(opacity);
         pipeline.draw(
-            &handle,
-            filter_method,
+            &image,
             bounds,
-            opacity,
             &mut target,
             transform,
             clip.map(|(mask, _)| mask),
@@ -856,8 +1149,8 @@ mod tests {
         assert!(try_copy_opaque(
             source_ref,
             &mut target,
-            1,
-            2,
+            1.0,
+            2.0,
             tiny_skia::Transform::identity(),
             None,
             Rectangle::INFINITE,
@@ -894,6 +1187,178 @@ mod tests {
             None,
             raster::FilterMethod::Linear,
         );
+    }
+
+    #[test]
+    fn opaque_negative_integer_origin_uses_half_open_copy() {
+        let source = opaque_source(3, 2);
+        let bounds =
+            Rectangle::new(Point::new(-1.0, -1.0), Size::new(3.0, 2.0));
+        let source_pixels = premultiplied_source(&source);
+        let source_bytes: &[u8] = bytemuck::cast_slice(&source_pixels);
+        let mut expected = destination(5, 5);
+
+        for y in 0..1 {
+            for x in 0..2 {
+                let source_start = ((y + 1) * 3 + (x + 1)) * 4;
+                let destination_start = (y * 5 + x) * 4;
+                expected[destination_start..destination_start + 4]
+                    .copy_from_slice(
+                        &source_bytes[source_start..source_start + 4],
+                    );
+            }
+        }
+
+        let handle = image::Handle::from_rgba(3, 2, source);
+        let mut pipeline = Pipeline::new();
+        let mut actual = destination(5, 5);
+        let mut target = tiny_skia::PixmapMut::from_bytes(
+            bytemuck::cast_slice_mut(&mut actual),
+            5,
+            5,
+        )
+        .unwrap();
+
+        let image = raster::Image::new(handle)
+            .filter_method(raster::FilterMethod::Nearest);
+        pipeline.draw(
+            &image,
+            bounds,
+            &mut target,
+            tiny_skia::Transform::identity(),
+            None,
+            Rectangle::INFINITE,
+        );
+
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn opaque_negative_origin_keeps_exclusive_bottom_edge() {
+        let source = opaque_source(256, 256);
+        let destination_width = 904;
+        let destination_height = 820;
+        let bounds =
+            Rectangle::new(Point::new(428.0, -50.0), Size::new(256.0, 256.0));
+        let clip_bounds =
+            Rectangle::new(Point::new(232.0, 52.0), Size::new(672.0, 768.0));
+        let clip_mask =
+            reference_mask(destination_width, destination_height, clip_bounds);
+        let before = destination(destination_width, destination_height);
+        let handle = image::Handle::from_rgba(256, 256, source.clone());
+        let mut pipeline = Pipeline::new();
+        let mut actual = before.clone();
+        let mut target = tiny_skia::PixmapMut::from_bytes(
+            bytemuck::cast_slice_mut(&mut actual),
+            destination_width,
+            destination_height,
+        )
+        .unwrap();
+
+        let image = raster::Image::new(handle)
+            .filter_method(raster::FilterMethod::Linear);
+        pipeline.draw(
+            &image,
+            bounds,
+            &mut target,
+            tiny_skia::Transform::identity(),
+            Some(&clip_mask),
+            clip_bounds,
+        );
+
+        let source_pixels = premultiplied_source(&source);
+        let source_bytes: &[u8] = bytemuck::cast_slice(&source_pixels);
+        let row_start = |row: u32| (row * destination_width * 4) as usize;
+        let source_row_start = |row: u32| (row * 256 * 4) as usize;
+        let column_start = 428 * 4;
+        let row_width = 256 * 4;
+
+        let above_clip = row_start(51) + column_start;
+        assert!(
+            actual[above_clip..above_clip + row_width]
+                == before[above_clip..above_clip + row_width],
+            "pixels above the clip must remain unchanged"
+        );
+
+        let first_visible = row_start(52) + column_start;
+        let source_first_visible = source_row_start(102);
+        assert!(
+            actual[first_visible..first_visible + row_width]
+                == source_bytes
+                    [source_first_visible..source_first_visible + row_width],
+            "the first clipped row must sample source row 102"
+        );
+
+        let last_visible = row_start(205) + column_start;
+        let source_last_visible = source_row_start(255);
+        assert!(
+            actual[last_visible..last_visible + row_width]
+                == source_bytes
+                    [source_last_visible..source_last_visible + row_width],
+            "the last visible row must sample source row 255"
+        );
+
+        let exclusive_bottom = row_start(206) + column_start;
+        assert!(
+            actual[exclusive_bottom..exclusive_bottom + row_width]
+                == before[exclusive_bottom..exclusive_bottom + row_width],
+            "the half-open bottom edge must not overwrite y = 206"
+        );
+    }
+
+    #[test]
+    fn opaque_integer_translation_allows_negative_destination() {
+        let source = opaque_source(4, 4);
+        let premultiplied = premultiplied_source(&source);
+        let source_bytes: &[u8] = bytemuck::cast_slice(&premultiplied);
+        let source_ref =
+            tiny_skia::PixmapRef::from_bytes(source_bytes, 4, 4).unwrap();
+        let before = destination(6, 6);
+        let mut actual = before.clone();
+        let mut target = tiny_skia::PixmapMut::from_bytes(
+            bytemuck::cast_slice_mut(&mut actual),
+            6,
+            6,
+        )
+        .unwrap();
+
+        assert!(try_copy_opaque(
+            source_ref,
+            &mut target,
+            2.0,
+            2.0,
+            tiny_skia::Transform::from_translate(-4.0, -3.0),
+            None,
+            Rectangle::INFINITE,
+        ));
+
+        for row in 0..3 {
+            let destination_start = (row * 6) * 4;
+            let source_start = ((row + 1) * 4 + 2) * 4;
+            assert!(
+                actual[destination_start..destination_start + 8]
+                    == source_bytes[source_start..source_start + 8],
+                "translated pixels must match the source"
+            );
+        }
+
+        for row in 0..3 {
+            let right_edge = (row * 6 + 2) * 4;
+            assert!(
+                actual[right_edge..right_edge + 4]
+                    == before[right_edge..right_edge + 4],
+                "the half-open right edge must remain unchanged"
+            );
+        }
+
+        for column in 0..2 {
+            let bottom_edge = (3 * 6 + column) * 4;
+            assert!(
+                actual[bottom_edge..bottom_edge + 4]
+                    == before[bottom_edge..bottom_edge + 4],
+                "the half-open bottom edge must remain unchanged"
+            );
+        }
     }
 
     #[test]
@@ -1179,7 +1644,7 @@ mod tests {
             &opaque_source(3, 2),
             5,
             5,
-            Rectangle::new(Point::new(-1.0, -1.0), Size::new(3.0, 2.0)),
+            Rectangle::new(Point::new(-1.5, -0.5), Size::new(3.0, 2.0)),
             1.0,
             tiny_skia::Transform::identity(),
             None,
@@ -1313,9 +1778,17 @@ mod tests {
         )
         .unwrap();
         let transforms = [
+            tiny_skia::Transform::from_scale(0.0, 1.0),
+            tiny_skia::Transform::from_scale(-1.0, 1.0),
             tiny_skia::Transform::from_scale(1.01, 1.0),
             tiny_skia::Transform::from_translate(0.5, 0.0),
+            tiny_skia::Transform::from_translate(f32::NAN, 0.0),
+            tiny_skia::Transform::from_translate(
+                EXACT_RASTER_COORD_LIMIT + 1.0,
+                0.0,
+            ),
             tiny_skia::Transform::from_skew(0.1, 0.0),
+            tiny_skia::Transform::from_rotate(10.0),
         ];
 
         for transform in transforms {
@@ -1330,8 +1803,98 @@ mod tests {
             assert!(!try_copy_opaque(
                 source,
                 &mut target,
-                0,
-                0,
+                0.0,
+                0.0,
+                transform,
+                None,
+                Rectangle::INFINITE,
+            ));
+        }
+
+        for (x, y) in [
+            (-0.5, 0.0),
+            (0.5, 0.0),
+            (0.0, -0.5),
+            (0.0, 0.5),
+            (EXACT_RASTER_COORD_LIMIT + 1.0, 0.0),
+            (0.0, -(EXACT_RASTER_COORD_LIMIT + 1.0)),
+        ] {
+            let mut pixels = destination(5, 5);
+            let mut target = tiny_skia::PixmapMut::from_bytes(
+                bytemuck::cast_slice_mut(&mut pixels),
+                5,
+                5,
+            )
+            .unwrap();
+
+            assert!(!try_copy_opaque(
+                source,
+                &mut target,
+                x,
+                y,
+                tiny_skia::Transform::identity(),
+                None,
+                Rectangle::INFINITE,
+            ));
+        }
+
+        for (x, y) in [
+            (-EXACT_RASTER_COORD_LIMIT, 0.0),
+            (EXACT_RASTER_COORD_LIMIT - 2.0, 0.0),
+            (0.0, -EXACT_RASTER_COORD_LIMIT),
+            (0.0, EXACT_RASTER_COORD_LIMIT - 2.0),
+        ] {
+            let before = destination(5, 5);
+            let mut pixels = before.clone();
+            let mut target = tiny_skia::PixmapMut::from_bytes(
+                bytemuck::cast_slice_mut(&mut pixels),
+                5,
+                5,
+            )
+            .unwrap();
+
+            assert!(try_copy_opaque(
+                source,
+                &mut target,
+                x,
+                y,
+                tiny_skia::Transform::identity(),
+                None,
+                Rectangle::INFINITE,
+            ));
+            assert_eq!(pixels, before);
+        }
+
+        for (x, transform) in [
+            (
+                EXACT_RASTER_COORD_LIMIT - 1.0,
+                tiny_skia::Transform::identity(),
+            ),
+            (
+                -EXACT_RASTER_COORD_LIMIT,
+                tiny_skia::Transform::from_translate(-1.0, 0.0),
+            ),
+            (
+                EXACT_RASTER_COORD_LIMIT,
+                tiny_skia::Transform::from_translate(
+                    EXACT_RASTER_COORD_LIMIT,
+                    0.0,
+                ),
+            ),
+        ] {
+            let mut pixels = destination(5, 5);
+            let mut target = tiny_skia::PixmapMut::from_bytes(
+                bytemuck::cast_slice_mut(&mut pixels),
+                5,
+                5,
+            )
+            .unwrap();
+
+            assert!(!try_copy_opaque(
+                source,
+                &mut target,
+                x,
+                0.0,
                 transform,
                 None,
                 Rectangle::INFINITE,
@@ -1351,8 +1914,8 @@ mod tests {
         assert!(!try_copy_opaque(
             source,
             &mut target,
-            0,
-            0,
+            0.0,
+            0.0,
             tiny_skia::Transform::identity(),
             Some(&fractional_mask),
             fractional_bounds,
@@ -1369,11 +1932,582 @@ mod tests {
         assert!(!try_copy_opaque(
             source,
             &mut target,
-            0,
-            0,
+            0.0,
+            0.0,
             tiny_skia::Transform::identity(),
             Some(&wrong_size_mask),
             fractional_bounds,
         ));
+    }
+
+    fn run_pipeline(
+        source_width: u32,
+        source_height: u32,
+        source: &[u8],
+        destination_width: u32,
+        destination_height: u32,
+        bounds: Rectangle,
+        opacity: f32,
+        transform: tiny_skia::Transform,
+        clip: Option<(&tiny_skia::Mask, Rectangle)>,
+        filter_method: raster::FilterMethod,
+        snap: bool,
+    ) -> Vec<u8> {
+        let handle = image::Handle::from_rgba(
+            source_width,
+            source_height,
+            source.to_vec(),
+        );
+        let mut pipeline = Pipeline::new();
+        let mut pixels = destination(destination_width, destination_height);
+        let mut target = tiny_skia::PixmapMut::from_bytes(
+            bytemuck::cast_slice_mut(&mut pixels),
+            destination_width,
+            destination_height,
+        )
+        .unwrap();
+
+        let image = raster::Image::new(handle)
+            .filter_method(filter_method)
+            .opacity(opacity)
+            .snap(snap);
+        pipeline.draw(
+            &image,
+            bounds,
+            &mut target,
+            transform,
+            clip.map(|(mask, _)| mask),
+            clip.map(|(_, bounds)| bounds)
+                .unwrap_or(Rectangle::INFINITE),
+        );
+
+        pixels
+    }
+
+    fn snapped_reference_draw(
+        source: &[u8],
+        source_width: u32,
+        source_height: u32,
+        destination_width: u32,
+        destination_height: u32,
+        bounds: (i32, i32, i32, i32),
+        clip: Option<(i32, i32, i32, i32)>,
+    ) -> Vec<u8> {
+        let (left, top, right, bottom) = bounds;
+        let mut pixels = destination(destination_width, destination_height);
+        let source_pixels = premultiplied_source(source);
+        let source_bytes: &[u8] = bytemuck::cast_slice(&source_pixels);
+        let mut visible_left = left.max(0);
+        let mut visible_top = top.max(0);
+        let mut visible_right = right.min(destination_width as i32);
+        let mut visible_bottom = bottom.min(destination_height as i32);
+
+        if let Some((clip_left, clip_top, clip_right, clip_bottom)) = clip {
+            visible_left = visible_left.max(clip_left);
+            visible_top = visible_top.max(clip_top);
+            visible_right = visible_right.min(clip_right);
+            visible_bottom = visible_bottom.min(clip_bottom);
+        }
+
+        let target_width = f64::from(right - left);
+        let target_height = f64::from(bottom - top);
+
+        for y in visible_top..visible_bottom {
+            let source_y = (((f64::from(y) + 0.5 - f64::from(top))
+                * f64::from(source_height)
+                / target_height)
+                .floor() as usize)
+                .min(source_height as usize - 1);
+
+            for x in visible_left..visible_right {
+                let source_x = (((f64::from(x) + 0.5 - f64::from(left))
+                    * f64::from(source_width)
+                    / target_width)
+                    .floor() as usize)
+                    .min(source_width as usize - 1);
+                let source_start =
+                    (source_y * source_width as usize + source_x) * 4;
+                let destination_start =
+                    (y as usize * destination_width as usize + x as usize) * 4;
+                pixels[destination_start..destination_start + 4]
+                    .copy_from_slice(
+                        &source_bytes[source_start..source_start + 4],
+                    );
+            }
+        }
+
+        pixels
+    }
+
+    fn assert_snap_fallback_matches(
+        source_width: u32,
+        source_height: u32,
+        source: &[u8],
+        destination_width: u32,
+        destination_height: u32,
+        bounds: Rectangle,
+        opacity: f32,
+        transform: tiny_skia::Transform,
+        clip: Option<(&tiny_skia::Mask, Rectangle)>,
+        filter_method: raster::FilterMethod,
+    ) {
+        let generic = run_pipeline(
+            source_width,
+            source_height,
+            source,
+            destination_width,
+            destination_height,
+            bounds,
+            opacity,
+            transform,
+            clip,
+            filter_method,
+            false,
+        );
+        let snapped = run_pipeline(
+            source_width,
+            source_height,
+            source,
+            destination_width,
+            destination_height,
+            bounds,
+            opacity,
+            transform,
+            clip,
+            filter_method,
+            true,
+        );
+
+        assert_eq!(snapped, generic);
+    }
+
+    #[test]
+    fn snapped_nearest_matches_half_open_oracle_across_dpi_and_scales() {
+        let source_width = 13;
+        let source_height = 9;
+        let source = opaque_source(source_width, source_height);
+        let destination_width = 22;
+        let destination_height = 16;
+        let cases = [
+            ((-3, -2, 4, 3), (1, 0, 4, 2)),
+            ((2, -3, 9, 2), (3, 0, 6, 2)),
+            ((1, 1, 18, 12), (3, 2, 22, 16)),
+            ((-2, -1, 11, 8), (0, 0, 22, 16)),
+        ];
+
+        for dpi in [1.0_f32, 2.0_f32] {
+            for (bounds, clip) in cases {
+                let (left, top, right, bottom) = bounds;
+                let logical = Rectangle::new(
+                    Point::new(left as f32 / dpi, top as f32 / dpi),
+                    Size::new(
+                        (right - left) as f32 / dpi,
+                        (bottom - top) as f32 / dpi,
+                    ),
+                );
+                let clip_bounds = Rectangle::new(
+                    Point::new(clip.0 as f32, clip.1 as f32),
+                    Size::new(
+                        (clip.2 - clip.0) as f32,
+                        (clip.3 - clip.1) as f32,
+                    ),
+                );
+                let clip_mask = reference_mask(
+                    destination_width,
+                    destination_height,
+                    clip_bounds,
+                );
+                let expected = snapped_reference_draw(
+                    &source,
+                    source_width,
+                    source_height,
+                    destination_width,
+                    destination_height,
+                    bounds,
+                    Some(clip),
+                );
+                let actual = run_pipeline(
+                    source_width,
+                    source_height,
+                    &source,
+                    destination_width,
+                    destination_height,
+                    logical,
+                    1.0,
+                    tiny_skia::Transform::from_scale(dpi, dpi),
+                    Some((&clip_mask, clip_bounds)),
+                    raster::FilterMethod::Nearest,
+                    true,
+                );
+
+                assert_eq!(
+                    actual, expected,
+                    "snapped draw mismatch at {dpi}x for {bounds:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn snapped_nearest_samples_real_preview_scales_at_pixel_centers() {
+        let source = coordinate_source(256, 256);
+
+        let scaled_1p37 = run_pipeline(
+            256,
+            256,
+            &source,
+            1035,
+            462,
+            Rectangle::new(Point::new(684.0, 111.0), Size::new(351.0, 351.0)),
+            1.0,
+            tiny_skia::Transform::identity(),
+            None,
+            raster::FilterMethod::Nearest,
+            true,
+        );
+        assert_eq!(
+            pixel_at(&scaled_1p37, 1035, 859, 125),
+            coordinate_source_pixel(128, 10)
+        );
+        assert_eq!(
+            pixel_at(&scaled_1p37, 1035, 721, 286),
+            coordinate_source_pixel(27, 128)
+        );
+
+        let scaled_1p17 = run_pipeline(
+            256,
+            256,
+            &source,
+            684,
+            762,
+            Rectangle::new(Point::new(384.0, 462.0), Size::new(300.0, 300.0)),
+            1.0,
+            tiny_skia::Transform::identity(),
+            None,
+            raster::FilterMethod::Nearest,
+            true,
+        );
+        assert_eq!(
+            pixel_at(&scaled_1p17, 684, 666, 649),
+            coordinate_source_pixel(241, 160)
+        );
+    }
+
+    #[test]
+    fn snapped_nearest_clipping_keeps_original_target_origin() {
+        let source = coordinate_source(256, 256);
+        let destination_width = 900;
+        let destination_height = 300;
+        let clip_bounds =
+            Rectangle::new(Point::new(700.0, 115.0), Size::new(200.0, 185.0));
+        let clip_mask =
+            reference_mask(destination_width, destination_height, clip_bounds);
+        let actual = run_pipeline(
+            256,
+            256,
+            &source,
+            destination_width,
+            destination_height,
+            Rectangle::new(Point::new(684.0, 111.0), Size::new(351.0, 351.0)),
+            1.0,
+            tiny_skia::Transform::identity(),
+            Some((&clip_mask, clip_bounds)),
+            raster::FilterMethod::Nearest,
+            true,
+        );
+
+        assert_eq!(
+            pixel_at(&actual, destination_width, 859, 125),
+            coordinate_source_pixel(128, 10)
+        );
+        assert_eq!(
+            pixel_at(&actual, destination_width, 721, 286),
+            coordinate_source_pixel(27, 128)
+        );
+    }
+
+    #[test]
+    fn snapped_nearest_eliminates_real_two_row_preview_overlap_in_any_order() {
+        let destination_width = 904;
+        let destination_height = 820;
+        let background = [10_u8, 20, 30, 255];
+        let clip_bounds =
+            Rectangle::new(Point::new(232.0, 52.0), Size::new(672.0, 768.0));
+        let physical_bounds = [(44.0_f32, -178.0_f32), (44.0, 142.0)];
+
+        let render = |dpi: f32, snap: bool, reverse: bool| {
+            let images = [
+                image::Handle::from_rgba(
+                    256,
+                    256,
+                    [255_u8, 0, 0, 255].repeat(256 * 256),
+                ),
+                image::Handle::from_rgba(
+                    256,
+                    256,
+                    [0_u8, 0, 255, 255].repeat(256 * 256),
+                ),
+            ]
+            .map(|handle| {
+                raster::Image::new(handle)
+                    .filter_method(raster::FilterMethod::Nearest)
+                    .snap(snap)
+            });
+            let clip_mask = reference_mask(
+                destination_width,
+                destination_height,
+                clip_bounds,
+            );
+            let mut pixels = background
+                .repeat((destination_width * destination_height) as usize);
+            let mut target = tiny_skia::PixmapMut::from_bytes(
+                bytemuck::cast_slice_mut(&mut pixels),
+                destination_width,
+                destination_height,
+            )
+            .unwrap();
+            let mut pipeline = Pipeline::new();
+            let order = if reverse { [1, 0] } else { [0, 1] };
+            let transform = tiny_skia::Transform::from_scale(dpi, dpi);
+
+            for index in order {
+                let (x, y) = physical_bounds[index];
+                let bounds = Rectangle::new(
+                    Point::new(x / dpi, y / dpi),
+                    Size::new(320.0 / dpi, 320.0 / dpi),
+                );
+
+                pipeline.draw(
+                    &images[index],
+                    bounds,
+                    &mut target,
+                    transform,
+                    Some(&clip_mask),
+                    clip_bounds,
+                );
+            }
+
+            pixels
+        };
+
+        for dpi in [1.0_f32, 2.0_f32] {
+            let legacy_forward = render(dpi, false, false);
+            let legacy_reverse = render(dpi, false, true);
+            let mut changed = Vec::new();
+
+            for y in 0..destination_height {
+                for x in 0..destination_width {
+                    let offset = ((y * destination_width + x) * 4) as usize;
+                    if legacy_forward[offset..offset + 4]
+                        != legacy_reverse[offset..offset + 4]
+                    {
+                        changed.push((x, y));
+                    }
+                }
+            }
+
+            assert_eq!(changed.len(), 264);
+            assert!(changed.iter().all(|&(x, y)| {
+                (232..364).contains(&x) && (141..143).contains(&y)
+            }));
+
+            let forward = render(dpi, true, false);
+            let reverse = render(dpi, true, true);
+            assert_eq!(forward, reverse);
+
+            let pixel = |x: u32, y: u32| {
+                let offset = ((y * destination_width + x) * 4) as usize;
+                &forward[offset..offset + 4]
+            };
+            assert_eq!(pixel(300, 51), background);
+            assert_eq!(pixel(300, 52), pixel(300, 140));
+            assert_eq!(pixel(300, 141), pixel(300, 140));
+            assert_eq!(pixel(300, 142), pixel(300, 461));
+            assert_ne!(pixel(300, 141), pixel(300, 142));
+            assert_eq!(pixel(300, 462), background);
+            assert_eq!(pixel(231, 100), background);
+            assert_eq!(pixel(232, 100), pixel(300, 100));
+            assert_eq!(pixel(363, 100), pixel(300, 100));
+            assert_eq!(pixel(364, 100), background);
+        }
+    }
+
+    #[test]
+    fn snapped_edges_round_shared_boundaries_and_collapse_empty_tiles() {
+        let identity = tiny_skia::Transform::identity();
+        let bounds = |x, y, width, height| {
+            Rectangle::new(Point::new(x, y), Size::new(width, height))
+        };
+
+        assert_eq!(
+            snapped_device_bounds(bounds(0.49, -1.5, 1.02, 2.0), identity),
+            Some((0, -2, 2, 1))
+        );
+        assert_eq!(
+            snapped_device_bounds(bounds(-0.51, 0.49, 1.02, 0.02), identity),
+            Some((-1, 0, 1, 1))
+        );
+        assert_eq!(
+            snapped_device_bounds(bounds(-2.5, -1.5, 4.0, 2.0), identity),
+            Some((-3, -2, 2, 1))
+        );
+        assert_eq!(snapped_device_edge(-0.5), Some(-1));
+        assert_eq!(snapped_device_edge(0.49), Some(0));
+        assert_eq!(snapped_device_edge(0.5), Some(1));
+        assert_eq!(
+            snapped_device_bounds(
+                bounds(0.0, 0.0, 2.0, 2.0),
+                tiny_skia::Transform::from_rotate(10.0),
+            ),
+            None
+        );
+        assert_eq!(
+            snapped_device_bounds(
+                bounds(0.0, 0.0, 2.0, 2.0),
+                tiny_skia::Transform::from_scale(0.0, 1.0),
+            ),
+            None
+        );
+        assert!(snapped_bounds_within_clip(0, 0, 10, 7, Rectangle::INFINITE));
+        assert!(snapped_bounds_within_clip(
+            0,
+            0,
+            10,
+            7,
+            bounds(0.0, 0.0, 12.0, 8.0)
+        ));
+        assert!(!snapped_bounds_within_clip(
+            0,
+            0,
+            10,
+            7,
+            bounds(0.0, 0.0, 9.75, 6.75)
+        ));
+
+        let background = destination(5, 5);
+        let source = opaque_source(2, 2);
+        let mut actual = background.clone();
+        let mut target = tiny_skia::PixmapMut::from_bytes(
+            bytemuck::cast_slice_mut(&mut actual),
+            5,
+            5,
+        )
+        .unwrap();
+        let mut pipeline = Pipeline::new();
+        let image = raster::Image::new(image::Handle::from_rgba(2, 2, source))
+            .filter_method(raster::FilterMethod::Nearest)
+            .snap(true);
+        pipeline.draw(
+            &image,
+            bounds(0.6, 0.6, 0.2, 0.2),
+            &mut target,
+            identity,
+            None,
+            Rectangle::INFINITE,
+        );
+
+        assert_eq!(actual, background);
+    }
+
+    #[test]
+    fn snapped_nearest_falls_back_for_unsupported_paths_and_extremes() {
+        let opaque = opaque_source(5, 4);
+        let translucent = translucent_source(5, 4);
+        let bounds =
+            Rectangle::new(Point::new(1.25, -1.5), Size::new(12.5, 10.0));
+        let identity = tiny_skia::Transform::identity();
+        let fractional_clip_bounds =
+            Rectangle::new(Point::new(1.5, 1.25), Size::new(8.25, 6.5));
+        let fractional_clip = reference_mask(24, 20, fractional_clip_bounds);
+
+        assert_snap_fallback_matches(
+            5,
+            4,
+            &opaque,
+            24,
+            20,
+            bounds,
+            1.0,
+            identity,
+            None,
+            raster::FilterMethod::Linear,
+        );
+        assert_snap_fallback_matches(
+            5,
+            4,
+            &opaque,
+            24,
+            20,
+            bounds,
+            0.5,
+            identity,
+            None,
+            raster::FilterMethod::Nearest,
+        );
+        assert_snap_fallback_matches(
+            5,
+            4,
+            &opaque,
+            24,
+            20,
+            bounds,
+            1.0,
+            tiny_skia::Transform::from_rotate_at(17.0, 2.5, 3.5),
+            None,
+            raster::FilterMethod::Nearest,
+        );
+        assert_snap_fallback_matches(
+            5,
+            4,
+            &translucent,
+            24,
+            20,
+            bounds,
+            1.0,
+            identity,
+            None,
+            raster::FilterMethod::Nearest,
+        );
+        assert_snap_fallback_matches(
+            5,
+            4,
+            &opaque,
+            24,
+            20,
+            bounds,
+            1.0,
+            identity,
+            Some((&fractional_clip, fractional_clip_bounds)),
+            raster::FilterMethod::Nearest,
+        );
+        assert_snap_fallback_matches(
+            5,
+            4,
+            &opaque,
+            24,
+            20,
+            Rectangle::new(
+                Point::new(EXACT_RASTER_COORD_LIMIT + 1.0, 0.0),
+                Size::new(5.0, 4.0),
+            ),
+            1.0,
+            identity,
+            None,
+            raster::FilterMethod::Nearest,
+        );
+
+        let wide_destination = MAX_DRAW_TILER_DIMENSION + 1;
+        assert_snap_fallback_matches(
+            2,
+            2,
+            &opaque_source(2, 2),
+            wide_destination,
+            1,
+            Rectangle::new(Point::new(1.0, 0.0), Size::new(4.0, 1.0)),
+            1.0,
+            identity,
+            None,
+            raster::FilterMethod::Nearest,
+        );
     }
 }

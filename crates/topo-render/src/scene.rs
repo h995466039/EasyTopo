@@ -382,6 +382,30 @@ impl Scene {
         self.dynamic.node_grid.query_rect(world_rect)
     }
 
+    /// Returns node indices whose padded bounds may intersect `world_rect`.
+    ///
+    /// Returns `None` when the bounded spatial query would exceed its result or
+    /// traversal budget.
+    pub fn nodes_in_world_rect_bounded(
+        &self,
+        world_rect: WorldRect,
+        limit: usize,
+    ) -> Option<Vec<NodeIndex>> {
+        self.dynamic.node_grid.query_rect_bounded(world_rect, limit)
+    }
+
+    /// Returns link indices whose padded geometry may intersect `world_rect`.
+    ///
+    /// Returns `None` when the bounded spatial query would exceed its result or
+    /// traversal budget.
+    pub fn links_in_world_rect_bounded(
+        &self,
+        world_rect: WorldRect,
+        limit: usize,
+    ) -> Option<Vec<LinkIndex>> {
+        self.dynamic.link_grid.query_rect_bounded(world_rect, limit)
+    }
+
     pub fn link_geometry(&self, link: LinkIndex) -> Option<&LinkGeometry> {
         self.dynamic.link_geometries.get(link as usize)
     }

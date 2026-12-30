@@ -181,13 +181,25 @@ fn cold_and_warm_fake_desktop_end_to_end_report() {
         assert_eq!(record["runner"]["status"], "ok");
         assert!(record["process"]["sample_count"].as_u64().unwrap() >= 1);
         assert!(record["process"]["rss_bytes_peak"].as_u64().unwrap() > 0);
-        assert!(record["process"]["cpu_percent_peak"].as_f64().unwrap() >= 0.0);
+        let cpu_sample_count = record["process"]["cpu_sample_count"].as_u64().unwrap();
+        if cpu_sample_count == 0 {
+            assert!(record["process"]["cpu_percent_peak"].is_null());
+        } else {
+            assert!(record["process"]["cpu_percent_peak"].as_f64().unwrap() >= 0.0);
+        }
     }
 
     let cold_process = read_jsonl(&out.join("process/D3-cold.jsonl"));
     let warm_process = read_jsonl(&out.join("process/D3-warm.jsonl"));
     assert!(!cold_process.is_empty());
     assert!(!warm_process.is_empty());
+    for sample in cold_process.iter().chain(&warm_process) {
+        assert!(sample["cpu_percent"].is_number());
+        assert_eq!(
+            sample["cpu_percent_has_baseline"],
+            sample["cpu_interval_start_unix_ms"].is_u64()
+        );
+    }
     assert!(cold_process
         .iter()
         .chain(&warm_process)
@@ -199,8 +211,27 @@ fn cold_and_warm_fake_desktop_end_to_end_report() {
         let matching = cold_process
             .iter()
             .filter(|sample| sample["round_index"].as_u64() == Some(round))
+            .collect::<Vec<_>>();
+        assert_eq!(count, matching.len() as u64);
+        assert_eq!(matching[0]["cpu_percent_has_baseline"], false);
+        let cpu_sample_count = matching
+            .iter()
+            .filter(|sample| sample["cpu_percent_has_baseline"] == true)
             .count() as u64;
-        assert_eq!(count, matching);
+        assert!(matching
+            .iter()
+            .skip(1)
+            .all(|sample| sample["cpu_percent_has_baseline"] == true));
+        assert_eq!(record["process"]["cpu_sample_count"], cpu_sample_count);
+        assert_eq!(
+            record["process"]["cpu_sample_missing_count"],
+            count - cpu_sample_count
+        );
+        let expected_rss = matching
+            .iter()
+            .filter_map(|sample| sample["rss_bytes"].as_u64())
+            .max();
+        assert_eq!(record["process"]["rss_bytes_peak"].as_u64(), expected_rss);
         assert_eq!(
             record["process"]["samples_artifact"],
             "process/D3-cold.jsonl"
@@ -216,9 +247,37 @@ fn cold_and_warm_fake_desktop_end_to_end_report() {
                 let time = sample["unix_ms"].as_u64().unwrap();
                 time >= started && time <= finished
             })
-            .count() as u64;
+            .collect::<Vec<_>>();
         assert!(count >= 1);
-        assert_eq!(count, matching);
+        assert_eq!(count, matching.len() as u64);
+        let eligible_cpu = matching
+            .iter()
+            .filter(|sample| {
+                sample["cpu_interval_start_unix_ms"]
+                    .as_u64()
+                    .is_some_and(|start| start >= started)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(record["process"]["cpu_sample_count"], eligible_cpu.len());
+        assert_eq!(
+            record["process"]["cpu_sample_missing_count"],
+            count - eligible_cpu.len() as u64
+        );
+        let expected_cpu_peak = eligible_cpu
+            .iter()
+            .filter_map(|sample| sample["cpu_percent"].as_f64())
+            .fold(None, |peak: Option<f64>, value| {
+                Some(peak.map_or(value, |current| current.max(value)))
+            });
+        assert_eq!(
+            record["process"]["cpu_percent_peak"].as_f64(),
+            expected_cpu_peak
+        );
+        let expected_rss = matching
+            .iter()
+            .filter_map(|sample| sample["rss_bytes"].as_u64())
+            .max();
+        assert_eq!(record["process"]["rss_bytes_peak"].as_u64(), expected_rss);
         assert_eq!(
             record["process"]["association"],
             "round_started_unix_ms..=round_finished_unix_ms"
@@ -265,6 +324,14 @@ fn cold_and_warm_fake_desktop_end_to_end_report() {
             .unwrap()
             .len(),
         64
+    );
+    for field in ["power_source_at_start", "power_source_at_end"] {
+        let source = report["environment"][field].as_str().unwrap();
+        assert!(matches!(source, "AC" | "Battery" | "unknown"));
+    }
+    assert_eq!(
+        report["environment"]["filesystem_cache_policy"],
+        "系统管理；topo-bench 未主动清理"
     );
     assert!(report["environment"]["font_candidates"]
         .as_array()
@@ -321,9 +388,19 @@ fn cold_and_warm_fake_desktop_end_to_end_report() {
         cold_report["summary"]["process"]["missing_sample_rounds"],
         0
     );
+    assert_eq!(
+        cold_report["summary"]["process"]["matched_cpu_sample_count"]["count"],
+        2
+    );
+    assert!(cold_report["summary"]["process"]["missing_cpu_rounds"]
+        .as_u64()
+        .is_some());
 
     let markdown = fs::read_to_string(out.join("report.md")).unwrap();
     assert!(markdown.contains("提交侧代理、非平台扫描输出"));
+    assert!(markdown.contains("`sample_count` / `cpu_sample_count` / `missing_cpu_rounds`"));
+    assert!(markdown.contains("- 供电：开始 "));
+    assert!(markdown.contains("文件系统缓存：系统管理；topo-bench 未主动清理。"));
     assert!(markdown.contains("| D3 | cold | 2 | 2 | 2 | 0 |"));
     assert!(markdown.contains("## 启动阶段"));
     assert!(markdown.contains("## 投影观测"));

@@ -71,8 +71,65 @@ fn canonical_vocabulary_and_labels_cover_required_aliases() {
         ("CE 数据中心交换机", "ce_switch"),
         ("FW 防火墙", "firewall"),
         ("核心网 路由器", "router"),
+        ("核心网 ROUTER", "router"),
         ("接入网 交换机", "switch"),
+        ("接入网 SWITCH", "switch"),
+        ("接入网 路由器", "router"),
         ("WLAN", "wlan"),
+        ("华为 AR 路由器", "ar"),
+        ("华为AR路由器", "ar"),
+        ("HUAWEI AR 路由器", "ar"),
+        ("Huawei AR Router", "ar"),
+        ("华为 AR", "ar"),
+        ("华为AR", "ar"),
+        ("Huawei AR", "ar"),
+        ("HuaweiAR", "ar"),
+        ("华为 S 交换机", "s_switch"),
+        ("华为S交换机", "s_switch"),
+        ("Huawei S Switch", "s_switch"),
+        ("华为 S", "s_switch"),
+        ("华为S", "s_switch"),
+        ("Huawei S", "s_switch"),
+        ("HuaweiS", "s_switch"),
+        ("华为 CE 数据中心交换机", "ce_switch"),
+        ("HUAWEI CE 数据中心交换机", "ce_switch"),
+        ("Huawei CE Data Center Switch", "ce_switch"),
+        ("华为 CE", "ce_switch"),
+        ("华为CE", "ce_switch"),
+        ("Huawei CE", "ce_switch"),
+        ("HuaweiCE", "ce_switch"),
+        ("华为 CE 交换机", "ce_switch"),
+        ("华为CE交换机", "ce_switch"),
+        ("华为 CE Switch", "ce_switch"),
+        ("华为CE Switch", "ce_switch"),
+        ("Huawei CE Switch", "ce_switch"),
+        ("Huawei CE 交换机", "ce_switch"),
+        ("Huawei CESwitch", "ce_switch"),
+        ("CloudEngine", "ce_switch"),
+        ("cloud engine", "ce_switch"),
+        ("华为 CloudEngine", "ce_switch"),
+        ("华为 FW 防火墙", "firewall"),
+        ("HUAWEI FW 防火墙", "firewall"),
+        ("Huawei FW Firewall", "firewall"),
+        ("华为 FW", "firewall"),
+        ("华为FW", "firewall"),
+        ("Huawei FW", "firewall"),
+        ("HuaweiFW", "firewall"),
+        ("wlan", "wlan"),
+        ("W LAN", "wlan"),
+        ("Wireless LAN", "wlan"),
+        ("华为 WLAN", "wlan"),
+        ("华为WLAN", "wlan"),
+        ("Huawei WLAN", "wlan"),
+        ("HuaweiWLAN", "wlan"),
+        ("Huawei Wireless LAN", "wlan"),
+        ("HUAWEI WIRELESS  LAN", "wlan"),
+        ("华为无线局域网", "wlan"),
+        ("华为 无线 局域网", "wlan"),
+        ("华为 WLAN 系统", "wlan"),
+        ("华为WLAN系统", "wlan"),
+        ("华为无线系统", "wlan"),
+        ("华为 无线 系统", "wlan"),
         ("AC", "ac"),
         ("AP", "ap"),
         ("Server", "server"),
@@ -82,6 +139,51 @@ fn canonical_vocabulary_and_labels_cover_required_aliases() {
     for (input, expected) in device_types {
         assert_eq!(canonical_device_type(input), Some(expected), "{input}");
     }
+    for unsupported in [
+        "华为 AR 路由器管理节点",
+        "CloudEngine 6800",
+        "S 交换机专用说明",
+        "华为 FW 防火墙策略",
+        "华为 AR 系列",
+        "Huawei CE6800",
+        "华为 S 系列",
+        "华为 FW 管理",
+        "华为 WLAN 控制器",
+        "Huawei Wireless LAN Controller",
+        "华为无线局域网接入点",
+        "自定义无线系统",
+    ] {
+        assert_eq!(canonical_device_type(unsupported), None, "{unsupported}");
+    }
+    assert_eq!(canonical_device_type("CE"), Some("ce_switch"));
+    assert_eq!(canonical_role("CE"), Some("ce"));
+    for alias in [
+        "华为 AR",
+        "华为CE",
+        "华为S",
+        "华为FW",
+        "华为WLAN",
+        "Huawei AR",
+        "Huawei CE",
+        "Huawei S",
+        "Huawei FW",
+        "Huawei WLAN",
+        "Huawei Wireless LAN",
+        "华为无线局域网",
+        "华为 WLAN 系统",
+        "华为无线系统",
+    ] {
+        assert_eq!(canonical_role(alias), None, "{alias}");
+        assert_eq!(canonical_domain(alias), None, "{alias}");
+        assert_eq!(canonical_solution(alias), None, "{alias}");
+        assert_eq!(canonical_link_kind(alias), None, "{alias}");
+    }
+    assert_eq!(device_type_label("Huawei Wireless LAN"), "无线系统 (WLAN)");
+    assert_eq!(role_label("Huawei Wireless LAN"), "Huawei Wireless LAN");
+    assert_eq!(device_type_label("华为无线局域网"), "无线系统 (WLAN)");
+    assert_eq!(role_label("华为无线局域网"), "华为无线局域网");
+    assert_eq!(device_type_label("自定义无线系统"), "自定义无线系统");
+    assert_eq!(role_label("自定义无线系统"), "自定义无线系统");
 
     for (input, expected) in [
         ("Core-Network", "core_network"),
@@ -780,6 +882,8 @@ fn compound_device_types_supply_domain_hints_only_without_explicit_domains() {
         "nodes": [
             {"id": "core", "name": "Core", "layers": ["physical"],
              "extensions": {"cn.easytopo.datacom": {"device_type": "核心网 路由器"}}},
+            {"id": "access-switch", "name": "Access Switch", "layers": ["physical"],
+             "extensions": {"cn.easytopo.datacom": {"device_type": "接入网 交换机"}}},
             {"id": "access", "name": "Access", "layers": ["physical"],
              "extensions": {"cn.easytopo.datacom": {
                  "device_type": "接入网 交换机", "domain": "广域网"
@@ -800,6 +904,12 @@ fn compound_device_types_supply_domain_hints_only_without_explicit_domains() {
         .unwrap();
     assert_eq!(core.device_type.as_deref(), Some("router"));
     assert_eq!(core.domain.as_deref(), Some("core_network"));
+
+    let access_switch = datacom
+        .node(package.index.node_index("access-switch").unwrap())
+        .unwrap();
+    assert_eq!(access_switch.device_type.as_deref(), Some("switch"));
+    assert_eq!(access_switch.domain.as_deref(), Some("access_network"));
 
     let access = datacom
         .node(package.index.node_index("access").unwrap())
