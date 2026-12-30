@@ -605,6 +605,7 @@ fn collect_power_source() -> String {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn classify_power_source_line(line: &str) -> &'static str {
     let normalized = line.to_ascii_lowercase();
     if normalized.contains("ac power") {
@@ -616,6 +617,28 @@ fn classify_power_source_line(line: &str) -> &'static str {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn collect_font_candidates() -> Vec<FontCandidateReport> {
+    let Some(root) = std::env::var_os("WINDIR")
+        .filter(|value| !value.is_empty())
+        .or_else(|| std::env::var_os("SystemRoot").filter(|value| !value.is_empty()))
+    else {
+        return Vec::new();
+    };
+    let fonts_dir = PathBuf::from(root).join("Fonts");
+    ["msyh.ttc", "msyhbd.ttc", "msyhl.ttc"]
+        .into_iter()
+        .map(|name| {
+            let path = fonts_dir.join(name);
+            FontCandidateReport {
+                path: path.display().to_string(),
+                exists: path.is_file(),
+            }
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "windows"))]
 fn collect_font_candidates() -> Vec<FontCandidateReport> {
     let mut candidates = BTreeMap::<String, bool>::new();
     let mut known = vec![

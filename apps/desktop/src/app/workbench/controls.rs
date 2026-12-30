@@ -159,27 +159,29 @@ pub(super) fn shortcuts_panel(state: &AppState) -> Option<Element<'static, Messa
     .align_y(Alignment::Center)
     .into()];
     children.push(ui::hairline());
-    for (icon, label, keys) in [
-        (None, "框选", &["左键拖动空白"][..]),
-        (None, "追加选择", &["Shift", "点击 / 框选"][..]),
-        (None, "切换选择", &["⌘ / Ctrl", "点击 / 框选"][..]),
-        (None, "全选可见网元", &["⌘A"][..]),
-        (None, "适应选区 / 全图", &["F"][..]),
-        (None, "平移画布", &["Space + 拖动", "中键拖动"][..]),
-        (Some(Icon::Search), "搜索", &["⌘F"][..]),
-        (None, "打开文件", &["⌘O"][..]),
-        (None, "另存布局", &["⌘S"][..]),
-        (Some(Icon::Undo2), "撤销布局", &["⌘Z"][..]),
-        (Some(Icon::Redo2), "重做布局", &["⌘⇧Z"][..]),
-        (None, "关闭 / 取消", &["Esc"][..]),
-    ] {
-        children.push(shortcut_row(icon, label, keys));
-    }
+    children.extend(shortcut_rows(ui::shortcut_labels()));
     let panel = container(Column::with_children(children).spacing(6))
         .padding(10)
         .width(Length::Fixed(316.0))
         .style(|_| ui::floating_card_style());
     Some(PointerRegion::blocking(panel).into())
+}
+
+fn shortcut_rows(labels: ui::ShortcutLabels) -> Vec<Element<'static, Message>> {
+    vec![
+        shortcut_row(None, "框选", &["左键拖动空白"]),
+        shortcut_row(None, "追加选择", &["Shift", "点击 / 框选"]),
+        shortcut_row(None, "切换选择", &[labels.toggle_selection, "点击 / 框选"]),
+        shortcut_row(None, "全选可见网元", &[labels.select_all]),
+        shortcut_row(None, "适应选区 / 全图", &["F"]),
+        shortcut_row(None, "平移画布", &["Space + 拖动", "中键拖动"]),
+        shortcut_row(Some(Icon::Search), "搜索", &[labels.search]),
+        shortcut_row(None, "打开文件", &[labels.open_file]),
+        shortcut_row(None, "另存布局", &[labels.save_layout]),
+        shortcut_row(Some(Icon::Undo2), "撤销布局", &[labels.undo]),
+        shortcut_row(Some(Icon::Redo2), "重做布局", &[labels.redo]),
+        shortcut_row(None, "关闭 / 取消", &["Esc"]),
+    ]
 }
 
 fn shortcut_row(
@@ -479,9 +481,12 @@ fn selected_builtin(origin: Option<SceneOrigin>) -> Option<BuiltinNetwork> {
 
 #[cfg(test)]
 mod tests {
-    use super::selected_builtin;
+    use super::{selected_builtin, shortcut_rows};
     use crate::app::SceneOrigin;
     use crate::pipeline::BuiltinNetwork;
+    use crate::ui;
+    use iced::advanced::{layout, widget::tree};
+    use iced::Size;
 
     #[test]
     fn external_file_has_no_selected_builtin_example() {
@@ -491,5 +496,34 @@ mod tests {
             selected_builtin(Some(SceneOrigin::Builtin(BuiltinNetwork::Campus))),
             Some(BuiltinNetwork::Campus)
         );
+    }
+
+    #[test]
+    fn windows_shortcut_rows_fit_the_shortcut_panel() {
+        let renderer = iced::Renderer::new(ui::ui_font(), 16.0.into());
+        for (index, mut row) in shortcut_rows(ui::ShortcutLabels::WINDOWS_LINUX)
+            .into_iter()
+            .enumerate()
+        {
+            let mut tree = tree::Tree::new(&row);
+            let node = row.as_widget_mut().layout(
+                &mut tree,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(296.0, 40.0)),
+            );
+            assert!(
+                node.size().width <= 296.01,
+                "shortcut row {index} exceeds panel width: {:?}",
+                node.size()
+            );
+            for child in layout::Layout::new(&node).children() {
+                let bounds = child.bounds();
+                assert!(
+                    bounds.x >= -0.01 && bounds.x + bounds.width <= node.size().width + 0.01,
+                    "shortcut row {index} child escapes row bounds: {bounds:?} in {:?}",
+                    node.size()
+                );
+            }
+        }
     }
 }

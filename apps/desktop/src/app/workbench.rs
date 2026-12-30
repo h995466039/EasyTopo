@@ -870,6 +870,14 @@ fn view_switch(state: &AppState, compact: bool) -> Element<'static, Message> {
 }
 
 fn search_field(state: &AppState, narrow: bool) -> Element<'_, Message> {
+    search_field_with_shortcut(state, narrow, ui::shortcut_labels().search)
+}
+
+fn search_field_with_shortcut<'a>(
+    state: &'a AppState,
+    narrow: bool,
+    shortcut: &'static str,
+) -> Element<'a, Message> {
     let field: Element<'_, Message> = if state.workbench.search_focused {
         let clear: Element<'static, Message> = if state.workbench.query.is_empty() {
             space::horizontal().width(Length::Fixed(4.0)).into()
@@ -913,6 +921,7 @@ fn search_field(state: &AppState, narrow: bool) -> Element<'_, Message> {
         } else {
             "搜索网元、端口、链路或分组".to_owned()
         };
+        let budget = search_text_budget(state.content_logical_size.width, narrow, shortcut);
         let mut content: Vec<Element<'static, Message>> = vec![
             ui::icon(
                 Icon::Search,
@@ -924,21 +933,25 @@ fn search_field(state: &AppState, narrow: bool) -> Element<'_, Message> {
                 },
             )
             .into(),
-            text(truncate_chars(&display, if narrow { 14 } else { 30 }))
-                .size(13)
-                .font(ui::medium_font())
-                .color(if has_query {
-                    ui::TEXT
-                } else {
-                    ui::TEXT_SECONDARY
-                })
-                .wrapping(Wrapping::None)
-                .into(),
-            space::horizontal().into(),
+            container(
+                text(truncate_chars(&display, budget))
+                    .size(13)
+                    .font(ui::medium_font())
+                    .color(if has_query {
+                        ui::TEXT
+                    } else {
+                        ui::TEXT_SECONDARY
+                    })
+                    .width(Length::Fill)
+                    .wrapping(Wrapping::None),
+            )
+            .width(Length::Fill)
+            .clip(true)
+            .into(),
         ];
         if !narrow {
             content.push(
-                container(text("⌘F").size(12).color(ui::TEXT_SECONDARY))
+                container(text(shortcut).size(12).color(ui::TEXT_SECONDARY))
                     .padding([2, 5])
                     .style(|_| ui::keycap_style())
                     .into(),
@@ -964,7 +977,18 @@ fn search_field(state: &AppState, narrow: bool) -> Element<'_, Message> {
     .into()
 }
 
+fn search_text_budget(content_width: f32, narrow: bool, shortcut: &str) -> usize {
+    if narrow {
+        return 14;
+    }
+    let chrome_width = 18.0 + 15.0 + 12.0;
+    let keycap_width = shortcut.chars().count() as f32 * 7.0 + 10.0;
+    let available = (search_field_width(content_width) - chrome_width - keycap_width).max(0.0);
+    ((available / 13.0).floor() as usize).max(4)
+}
+
 fn top_actions(state: &AppState, compact: bool, narrow: bool) -> Element<'static, Message> {
+    let shortcuts = ui::shortcut_labels();
     let open: Element<'static, Message> = if narrow {
         tooltip(
             button(ui::icon(Icon::FolderOpen, 15.0, Color::WHITE))
@@ -973,7 +997,7 @@ fn top_actions(state: &AppState, compact: bool, narrow: bool) -> Element<'static
                 .padding([8, 8])
                 .width(Length::Fixed(34.0))
                 .height(Length::Fixed(34.0)),
-            tooltip_label("打开信息包 ⌘O"),
+            tooltip_label(format!("打开信息包 {}", shortcuts.open_file)),
             tooltip::Position::Bottom,
         )
         .gap(6)
@@ -1006,7 +1030,7 @@ fn top_actions(state: &AppState, compact: bool, narrow: bool) -> Element<'static
                 .padding([8, 8])
                 .width(Length::Fixed(34.0))
                 .height(Length::Fixed(34.0)),
-            tooltip_label("另存布局 ⌘S"),
+            tooltip_label(format!("另存布局 {}", shortcuts.save_layout)),
             tooltip::Position::Bottom,
         )
         .gap(6)
@@ -4047,11 +4071,12 @@ mod tests {
         brand_name_budget, brand_title_fixed_width, brand_title_name_width, brand_title_row,
         brand_title_width, builtin_display_name, compact, compact_empty_hint_label,
         compact_group_name, default_collapsed_groups, empty_view_card, filter_empty_hint_layer,
-        left_panel, link_endpoints, search_field, search_field_width, search_page_button,
-        selection_short, sidebar_group_tree_height, top_actions, top_bar, truncate_chars,
-        visible_group_tree_indices, zoom_controls, CanvasTool, GroupTreeIndex, PointerRegionKind,
-        WorkbenchState, BRAND_STAR_SLOT_WIDTH, BRAND_TITLE_GAP, GROUP_TREE_NAME_CHARS,
-        GROUP_TREE_PAGE_SIZE, GROUP_TREE_ROW_PITCH, SEARCH_PREVIOUS_GLYPH,
+        left_panel, link_endpoints, search_field, search_field_width, search_field_with_shortcut,
+        search_page_button, search_text_budget, selection_short, sidebar_group_tree_height,
+        top_actions, top_bar, truncate_chars, visible_group_tree_indices, zoom_controls,
+        CanvasTool, GroupTreeIndex, PointerRegionKind, WorkbenchState, BRAND_STAR_SLOT_WIDTH,
+        BRAND_TITLE_GAP, GROUP_TREE_NAME_CHARS, GROUP_TREE_PAGE_SIZE, GROUP_TREE_ROW_PITCH,
+        SEARCH_PREVIOUS_GLYPH,
     };
     use crate::analysis::{FocusTarget, GroupTreeEntry, NetworkSummary, ViewMode};
     use crate::app::search_shortcuts::PointerRegion;
@@ -5857,6 +5882,44 @@ mod tests {
             matches!(released.as_slice(), [Message::OpenFile]),
             "unexpected messages: {released:?}"
         );
+    }
+
+    #[test]
+    fn windows_search_keycap_and_long_query_fit_compact_search_box() {
+        let mut state = loaded_app_state();
+        state.content_logical_size = Size::new(1000.0, 900.0);
+        state.workbench.query = "核心节点与汇聚链路搜索测试超长名称".to_owned();
+        let width = search_field_width(1000.0);
+        assert_eq!(width, 300.0);
+        assert!(
+            search_text_budget(1000.0, false, "Ctrl+F") < search_text_budget(1000.0, false, "⌘F")
+        );
+
+        let mut field =
+            search_field_with_shortcut(&state, false, ui::ShortcutLabels::WINDOWS_LINUX.search);
+        let renderer = iced::Renderer::new(ui::ui_font(), 16.0.into());
+        let mut tree = tree::Tree::new(&field);
+        let node = field.as_widget_mut().layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, Size::new(width, 36.0)),
+        );
+        assert!(node.size().width <= width + 0.01);
+        assert_search_layout_within(layout::Layout::new(&node), node.size());
+    }
+
+    fn assert_search_layout_within(layout: layout::Layout<'_>, size: Size) {
+        for child in layout.children() {
+            let bounds = child.bounds();
+            assert!(
+                bounds.x >= -0.01
+                    && bounds.y >= -0.01
+                    && bounds.x + bounds.width <= size.width + 0.01
+                    && bounds.y + bounds.height <= size.height + 0.01,
+                "search child escaped {size:?}: {bounds:?}"
+            );
+            assert_search_layout_within(child, size);
+        }
     }
 
     #[test]

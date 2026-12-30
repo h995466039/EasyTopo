@@ -9,6 +9,7 @@ use topo_render::Scene;
 
 use crate::analysis::{circular_positions, hierarchical_positions, original_positions, LayoutMode};
 use crate::canvas::Selection;
+use crate::ui;
 
 use super::{AlignmentAction, AppState, Message, NoticeTone, WorkbenchNotice};
 
@@ -72,11 +73,18 @@ impl PendingLayout {
 fn layout_notices(operation: LayoutOperation) -> (String, String) {
     match operation {
         LayoutOperation::Mode(mode) => (
-            format!("已切换为{}布局 · ⌘Z 可撤销", mode.label()),
+            format!(
+                "已切换为{}布局 · {}",
+                mode.label(),
+                ui::shortcut_labels().undo_hint
+            ),
             format!("{}布局结果与当前布局一致", mode.label()),
         ),
         LayoutOperation::Solution => (
-            "已按方案重排为自动布局（忽略原坐标） · ⌘Z 可撤销".to_owned(),
+            format!(
+                "已按方案重排为自动布局（忽略原坐标） · {}",
+                ui::shortcut_labels().undo_hint
+            ),
             "方案重排结果与当前布局一致".to_owned(),
         ),
     }
@@ -680,9 +688,10 @@ impl AppState {
         }
         self.notice = Some(WorkbenchNotice {
             text: format!(
-                "已{} {} 个网元{hidden_note} · ⌘Z 可撤销",
+                "已{} {} 个网元{hidden_note} · {}",
                 alignment_label(action),
-                updates.len()
+                updates.len(),
+                ui::shortcut_labels().undo_hint
             ),
             tone: NoticeTone::Success,
         });

@@ -3413,8 +3413,9 @@ impl AppState {
             };
             self.notice = Some(WorkbenchNotice {
                 text: format!(
-                    "已移动 {} 个网元{hidden_note} · ⌘Z 可撤销",
-                    drag.start_positions.len()
+                    "已移动 {} 个网元{hidden_note} · {}",
+                    drag.start_positions.len(),
+                    ui::shortcut_labels().undo_hint
                 ),
                 tone: NoticeTone::Success,
             });

@@ -4913,20 +4913,9 @@ fn text(content: &str, size: f32, color: Color) -> canvas::Text {
     let mut value: canvas::Text = content.to_owned().into();
     value.size = size.into();
     value.color = color;
-    value.font = ui_font();
+    value.font = crate::ui::ui_font();
     value.shaping = iced::widget::text::Shaping::Advanced;
     value
-}
-
-fn ui_font() -> iced::Font {
-    #[cfg(target_os = "macos")]
-    {
-        iced::Font::with_name("PingFang SC")
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        iced::Font::DEFAULT
-    }
 }
 
 #[cfg(test)]

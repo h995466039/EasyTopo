@@ -27,12 +27,63 @@ pub const UNKNOWN: Color = Color::from_rgb8(82, 98, 117);
 pub const INCIDENT_ORANGE: Color = Color::from_rgb8(217, 119, 6);
 pub const INCIDENT_PURPLE: Color = Color::from_rgb8(124, 58, 237);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShortcutLabels {
+    pub toggle_selection: &'static str,
+    pub select_all: &'static str,
+    pub search: &'static str,
+    pub open_file: &'static str,
+    pub save_layout: &'static str,
+    pub undo: &'static str,
+    pub redo: &'static str,
+    pub undo_hint: &'static str,
+}
+
+impl ShortcutLabels {
+    pub const MACOS: Self = Self {
+        toggle_selection: "⌘ / Ctrl",
+        select_all: "⌘A",
+        search: "⌘F",
+        open_file: "⌘O",
+        save_layout: "⌘S",
+        undo: "⌘Z",
+        redo: "⌘⇧Z",
+        undo_hint: "⌘Z 可撤销",
+    };
+
+    pub const WINDOWS_LINUX: Self = Self {
+        toggle_selection: "Ctrl",
+        select_all: "Ctrl+A",
+        search: "Ctrl+F",
+        open_file: "Ctrl+O",
+        save_layout: "Ctrl+S",
+        undo: "Ctrl+Z",
+        redo: "Ctrl+Shift+Z",
+        undo_hint: "Ctrl+Z 可撤销",
+    };
+}
+
+pub fn shortcut_labels() -> ShortcutLabels {
+    #[cfg(target_os = "macos")]
+    {
+        ShortcutLabels::MACOS
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        ShortcutLabels::WINDOWS_LINUX
+    }
+}
+
 pub fn ui_font() -> Font {
     #[cfg(target_os = "macos")]
     {
         Font::with_name("PingFang SC")
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        Font::with_name("Microsoft YaHei UI")
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         Font::DEFAULT
     }
@@ -994,5 +1045,65 @@ pub fn bullet_style(color: Color) -> container::Style {
             radius: 999.0.into(),
         },
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{shortcut_labels, ui_font, Font, ShortcutLabels};
+    use iced::keyboard;
+
+    #[test]
+    fn platform_font_and_shortcuts_follow_the_real_target() {
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(ui_font(), Font::with_name("PingFang SC"));
+            assert_eq!(shortcut_labels(), ShortcutLabels::MACOS);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(ui_font(), Font::with_name("Microsoft YaHei UI"));
+            assert_eq!(shortcut_labels(), ShortcutLabels::WINDOWS_LINUX);
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            assert_eq!(ui_font(), Font::DEFAULT);
+            assert_eq!(shortcut_labels(), ShortcutLabels::WINDOWS_LINUX);
+        }
+    }
+
+    #[test]
+    fn macos_shortcut_labels_keep_existing_symbols() {
+        let labels = ShortcutLabels::MACOS;
+        assert_eq!(labels.toggle_selection, "⌘ / Ctrl");
+        assert_eq!(labels.select_all, "⌘A");
+        assert_eq!(labels.search, "⌘F");
+        assert_eq!(labels.open_file, "⌘O");
+        assert_eq!(labels.save_layout, "⌘S");
+        assert_eq!(labels.undo, "⌘Z");
+        assert_eq!(labels.redo, "⌘⇧Z");
+        assert_eq!(labels.undo_hint, "⌘Z 可撤销");
+    }
+
+    #[test]
+    fn windows_linux_shortcut_labels_use_ctrl_names() {
+        let labels = ShortcutLabels::WINDOWS_LINUX;
+        assert_eq!(labels.toggle_selection, "Ctrl");
+        assert_eq!(labels.select_all, "Ctrl+A");
+        assert_eq!(labels.search, "Ctrl+F");
+        assert_eq!(labels.open_file, "Ctrl+O");
+        assert_eq!(labels.save_layout, "Ctrl+S");
+        assert_eq!(labels.undo, "Ctrl+Z");
+        assert_eq!(labels.redo, "Ctrl+Shift+Z");
+        assert_eq!(labels.undo_hint, "Ctrl+Z 可撤销");
+    }
+
+    #[test]
+    fn command_modifier_matches_platform_shortcut_labels() {
+        assert!(keyboard::Modifiers::COMMAND.command());
+        #[cfg(target_os = "macos")]
+        assert_eq!(keyboard::Modifiers::COMMAND, keyboard::Modifiers::LOGO);
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(keyboard::Modifiers::COMMAND, keyboard::Modifiers::CTRL);
     }
 }
