@@ -8,6 +8,7 @@ use topo_layout::LayoutOptions;
 use topo_render::Scene;
 
 mod datacom_summary;
+mod incident_path;
 #[cfg(test)]
 mod plane_tests;
 
@@ -15,6 +16,7 @@ pub use datacom_summary::{
     DatacomLevelBucket, DatacomNodeBucket, DatacomPlaneBucket, DatacomRedundancyBucket,
     DatacomSummary,
 };
+pub use incident_path::{IncidentHop, IncidentNodePath, IncidentPredecessor};
 
 const ALL_LAYER_BITS: u8 = LayerMask::PHYSICAL_BIT | LayerMask::L2_BIT | LayerMask::L3_BIT;
 const LOGICAL_LAYER_BITS: u8 = LayerMask::L2_BIT | LayerMask::L3_BIT;
@@ -1252,6 +1254,7 @@ pub struct IncidentAnalysis {
     pub layers: LayerMask,
     pub source_nodes: Vec<NodeIndex>,
     pub node_distances: Vec<Option<u8>>,
+    pub node_predecessors: Vec<Option<IncidentPredecessor>>,
     pub link_distances: Vec<Option<u8>>,
     pub affected_nodes: Vec<NodeIndex>,
     pub affected_links: Vec<LinkIndex>,
@@ -1364,7 +1367,7 @@ impl IncidentAnalysis {
             resolve_incident_source(scene, &source, layers, link_plane, source_policy)?;
         let snapshot = scene.snapshot();
         let index = scene.network_index();
-        let radius = radius.clamp(1, 4);
+        let radius = radius.clamp(1, 8);
         let node_count = snapshot.nodes.len();
         let link_count = snapshot.links.len();
         let control_only_links = scene.datacom().has_data().then(|| {
@@ -1383,6 +1386,7 @@ impl IncidentAnalysis {
                 .is_some_and(|flags| flags[link as usize])
         };
         let mut node_distances = vec![None; node_count];
+        let mut node_predecessors = vec![None; node_count];
         let mut link_distances = vec![None; link_count];
         let mut affected_link_flags = vec![false; link_count];
         let mut neighborhood_link_flags = vec![false; link_count];
@@ -1430,6 +1434,7 @@ impl IncidentAnalysis {
                 layers,
                 source_nodes,
                 node_distances,
+                node_predecessors,
                 link_distances,
                 affected_nodes,
                 affected_links: source_link.into_iter().collect(),
@@ -1468,10 +1473,27 @@ impl IncidentAnalysis {
                 affected_link_flags[entry.link as usize] = true;
                 neighborhood_link_flags[entry.link as usize] = true;
                 record_distance(&mut link_distances[entry.link as usize], next_distance);
-                let next_slot = &mut node_distances[entry.neighbor as usize];
-                if next_slot.is_none_or(|existing| next_distance < existing) {
-                    *next_slot = Some(next_distance);
+                let next_node = entry.neighbor as usize;
+                let previous_distance = node_distances[next_node];
+                if previous_distance.is_none_or(|existing| next_distance < existing) {
+                    node_distances[next_node] = Some(next_distance);
+                    node_predecessors[next_node] = Some(IncidentPredecessor {
+                        node,
+                        link: entry.link,
+                    });
                     queue.push_back(entry.neighbor);
+                } else if previous_distance == Some(next_distance) {
+                    let candidate = IncidentPredecessor {
+                        node,
+                        link: entry.link,
+                    };
+                    if incident_path::prefer_predecessor(
+                        snapshot,
+                        candidate,
+                        node_predecessors[next_node],
+                    ) {
+                        node_predecessors[next_node] = Some(candidate);
+                    }
                 }
             }
         }
@@ -1649,6 +1671,7 @@ impl IncidentAnalysis {
             layers,
             source_nodes,
             node_distances,
+            node_predecessors,
             link_distances,
             affected_nodes,
             affected_links,
@@ -1664,6 +1687,15 @@ impl IncidentAnalysis {
             downstream_dependencies,
             bypass_candidates,
         })
+    }
+
+    pub fn node_path(&self, node: NodeIndex) -> Option<IncidentNodePath> {
+        incident_path::reconstruct_node_path(
+            node,
+            &self.node_distances,
+            &self.source_nodes,
+            &self.node_predecessors,
+        )
     }
 }
 
@@ -3178,9 +3210,9 @@ mod tests {
             physical,
         )
         .unwrap();
-        assert_eq!(both.radius, 4);
-        assert_eq!(both.affected_nodes.len(), 5);
-        assert_eq!(both.affected_links.len(), 4);
+        assert_eq!(both.radius, 8);
+        assert_eq!(both.affected_nodes.len(), 6);
+        assert_eq!(both.affected_links.len(), 5);
 
         let l2 = IncidentAnalysis::compute(
             &scene,
@@ -3379,6 +3411,332 @@ mod tests {
         assert_eq!(forward["p1"], (Some(2), Some(0)));
         assert_eq!(forward["shared"], (Some(1), Some(1)));
         assert_eq!(forward["top"], (Some(1), Some(2)));
+    }
+
+    #[test]
+    fn incident_node_paths_resolve_equal_distance_edges_by_link_then_node_id() {
+        let analyze = |reverse: bool| {
+            let link_order = if reverse {
+                vec![
+                    ("b-second", "n1", "t"),
+                    ("a-second", "n9", "t"),
+                    ("m2", "s", "n1"),
+                    ("m1", "s", "n9"),
+                    ("a-parallel", "s", "parallel"),
+                    ("z-parallel", "s", "parallel"),
+                ]
+            } else {
+                vec![
+                    ("z-parallel", "s", "parallel"),
+                    ("a-parallel", "s", "parallel"),
+                    ("m1", "s", "n9"),
+                    ("m2", "s", "n1"),
+                    ("a-second", "n9", "t"),
+                    ("b-second", "n1", "t"),
+                ]
+            };
+            let node_order = if reverse {
+                ["t", "parallel", "n1", "n9", "s"]
+            } else {
+                ["s", "n1", "n9", "t", "parallel"]
+            };
+            let nodes = node_order
+                .into_iter()
+                .map(|id| {
+                    json!({
+                        "id": id,
+                        "name": id.to_uppercase(),
+                        "tier": "unknown",
+                        "status": "up",
+                        "layers": ["physical"]
+                    })
+                })
+                .collect::<Vec<_>>();
+            let mut ports = Vec::new();
+            let mut links = Vec::new();
+            for (id, source, target) in link_order {
+                let source_port = format!("{id}:source");
+                let target_port = format!("{id}:target");
+                ports.push(json!({
+                    "id": source_port,
+                    "node_id": source,
+                    "name": "source",
+                    "status": "up"
+                }));
+                ports.push(json!({
+                    "id": target_port,
+                    "node_id": target,
+                    "name": "target",
+                    "status": "up"
+                }));
+                links.push(json!({
+                    "id": id,
+                    "name": id,
+                    "layer": "physical",
+                    "source_port": source_port,
+                    "target_port": target_port,
+                    "direction": "both",
+                    "status": "up"
+                }));
+            }
+            let scene = scene_from_value(json!({
+                "schema_version": "1.0",
+                "network_id": "incident-stable-path",
+                "name": "Incident stable path",
+                "nodes": nodes,
+                "ports": ports,
+                "links": links
+            }));
+            let analysis = IncidentAnalysis::compute(
+                &scene,
+                IncidentSource::Node("s".to_owned()),
+                2,
+                IncidentDirection::Both,
+                LayerMask::from_bits(LayerMask::PHYSICAL_BIT),
+            )
+            .unwrap();
+            let snapshot = scene.snapshot();
+            let path = analysis
+                .node_path(scene.node_index("t").unwrap())
+                .expect("target path exists");
+            let hops = path
+                .hops
+                .iter()
+                .map(|hop| {
+                    (
+                        snapshot.links[hop.link as usize].id.clone(),
+                        snapshot.nodes[hop.from_node as usize].id.clone(),
+                        snapshot.nodes[hop.to_node as usize].id.clone(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let parallel = analysis
+                .node_path(scene.node_index("parallel").unwrap())
+                .expect("parallel target path exists");
+            assert_eq!(parallel.hops.len(), 1);
+            let parallel_link = snapshot.links[parallel.hops[0].link as usize].id.clone();
+            (hops, parallel_link)
+        };
+
+        let forward = analyze(false);
+        let reversed = analyze(true);
+        assert_eq!(forward, reversed);
+        assert_eq!(
+            forward,
+            (
+                vec![
+                    ("m1".to_owned(), "s".to_owned(), "n9".to_owned()),
+                    ("a-second".to_owned(), "n9".to_owned(), "t".to_owned()),
+                ],
+                "a-parallel".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn incident_node_paths_cover_eight_hops_self_loops_and_layer_direction() {
+        let mut nodes = (0..9)
+            .map(|index| {
+                json!({
+                    "id": format!("n{index}"),
+                    "name": format!("N{index}"),
+                    "tier": "unknown",
+                    "status": "up",
+                    "layers": ["physical", "l2"]
+                })
+            })
+            .collect::<Vec<_>>();
+        nodes.reverse();
+        let mut link_order = (0..8)
+            .map(|index| {
+                (
+                    format!("l{index:02}"),
+                    format!("n{index}"),
+                    format!("n{}", index + 1),
+                    "physical",
+                    "forward",
+                )
+            })
+            .collect::<Vec<_>>();
+        link_order.push((
+            "a-l2-shortcut".to_owned(),
+            "n0".to_owned(),
+            "n2".to_owned(),
+            "l2",
+            "both",
+        ));
+        link_order.push((
+            "z-loop".to_owned(),
+            "n0".to_owned(),
+            "n0".to_owned(),
+            "physical",
+            "forward",
+        ));
+        let mut ports = Vec::new();
+        let mut links = Vec::new();
+        for (id, source, target, layer, direction) in link_order.into_iter().rev() {
+            let source_port = format!("{id}:source");
+            let target_port = format!("{id}:target");
+            ports.push(json!({
+                "id": source_port,
+                "node_id": source,
+                "name": "source",
+                "status": "up"
+            }));
+            ports.push(json!({
+                "id": target_port,
+                "node_id": target,
+                "name": "target",
+                "status": "up"
+            }));
+            links.push(json!({
+                "id": id,
+                "name": id,
+                "layer": layer,
+                "source_port": source_port,
+                "target_port": target_port,
+                "direction": direction,
+                "status": "up"
+            }));
+        }
+        let scene = scene_from_value(json!({
+            "schema_version": "1.0",
+            "network_id": "incident-eight-hop",
+            "name": "Incident eight hop",
+            "nodes": nodes,
+            "ports": ports,
+            "links": links
+        }));
+        let physical = LayerMask::from_bits(LayerMask::PHYSICAL_BIT);
+        let target = scene.node_index("n8").unwrap();
+        let seven = IncidentAnalysis::compute(
+            &scene,
+            IncidentSource::Node("n0".to_owned()),
+            7,
+            IncidentDirection::Downstream,
+            physical,
+        )
+        .unwrap();
+        assert_eq!(seven.node_distances[target as usize], None);
+        assert!(seven.node_path(target).is_none());
+
+        let eight = IncidentAnalysis::compute(
+            &scene,
+            IncidentSource::Node("n0".to_owned()),
+            8,
+            IncidentDirection::Downstream,
+            physical,
+        )
+        .unwrap();
+        assert_eq!(eight.node_distances[target as usize], Some(8));
+        let path = eight.node_path(target).unwrap();
+        assert_eq!(
+            path.hops
+                .iter()
+                .map(|hop| scene.snapshot().links[hop.link as usize].id.as_str())
+                .collect::<Vec<_>>(),
+            (0..8)
+                .map(|index| format!("l{index:02}"))
+                .collect::<Vec<_>>()
+        );
+        let source = scene.node_index("n0").unwrap();
+        assert!(eight.node_path(source).unwrap().hops.is_empty());
+        assert!(eight
+            .neighborhood_links
+            .iter()
+            .any(|&link| scene.snapshot().links[link as usize].id == "z-loop"));
+
+        let upstream = IncidentAnalysis::compute(
+            &scene,
+            IncidentSource::Node("n0".to_owned()),
+            8,
+            IncidentDirection::Upstream,
+            physical,
+        )
+        .unwrap();
+        assert_eq!(
+            upstream
+                .affected_links
+                .iter()
+                .map(|&link| scene.snapshot().links[link as usize].id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["z-loop"]
+        );
+        assert!(upstream
+            .node_path(scene.node_index("n1").unwrap())
+            .is_none());
+
+        let l2 = IncidentAnalysis::compute(
+            &scene,
+            IncidentSource::Node("n0".to_owned()),
+            1,
+            IncidentDirection::Both,
+            LayerMask::from_bits(LayerMask::L2_BIT),
+        )
+        .unwrap();
+        let shortcut = l2.node_path(scene.node_index("n2").unwrap()).unwrap();
+        assert_eq!(shortcut.hops.len(), 1);
+        assert_eq!(
+            scene.snapshot().links[shortcut.hops[0].link as usize].id,
+            "a-l2-shortcut"
+        );
+    }
+
+    #[test]
+    fn incident_paths_honor_planes_and_keep_control_sources_endpoint_only() {
+        let scene = branch_ha_scene();
+        let everything = LayerMask::from_bits(0b111);
+        let underlay = IncidentAnalysis::compute_filtered(
+            &scene,
+            IncidentSource::Node("n01".to_owned()),
+            1,
+            IncidentDirection::Both,
+            everything,
+            Some("underlay"),
+        )
+        .unwrap();
+        let target = scene.node_index("n03").unwrap();
+        let path = underlay.node_path(target).unwrap();
+        assert_eq!(path.hops.len(), 1);
+        assert_eq!(
+            scene.snapshot().links[path.hops[0].link as usize].id,
+            "br-l3-ar1-fw1"
+        );
+
+        let control_node = IncidentAnalysis::compute_filtered(
+            &scene,
+            IncidentSource::Node("n03".to_owned()),
+            8,
+            IncidentDirection::Both,
+            everything,
+            Some("control"),
+        )
+        .unwrap();
+        assert!(control_node.affected_links.is_empty());
+        assert!(control_node
+            .node_path(scene.node_index("n07").unwrap())
+            .is_none());
+
+        let control_source = IncidentAnalysis::compute_filtered(
+            &scene,
+            IncidentSource::Link("br-phy-fw-hb".to_owned()),
+            8,
+            IncidentDirection::Both,
+            everything,
+            Some("control"),
+        )
+        .unwrap();
+        assert!(control_source.source_control_only);
+        assert!(control_source
+            .node_path(scene.node_index("n03").unwrap())
+            .unwrap()
+            .hops
+            .is_empty());
+        assert!(control_source
+            .node_path(scene.node_index("n07").unwrap())
+            .unwrap()
+            .hops
+            .is_empty());
     }
 
     #[test]

@@ -11,8 +11,11 @@ use super::{
     section_line, status_text, AppState, Message, PanelPage,
 };
 use crate::analysis::{AnomalyRef, FocusTarget, IncidentDirection, IncidentSource, NetworkSummary};
+use crate::canvas::Selection;
 use crate::icons::Icon;
 use crate::ui;
+
+mod path;
 
 const QUICK_SOURCE_PAGE_SIZE: usize = 3;
 
@@ -216,6 +219,10 @@ pub(super) fn panel(state: &AppState) -> Element<'static, Message> {
     .width(Length::Fill)
     .style(|_| ui::soft_group_style())
     .into()];
+
+    if let Some(basis) = path::basis_card(scene, &incident.analysis, &state.selection) {
+        children.push(basis);
+    }
 
     if incident.analysis.source_control_only {
         children.push(
@@ -442,7 +449,7 @@ fn empty_panel(state: &AppState, scene: &Scene, snapshot: &Snapshot) -> Element<
             None,
         ),
         ui::hairline(),
-        text("选择网元或链路作为假设源，查看 1–4 层邻接；跨层依赖依据包内支撑关系计算，深度单独统计。结果仅表示潜在结构影响，不代表实流量、现网中断或已确认切换。")
+        text("选择网元或链路作为假设源，查看 1–8 跳邻接；跨层依赖依据包内支撑关系计算，深度单独统计。结果仅表示潜在结构影响，不代表实流量、现网中断或已确认切换。")
             .size(12)
             .color(ui::TEXT_SECONDARY)
             .wrapping(Wrapping::WordOrGlyph)
@@ -566,47 +573,17 @@ fn empty_panel(state: &AppState, scene: &Scene, snapshot: &Snapshot) -> Element<
 }
 
 fn incident_controls(incident: &super::super::IncidentState) -> Element<'static, Message> {
-    let mut radii = Vec::new();
-    for radius in 1..=4 {
-        let active = incident.radius == radius;
-        radii.push(
-            button(text(format!("{radius} 层")).size(12).color(if active {
-                iced::Color::WHITE
-            } else {
-                ui::TEXT_SECONDARY
-            }))
-            .on_press(Message::SetIncidentRadius(radius))
-            .style(ui::segment_style(active))
-            .padding([5, 5])
-            .width(Length::Fill)
-            .into(),
-        );
-    }
-    let mut directions: Vec<Element<'static, Message>> = Vec::new();
-    for direction in IncidentDirection::ALL {
-        let active = incident.direction == direction;
-        directions.push(
-            button(text(direction.label()).size(12).color(if active {
-                iced::Color::WHITE
-            } else {
-                ui::TEXT_SECONDARY
-            }))
-            .on_press(Message::SetIncidentDirection(direction))
-            .style(ui::segment_style(active))
-            .padding([5, 4])
-            .width(Length::Fill)
-            .into(),
-        );
-    }
+    let radii = incident_radius_buttons(incident);
+    let directions = incident_direction_buttons(incident);
     container(
         Column::with_children(vec![
             row![
-                text("邻接")
+                text("邻接跳数")
                     .size(12)
                     .font(ui::medium_font())
                     .color(ui::TEXT_SECONDARY)
-                    .width(Length::Fixed(40.0)),
-                Row::with_children(radii).spacing(3).width(Length::Fill),
+                    .width(Length::Fixed(54.0)),
+                Row::with_children(radii).spacing(2).width(Length::Fill),
             ]
             .align_y(Alignment::Center)
             .into(),
@@ -615,9 +592,9 @@ fn incident_controls(incident: &super::super::IncidentState) -> Element<'static,
                     .size(12)
                     .font(ui::medium_font())
                     .color(ui::TEXT_SECONDARY)
-                    .width(Length::Fixed(40.0)),
+                    .width(Length::Fixed(54.0)),
                 Row::with_children(directions)
-                    .spacing(3)
+                    .spacing(2)
                     .width(Length::Fill),
             ]
             .align_y(Alignment::Center)
@@ -629,6 +606,47 @@ fn incident_controls(incident: &super::super::IncidentState) -> Element<'static,
     .width(Length::Fill)
     .style(|_| ui::soft_group_style())
     .into()
+}
+
+fn incident_radius_buttons(
+    incident: &super::super::IncidentState,
+) -> Vec<Element<'static, Message>> {
+    (1..=8)
+        .map(|radius| {
+            let active = incident.radius == radius;
+            button(text(radius.to_string()).size(12).color(if active {
+                iced::Color::WHITE
+            } else {
+                ui::TEXT_SECONDARY
+            }))
+            .on_press(Message::SetIncidentRadius(radius))
+            .style(ui::segment_style(active))
+            .padding([5, 3])
+            .width(Length::Fill)
+            .into()
+        })
+        .collect()
+}
+
+fn incident_direction_buttons(
+    incident: &super::super::IncidentState,
+) -> Vec<Element<'static, Message>> {
+    IncidentDirection::ALL
+        .into_iter()
+        .map(|direction| {
+            let active = incident.direction == direction;
+            button(text(direction.label()).size(12).color(if active {
+                iced::Color::WHITE
+            } else {
+                ui::TEXT_SECONDARY
+            }))
+            .on_press(Message::SetIncidentDirection(direction))
+            .style(ui::segment_style(active))
+            .padding([5, 4])
+            .width(Length::Fill)
+            .into()
+        })
+        .collect()
 }
 
 fn incident_stat(
@@ -693,41 +711,71 @@ fn node_target_section(
                 .and_then(|distance| *distance)
                 .map_or_else(String::new, |distance| {
                     if distance == 0 {
-                        " · 源".to_owned()
+                        " · 0跳源端点".to_owned()
                     } else {
-                        format!(" · 邻接 {distance} 层")
+                        format!(" · 邻接 {distance} 跳")
                     }
                 })
         };
-        children.push(
-            button(
-                row![
-                    ui::icon(Icon::Monitor, 14.0, ui::status_color(node.status)),
-                    Column::with_children(vec![
-                        text(node.name.clone())
-                            .size(13)
-                            .font(ui::medium_font())
-                            .color(ui::TEXT)
-                            .wrapping(Wrapping::None)
-                            .into(),
-                        text(format!("{}{}", status_text(node.status), suffix))
-                            .size(12)
-                            .color(ui::status_color(node.status))
-                            .into(),
-                    ])
-                    .spacing(1)
-                    .width(Length::Fill),
-                    ui::icon(Icon::LocateFixed, 12.0, ui::TEXT_SECONDARY),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .on_press(Message::Locate(FocusTarget::Node(node.id.clone())))
-            .style(ui::list_button_style(false))
-            .padding([5, 6])
+        let selected = matches!(
+            &state.selection,
+            Selection::Node { id } if id == &node.id
+        ) || matches!(
+            &state.selection,
+            Selection::Nodes { ids } if ids.len() == 1 && ids[0].as_str() == node.id
+        );
+        let mut row_children: Vec<Element<'static, Message>> = vec![
+            ui::icon(Icon::Monitor, 14.0, ui::status_color(node.status)).into(),
+            Column::with_children(vec![
+                text(node.name.clone())
+                    .size(13)
+                    .font(ui::medium_font())
+                    .color(ui::TEXT)
+                    .wrapping(Wrapping::None)
+                    .into(),
+                text(format!("{}{}", status_text(node.status), suffix))
+                    .size(12)
+                    .color(ui::status_color(node.status))
+                    .into(),
+            ])
+            .spacing(1)
             .width(Length::Fill)
             .into(),
-        );
+        ];
+        if !selected {
+            row_children.push(ui::icon(Icon::LocateFixed, 12.0, ui::TEXT_SECONDARY).into());
+        }
+        let row = button(
+            Row::with_children(row_children)
+                .spacing(6)
+                .align_y(Alignment::Center),
+        )
+        .on_press(Message::Locate(FocusTarget::Node(node.id.clone())))
+        .style(ui::list_button_style(false))
+        .padding([5, 6])
+        .width(Length::Fill);
+        if selected {
+            children.push(
+                Row::with_children(vec![
+                    row.into(),
+                    button(
+                        text("查看依据 ↑")
+                            .size(11)
+                            .font(ui::medium_font())
+                            .color(ui::PRIMARY),
+                    )
+                    .on_press(Message::ShowIncidentBasis)
+                    .style(ui::ghost_button_style)
+                    .padding([5, 6])
+                    .into(),
+                ])
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .into(),
+            );
+        } else {
+            children.push(row.into());
+        }
     }
     children.extend(pager_row(
         state,
@@ -872,7 +920,7 @@ fn source_title(scene: &Scene, source: &IncidentSource) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::QuickSourceCache;
+    use super::{incident_radius_buttons, QuickSourceCache};
     use crate::analysis::{
         FocusTarget, IncidentAnalysis, IncidentDirection, IncidentSource, NetworkSummary, ViewMode,
     };
@@ -880,7 +928,9 @@ mod tests {
     use crate::canvas::Selection;
     use crate::cli::CliOptions;
     use crate::pipeline::load_pipeline;
-    use iced::Size;
+    use iced::advanced::{layout, widget::tree};
+    use iced::widget::Row;
+    use iced::{Element, Length, Size};
     use std::path::PathBuf;
 
     fn fixture_path(file: &str) -> PathBuf {
@@ -957,6 +1007,13 @@ mod tests {
             vec!["w03", "w04"]
         );
         for id in ["w03", "w04"] {
+            let support_node = state
+                .scene
+                .as_ref()
+                .unwrap()
+                .node_index(id)
+                .expect("support node exists");
+            assert!(analysis.node_path(support_node).is_none());
             let _ = update(
                 &mut state,
                 Message::Locate(FocusTarget::Node(id.to_owned())),
@@ -985,5 +1042,49 @@ mod tests {
         assert!(analysis.support_links.is_empty());
         assert!(analysis.support_only_nodes.is_empty());
         assert!(analysis.affected_business_links.is_empty());
+    }
+
+    #[test]
+    fn incident_radius_controls_fit_eight_compact_options_in_the_right_panel() {
+        let loaded = load_pipeline(&fixture_path("operations.topo.json")).unwrap();
+        let (mut state, _) = boot(CliOptions {
+            file: None,
+            capture_dir: None,
+            bench: None,
+            smoke_exit_ms: None,
+        });
+        state.canvas_logical_size = Some(Size::new(800.0, 600.0));
+        state.content_logical_size = Size::new(720.0, 480.0);
+        state.dpi_scale = 1.0;
+        state.accept_normal_loaded(loaded, Some(crate::app::SceneOrigin::File));
+        state.loading = false;
+        let _ = update(
+            &mut state,
+            Message::SetIncidentSource(FocusTarget::Node("pe-01".to_owned())),
+        );
+        let incident = state.incident.as_ref().unwrap();
+        assert_eq!(incident.radius, 1);
+        let radii = incident_radius_buttons(incident);
+        assert_eq!(radii.len(), 8);
+        let mut row: Element<'static, Message> = Row::with_children(radii)
+            .spacing(2)
+            .width(Length::Fill)
+            .into();
+        let renderer = iced::Renderer::new(crate::ui::ui_font(), 16.0.into());
+        let mut tree = tree::Tree::new(&row);
+        let node = row.as_widget_mut().layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, Size::new(214.0, 40.0)),
+        );
+        assert!((node.size().width - 214.0).abs() < 0.5);
+        let children = layout::Layout::new(&node).children().collect::<Vec<_>>();
+        assert_eq!(children.len(), 8);
+        for child in children {
+            let bounds = child.bounds();
+            assert!(bounds.x >= -0.01);
+            assert!(bounds.x + bounds.width <= 214.01);
+        }
+        state.tile_pool.cancel_all();
     }
 }

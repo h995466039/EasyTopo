@@ -46,6 +46,7 @@ const GROUP_TREE_COLLAPSE_THRESHOLD: usize = 50;
 pub(super) const GROUP_TREE_PAGE_SIZE: usize = 30;
 pub(super) const GROUP_TREE_SCROLL_ID: &str = "easy-topo-group-tree";
 pub(super) const SIDEBAR_SCROLL_ID: &str = "easy-topo-sidebar";
+pub(super) const RIGHT_PANEL_SCROLL_ID: &str = "easy-topo-right-panel";
 pub(super) const GROUP_TREE_ROW_PITCH: f32 = 29.0;
 const GROUP_TREE_ROW_HEIGHT: f32 = 28.0;
 const GROUP_TREE_INDENT_STEP: f32 = 8.0;
@@ -1403,7 +1404,10 @@ fn canvas_workspace(state: &AppState) -> Element<'_, Message> {
             },
         ));
     }
-    if state.reveal_return.is_some() && state.load_error.is_none() && !state.loading {
+    if (state.incident_hop_return.is_some() || state.reveal_return.is_some())
+        && state.load_error.is_none()
+        && !state.loading
+    {
         layers.push(overlay(
             return_banner(state),
             Alignment::Center,
@@ -1645,11 +1649,14 @@ fn load_error_overlay(state: &AppState) -> Option<Element<'static, Message>> {
 }
 
 fn return_banner(state: &AppState) -> Element<'static, Message> {
+    let incident_hop = state.incident_hop_return.is_some();
     let navigation = state
         .reveal_return
         .as_ref()
         .is_some_and(|return_state| return_state.kind == RevealReturnKind::Navigation);
-    let (tag, action) = if navigation {
+    let (tag, action) = if incident_hop {
+        ("邻接跳", "返回事故依据")
+    } else if navigation {
         ("已选网元", "返回网元导航")
     } else {
         ("已定位", "返回之前视图")
@@ -2767,6 +2774,7 @@ fn right_panel(state: &AppState, drawer: bool) -> Element<'static, Message> {
             .into(),
             ui::hairline(),
             scrollable(container(content).padding([10, 10]).width(Length::Fill))
+                .id(RIGHT_PANEL_SCROLL_ID)
                 .height(Length::Fill)
                 .width(Length::Fill)
                 .into(),

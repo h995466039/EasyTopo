@@ -2394,7 +2394,7 @@ fn draw_incident_links(
             });
         let bucket = if distance == 0 {
             0
-        } else if distance <= 2 {
+        } else if distance <= 4 {
             1
         } else {
             2
@@ -3103,9 +3103,6 @@ fn draw_incident_nodes(
                 .flatten()
                 .unwrap_or(1)
         };
-        if distance > 4 {
-            continue;
-        }
         let ring_radius = style.radius
             + if is_source {
                 INCIDENT_SOURCE_RING_OFFSET
@@ -3201,7 +3198,7 @@ fn draw_incident_support_nodes(
 fn incident_color(distance: u8) -> Color {
     if distance == 0 {
         INCIDENT_RED
-    } else if distance <= 2 {
+    } else if distance <= 4 {
         INCIDENT_AMBER
     } else {
         INCIDENT_PURPLE
@@ -4386,6 +4383,7 @@ mod tests {
             layers: LayerMask::from_bits(0b111),
             source_nodes: Vec::new(),
             node_distances: vec![None; scene.snapshot().nodes.len()],
+            node_predecessors: vec![None; scene.snapshot().nodes.len()],
             link_distances,
             affected_nodes: Vec::new(),
             affected_links,
@@ -4974,6 +4972,13 @@ mod tests {
     }
 
     #[test]
+    fn incident_colors_use_the_four_and_five_hop_tiers() {
+        assert_eq!(incident_color(0), INCIDENT_RED);
+        assert_eq!(incident_color(4), INCIDENT_AMBER);
+        assert_eq!(incident_color(5), INCIDENT_PURPLE);
+    }
+
+    #[test]
     fn canvas_node_shapes_use_shared_outline_vertices() {
         let center = Point::new(37.5, -12.25);
         let radius = 15.52_f32;
@@ -5081,6 +5086,7 @@ mod tests {
             layers: layer_mask,
             source_nodes: Vec::new(),
             node_distances: vec![None],
+            node_predecessors: vec![None],
             link_distances: Vec::new(),
             affected_nodes: Vec::new(),
             affected_links: Vec::new(),
@@ -5151,6 +5157,26 @@ mod tests {
         );
         let geometry = frame.into_geometry();
         assert!(live_primitives(&geometry).is_empty());
+
+        let mut eight_hop = incident.clone();
+        eight_hop.source = IncidentSource::Link("source-link".to_owned());
+        eight_hop.node_distances[0] = Some(8);
+        eight_hop.affected_nodes = vec![0];
+        let mut frame = canvas::Frame::new(&renderer, Size::new(800.0, 600.0));
+        draw_incident_nodes(
+            &mut frame,
+            &scene,
+            &projection,
+            transform,
+            &eight_hop,
+            false,
+            None,
+        );
+        let geometry = frame.into_geometry();
+        assert!(
+            !live_primitives(&geometry).is_empty(),
+            "eighth-hop incident nodes must remain visible on the canvas"
+        );
 
         let hidden = projection_for(
             &scene,
@@ -5282,6 +5308,7 @@ mod tests {
             layers: physical,
             source_nodes: Vec::new(),
             node_distances: vec![Some(0), Some(2), None, Some(1)],
+            node_predecessors: vec![None; 4],
             link_distances: vec![Some(1), Some(2), Some(1)],
             affected_nodes: vec![0, 1, 3],
             affected_links: vec![0, 1, 2],

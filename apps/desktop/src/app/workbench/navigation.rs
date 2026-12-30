@@ -13,8 +13,7 @@ use crate::icons::Icon;
 use crate::ui;
 
 use super::super::{
-    selection, AppState, Message, NavigationCategory, PanelPage, RevealReturn, RevealReturnKind,
-    RightTab, WorkbenchNotice,
+    selection, AppState, Message, NavigationCategory, RevealReturnKind, RightTab, WorkbenchNotice,
 };
 use super::{page_bounds, pager_row, WorkbenchState, NAVIGATION_PAGE_SIZE};
 
@@ -125,24 +124,8 @@ impl AppState {
             return;
         }
 
-        let previous = RevealReturn {
-            kind: RevealReturnKind::Navigation,
-            right_tab: self.right_tab,
-            view_mode: self.view_mode,
-            layers: self.layers,
-            link_plane: self.link_plane.clone(),
-            selection: self.selection.clone(),
-            selection_sources: self.selection_sources.clone(),
-            camera: self.camera,
-            collapsed_groups: self.collapsed_groups.clone(),
-            group_tree_page: self.workbench.page(PanelPage::GroupTree),
-            group_tree_scroll_y: self.workbench.group_tree_scroll_y(),
-            pages: self.workbench.page_snapshot(),
-            navigation_category: self.workbench.navigation_category(),
-            left_panel_open: self.left_panel_open,
-            right_panel_open: self.right_panel_open,
-            drawer: self.workbench.drawer,
-        };
+        let previous = self.capture_reveal_return(RevealReturnKind::Navigation);
+        self.incident_hop_return = None;
         self.reveal_return = Some(previous);
         self.zoom_preview = None;
         let _ = self.discard_pointer_interaction();
@@ -346,24 +329,29 @@ fn themed_row_segments(segments: Vec<Element<'static, Message>>) -> Element<'sta
 }
 
 pub(super) fn return_action(state: &AppState) -> Option<Element<'static, Message>> {
-    if state.selection.is_none()
-        || !state
-            .reveal_return
-            .as_ref()
-            .is_some_and(|return_state| return_state.kind == RevealReturnKind::Navigation)
-    {
+    let incident_hop = state.incident_hop_return.is_some();
+    let navigation_return = state
+        .reveal_return
+        .as_ref()
+        .is_some_and(|return_state| return_state.kind == RevealReturnKind::Navigation);
+    if state.selection.is_none() || (!incident_hop && !navigation_return) {
         return None;
     }
+    let (label, hint) = if incident_hop {
+        ("返回事故依据", "Esc · 恢复事故页")
+    } else {
+        ("返回网元导航", "Esc · 恢复镜头")
+    };
     Some(
         button(
             row![
                 ui::icon(Icon::ArrowUp, 13.0, ui::PRIMARY),
-                text("返回网元导航")
+                text(label)
                     .size(12)
                     .font(ui::medium_font())
                     .color(ui::PRIMARY),
                 space::horizontal(),
-                text("Esc · 恢复镜头").size(11).color(ui::TEXT_SECONDARY),
+                text(hint).size(11).color(ui::TEXT_SECONDARY),
             ]
             .spacing(5)
             .align_y(Alignment::Center),
@@ -567,7 +555,7 @@ mod tests {
     use super::{NavigationState, NAVIGATION_PAGE_SIZE};
     use crate::analysis::{
         DatacomLevelBucket, DatacomNodeBucket, DatacomRedundancyBucket, DatacomSummary,
-        NetworkSummary, ViewMode,
+        FocusTarget, NetworkSummary, ViewMode,
     };
     use crate::app::selection::{selection_bounds, selection_node_ids};
     use crate::app::{
@@ -978,5 +966,36 @@ mod tests {
         assert_eq!(state.workbench.plane_page(7), 0);
         assert!(state.reveal_return.is_none());
         assert!(state.workbench.navigation_has_semantics());
+    }
+
+    #[test]
+    fn navigation_clears_an_outstanding_incident_hop_return() {
+        let mut state = state_for(BuiltinNetwork::BranchHa);
+        state
+            .workbench
+            .set_navigation_category(NavigationCategory::Roles);
+        let _ = update(
+            &mut state,
+            Message::SetIncidentSource(FocusTarget::Node("n01".to_owned())),
+        );
+        let _ = update(
+            &mut state,
+            Message::Locate(FocusTarget::Node("n03".to_owned())),
+        );
+        let _ = update(
+            &mut state,
+            Message::LocateIncidentLink("br-l3-ar1-fw1".to_owned()),
+        );
+        assert!(state.incident_hop_return.is_some());
+
+        let _ = update(&mut state, Message::SelectNavigationBucket(5));
+        assert!(state.incident_hop_return.is_none());
+        assert_eq!(
+            state.reveal_return.as_ref().unwrap().kind,
+            RevealReturnKind::Navigation
+        );
+        let _ = update(&mut state, Message::ReturnFromLocate);
+        assert!(state.reveal_return.is_none());
+        assert_eq!(state.right_tab, RightTab::Details);
     }
 }

@@ -190,6 +190,7 @@ fn boot(options: CliOptions) -> (AppState, Task<Message>) {
         save_in_flight: None,
         notice: None,
         reveal_return: None,
+        incident_hop_return: None,
         workbench: workbench::WorkbenchState::default(),
         pointer: None,
         space_down: false,
@@ -595,6 +596,7 @@ struct AppState {
     save_in_flight: Option<SaveIdentity>,
     notice: Option<WorkbenchNotice>,
     reveal_return: Option<RevealReturn>,
+    incident_hop_return: Option<RevealReturn>,
     workbench: workbench::WorkbenchState,
     pointer: Option<LogicalPoint>,
     space_down: bool,
@@ -811,6 +813,8 @@ pub enum Message {
     ToggleGroup(String),
     SelectGroup(String),
     Locate(FocusTarget),
+    LocateIncidentLink(String),
+    ShowIncidentBasis,
     SetIncidentFromSelection,
     SetIncidentSource(FocusTarget),
     SetIncidentRadius(u8),
@@ -986,6 +990,7 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
             result,
         } => state.handle_loaded(request_seq, *result),
         Message::LayoutReady { request_id, result } => {
+            state.incident_hop_return = None;
             state.handle_layout_ready(request_id, *result);
             Task::none()
         }
@@ -1112,21 +1117,26 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::SetLayout(layout) => {
             state.workbench.close_filter_panel();
+            state.incident_hop_return = None;
             state.set_layout(layout)
         }
         Message::RearrangeSolution => {
             state.workbench.close_filter_panel();
+            state.incident_hop_return = None;
             state.rearrange_solution_layout()
         }
         Message::AlignSelection(action) => {
+            state.incident_hop_return = None;
             state.align_selection(action);
             Task::none()
         }
         Message::UndoGeometry => {
+            state.incident_hop_return = None;
             state.undo_geometry();
             Task::none()
         }
         Message::RedoGeometry => {
+            state.incident_hop_return = None;
             state.redo_geometry();
             Task::none()
         }
@@ -1161,6 +1171,7 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::ReturnFromLocate => state.return_from_locate(),
         Message::SelectRightTab(tab) => {
+            state.incident_hop_return = None;
             state.right_tab = tab;
             Task::none()
         }
@@ -1173,6 +1184,14 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Locate(target) => state.locate_focus_target(&target),
+        Message::LocateIncidentLink(link_id) => state.locate_incident_link(&link_id),
+        Message::ShowIncidentBasis => iced::widget::operation::scroll_to::<Message>(
+            workbench::RIGHT_PANEL_SCROLL_ID,
+            iced::widget::operation::AbsoluteOffset {
+                x: None,
+                y: Some(0.0),
+            },
+        ),
         Message::SetIncidentFromSelection => {
             state.set_incident_from_selection();
             Task::none()
@@ -1686,6 +1705,7 @@ impl AppState {
         self.incident = None;
         self.geometry_history.clear();
         self.reveal_return = None;
+        self.incident_hop_return = None;
         self.modified = false;
         self.pending_replacement = None;
         self.notice = None;
@@ -2744,7 +2764,7 @@ impl AppState {
             self.workbench.close_view_menu();
         } else if self.workbench.diagnostics_open {
             self.workbench.close_diagnostics();
-        } else if self.reveal_return.is_some() {
+        } else if self.incident_hop_return.is_some() || self.reveal_return.is_some() {
             return self.return_from_locate();
         } else if self.incident.is_some() {
             self.clear_incident();
@@ -3612,6 +3632,7 @@ impl AppState {
     }
 
     fn reconcile_incident_with_filters(&mut self) {
+        self.incident_hop_return = None;
         if self
             .incident
             .as_ref()
@@ -3656,6 +3677,7 @@ impl AppState {
     }
 
     fn set_incident_source(&mut self, source: IncidentSource) {
+        self.incident_hop_return = None;
         if !self.incident_source_visible(&source) {
             self.right_tab = RightTab::Incident;
             return;
@@ -3664,7 +3686,7 @@ impl AppState {
             .incident
             .as_ref()
             .is_none_or(|incident| incident.source != source);
-        let radius = self.incident.as_ref().map_or(2, |incident| incident.radius);
+        let radius = self.incident.as_ref().map_or(1, |incident| incident.radius);
         let direction = self
             .incident
             .as_ref()
@@ -3724,7 +3746,8 @@ impl AppState {
     }
 
     fn set_incident_radius(&mut self, radius: u8) {
-        let radius = radius.clamp(1, 4);
+        let radius = radius.clamp(1, 8);
+        self.incident_hop_return = None;
         if let Some(incident) = self.incident.as_mut() {
             if incident.radius == radius {
                 return;
@@ -3738,6 +3761,7 @@ impl AppState {
     }
 
     fn set_incident_direction(&mut self, direction: IncidentDirection) {
+        self.incident_hop_return = None;
         if let Some(incident) = self.incident.as_mut() {
             if incident.direction == direction {
                 return;
@@ -3751,6 +3775,7 @@ impl AppState {
     }
 
     fn clear_incident(&mut self) {
+        self.incident_hop_return = None;
         if self.incident.take().is_some() {
             self.workbench.reset_incident_pages();
             self.bump_revision();
@@ -3838,6 +3863,17 @@ impl AppState {
     }
 
     fn locate_focus_target(&mut self, target: &FocusTarget) -> Task<Message> {
+        self.locate_focus_target_with_return(target, false)
+    }
+
+    fn locate_focus_target_with_return(
+        &mut self,
+        target: &FocusTarget,
+        preserve_incident_hop_return: bool,
+    ) -> Task<Message> {
+        if !preserve_incident_hop_return {
+            self.incident_hop_return = None;
+        }
         let Some(scene) = self.scene.clone() else {
             return Task::none();
         };
@@ -3918,24 +3954,7 @@ impl AppState {
             .as_deref()
             .is_some_and(|id| self.group_tree_reveal_requires_return(id));
         if (hidden_by_filter || group_tree_reveal) && self.reveal_return.is_none() {
-            self.reveal_return = Some(RevealReturn {
-                kind: RevealReturnKind::Locate,
-                right_tab: self.right_tab,
-                view_mode: self.view_mode,
-                layers: self.layers,
-                link_plane: self.link_plane.clone(),
-                selection: self.selection.clone(),
-                selection_sources: self.selection_sources.clone(),
-                camera: self.camera,
-                collapsed_groups: self.collapsed_groups.clone(),
-                group_tree_page: self.workbench.page(PanelPage::GroupTree),
-                group_tree_scroll_y: self.workbench.group_tree_scroll_y(),
-                pages: self.workbench.page_snapshot(),
-                navigation_category: self.workbench.navigation_category(),
-                left_panel_open: self.left_panel_open,
-                right_panel_open: self.right_panel_open,
-                drawer: self.workbench.drawer,
-            });
+            self.reveal_return = Some(self.capture_reveal_return(RevealReturnKind::Locate));
         }
         // Keep the preview camera for either the target projection or the return
         // snapshot, and leave the preview without rebuilding its obsolete projection.
@@ -3997,6 +4016,50 @@ impl AppState {
         self.bump_revision();
         self.sync_model();
         reveal_task
+    }
+
+    fn capture_reveal_return(&self, kind: RevealReturnKind) -> RevealReturn {
+        RevealReturn {
+            kind,
+            right_tab: self.right_tab,
+            view_mode: self.view_mode,
+            layers: self.layers,
+            link_plane: self.link_plane.clone(),
+            selection: self.selection.clone(),
+            selection_sources: self.selection_sources.clone(),
+            camera: self.camera,
+            collapsed_groups: self.collapsed_groups.clone(),
+            group_tree_page: self.workbench.page(PanelPage::GroupTree),
+            group_tree_scroll_y: self.workbench.group_tree_scroll_y(),
+            pages: self.workbench.page_snapshot(),
+            navigation_category: self.workbench.navigation_category(),
+            left_panel_open: self.left_panel_open,
+            right_panel_open: self.right_panel_open,
+            drawer: self.workbench.drawer,
+        }
+    }
+
+    fn locate_incident_link(&mut self, link_id: &str) -> Task<Message> {
+        if self.incident.is_none() {
+            return Task::none();
+        }
+        let available = self.scene.as_ref().is_some_and(|scene| {
+            scene.link_index(link_id).is_some() && scene.link_geometry_by_id(link_id).is_some()
+        });
+        if !available {
+            return Task::none();
+        }
+        if self.incident_hop_return.is_none() {
+            self.incident_hop_return = Some(self.capture_reveal_return(RevealReturnKind::Locate));
+        }
+        let task =
+            self.locate_focus_target_with_return(&FocusTarget::Link(link_id.to_owned()), true);
+        self.right_tab = RightTab::Details;
+        self.notice = Some(WorkbenchNotice {
+            text: "已定位邻接跳并打开详情 · Esc 返回事故依据".to_owned(),
+            tone: NoticeTone::Neutral,
+        });
+        task
     }
 
     fn group_tree_reveal_requires_return(&self, id: &str) -> bool {
@@ -4061,11 +4124,35 @@ impl AppState {
     }
 
     fn return_from_locate(&mut self) -> Task<Message> {
+        if let Some(previous) = self.incident_hop_return.take() {
+            let task = self.restore_reveal_return(previous);
+            self.notice = Some(WorkbenchNotice {
+                text: "已返回事故邻接依据".to_owned(),
+                tone: NoticeTone::Neutral,
+            });
+            return task;
+        }
         let Some(previous) = self.reveal_return.take() else {
             return Task::none();
         };
+        let kind = previous.kind;
+        let task = self.restore_reveal_return(previous);
+        let (text, tone) = match kind {
+            RevealReturnKind::Locate => {
+                ("已返回定位前的视图与分组树".to_owned(), NoticeTone::Neutral)
+            }
+            RevealReturnKind::Navigation => (
+                "已返回网元导航并恢复之前视图与镜头".to_owned(),
+                NoticeTone::Neutral,
+            ),
+        };
+        self.notice = Some(WorkbenchNotice { text, tone });
+        task
+    }
+
+    fn restore_reveal_return(&mut self, previous: RevealReturn) -> Task<Message> {
         let RevealReturn {
-            kind,
+            kind: _,
             right_tab,
             view_mode,
             layers,
@@ -4104,16 +4191,6 @@ impl AppState {
         self.hover = Hover::None;
         self.tile_pool.cancel_all();
         self.reconcile_incident_with_filters();
-        let (text, tone) = match kind {
-            RevealReturnKind::Locate => {
-                ("已返回定位前的视图与分组树".to_owned(), NoticeTone::Neutral)
-            }
-            RevealReturnKind::Navigation => (
-                "已返回网元导航并恢复之前视图与镜头".to_owned(),
-                NoticeTone::Neutral,
-            ),
-        };
-        self.notice = Some(WorkbenchNotice { text, tone });
         self.view_generation = self.view_generation.wrapping_add(1).max(1);
         if self.scene.is_some() && self.canvas_logical_size.is_some() {
             self.rebuild_projection(self.base_projection_config(), None);
@@ -4362,6 +4439,7 @@ impl AppState {
         self.scene_origin = None;
         self.geometry_history.clear();
         self.reveal_return = None;
+        self.incident_hop_return = None;
         self.modified = false;
         self.notice = None;
         self.fixture_path = Some(loaded.path.clone());
@@ -5282,6 +5360,7 @@ impl AppState {
         self.save_in_flight = None;
         self.notice = None;
         self.reveal_return = None;
+        self.incident_hop_return = None;
         self.workbench.reset_scene();
         self.bump_revision();
         self.sync_model();
@@ -5683,7 +5762,7 @@ mod tests {
     use crate::analysis::{
         FocusTarget, GroupTreeEntry, IncidentDirection, IncidentSource, LayoutMode, ViewMode,
     };
-    use crate::canvas::{MarqueeMode, Selection, SelectionMarquee};
+    use crate::canvas::{CanvasEvent, MarqueeMode, Selection, SelectionMarquee};
     use crate::cli::CliOptions;
     use crate::pipeline::{
         load_builtin, load_demo, load_pipeline_cancellable, load_sample, BuiltinNetwork, GroupBox,
@@ -5758,6 +5837,254 @@ mod tests {
         state.accept_normal_loaded(loaded, None);
         state.tile_pool.cancel_all();
         state
+    }
+
+    #[test]
+    fn incident_path_locates_link_details_and_escape_restores_incident_state() {
+        let mut state = app_state();
+        state.set_view(ViewMode::Physical);
+        let _ = update(
+            &mut state,
+            Message::SetIncidentSource(FocusTarget::Node("pe-01".to_owned())),
+        );
+        let incident = state.incident.as_ref().unwrap();
+        assert_eq!(incident.radius, 1);
+        assert_eq!(incident.direction, IncidentDirection::Both);
+        let _ = update(
+            &mut state,
+            Message::Locate(FocusTarget::Node("ag-01".to_owned())),
+        );
+        let _ = update(&mut state, Message::SelectPage(PanelPage::IncidentLinks, 1));
+        let camera_before = state.camera;
+        let selection_before = state.selection.clone();
+        let layers_before = state.layers;
+        let plane_before = state.link_plane.clone();
+        let pages_before = state.workbench.page_snapshot();
+
+        let _ = update(&mut state, Message::LocateIncidentLink("phy-1".to_owned()));
+        assert_eq!(
+            state.selection,
+            Selection::Link {
+                id: "phy-1".to_owned()
+            }
+        );
+        assert_eq!(state.right_tab, RightTab::Details);
+        assert_ne!(state.camera, camera_before);
+        assert!(state.incident_hop_return.is_some());
+        assert!(state.reveal_return.is_none());
+
+        let _ = state.handle_escape();
+        assert_eq!(state.selection, selection_before);
+        assert_eq!(state.camera, camera_before);
+        assert_eq!(state.right_tab, RightTab::Incident);
+        assert_eq!(state.layers, layers_before);
+        assert_eq!(state.link_plane, plane_before);
+        assert_eq!(
+            state.workbench.page(PanelPage::IncidentLinks),
+            pages_before
+                .panel_pages
+                .get(&PanelPage::IncidentLinks)
+                .copied()
+                .unwrap_or_default()
+        );
+        assert_eq!(
+            state.workbench.page(PanelPage::GroupTree),
+            pages_before
+                .panel_pages
+                .get(&PanelPage::GroupTree)
+                .copied()
+                .unwrap_or_default()
+        );
+        assert!(state.incident_hop_return.is_none());
+        assert!(state.reveal_return.is_none());
+        assert_eq!(state.incident.as_ref().unwrap().radius, 1);
+
+        let pointer = node_logical_point(&state, "ag-01");
+        let _ = update(
+            &mut state,
+            Message::CanvasEvent(CanvasEvent::ButtonPressed {
+                button: mouse::Button::Left,
+                x: pointer.x,
+                y: pointer.y,
+            }),
+        );
+        let _ = update(
+            &mut state,
+            Message::CanvasEvent(CanvasEvent::ButtonReleased {
+                button: mouse::Button::Left,
+                x: pointer.x,
+                y: pointer.y,
+            }),
+        );
+        assert_eq!(
+            state.selection,
+            Selection::Node {
+                id: "ag-01".to_owned()
+            }
+        );
+        let _ = update(
+            &mut state,
+            Message::Locate(FocusTarget::Node("pe-01".to_owned())),
+        );
+        assert_eq!(
+            state.selection,
+            Selection::Node {
+                id: "pe-01".to_owned()
+            }
+        );
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn incident_path_return_keeps_an_existing_temporary_return() {
+        let mut state = app_state();
+        state.set_view(ViewMode::L3);
+        state.selection = Selection::Node {
+            id: "pe-01".to_owned(),
+        };
+        let _ = update(
+            &mut state,
+            Message::Locate(FocusTarget::Node("as-01".to_owned())),
+        );
+        let existing = state.reveal_return.as_ref().unwrap();
+        let existing_camera = existing.camera;
+        let existing_layers = existing.layers;
+        let existing_selection = existing.selection.clone();
+        let existing_right_tab = existing.right_tab;
+
+        let _ = update(
+            &mut state,
+            Message::SetIncidentSource(FocusTarget::Node("pe-01".to_owned())),
+        );
+        let _ = update(
+            &mut state,
+            Message::Locate(FocusTarget::Node("ag-01".to_owned())),
+        );
+        let incident_camera = state.camera;
+        let incident_selection = state.selection.clone();
+        let _ = update(
+            &mut state,
+            Message::LocateIncidentLink("l2-vlan-10".to_owned()),
+        );
+        assert_eq!(
+            state.reveal_return.as_ref().unwrap().camera,
+            existing_camera
+        );
+        assert_eq!(
+            state.reveal_return.as_ref().unwrap().selection,
+            existing_selection
+        );
+        assert!(state.incident_hop_return.is_some());
+
+        let _ = state.handle_escape();
+        assert_eq!(state.right_tab, RightTab::Incident);
+        assert_eq!(state.selection, incident_selection);
+        assert_eq!(state.camera, incident_camera);
+        assert!(state.incident_hop_return.is_none());
+        assert!(state.reveal_return.is_some());
+
+        let _ = state.handle_escape();
+        assert_eq!(state.right_tab, existing_right_tab);
+        assert_eq!(state.selection, existing_selection);
+        assert_eq!(state.camera, existing_camera);
+        assert_eq!(state.layers, existing_layers);
+        assert!(state.reveal_return.is_none());
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn incident_state_resynchronizes_on_source_radius_direction_layer_and_reload() {
+        let mut state = app_state();
+        let _ = update(
+            &mut state,
+            Message::SetIncidentSource(FocusTarget::Node("ag-01".to_owned())),
+        );
+        assert_eq!(state.incident.as_ref().unwrap().radius, 1);
+        assert_eq!(
+            state.incident.as_ref().unwrap().direction,
+            IncidentDirection::Both
+        );
+        let _ = update(&mut state, Message::SetIncidentRadius(8));
+        let _ = update(
+            &mut state,
+            Message::SetIncidentDirection(IncidentDirection::Upstream),
+        );
+        assert_eq!(state.incident.as_ref().unwrap().radius, 8);
+        assert_eq!(
+            state.incident.as_ref().unwrap().direction,
+            IncidentDirection::Upstream
+        );
+
+        let _ = update(&mut state, Message::SelectLayer(topo_core::Layer::L2));
+        assert_eq!(state.layers, ViewMode::L2.layer_mask());
+        assert_eq!(
+            state.incident.as_ref().unwrap().analysis.layers,
+            ViewMode::L2.layer_mask()
+        );
+        let _ = update(
+            &mut state,
+            Message::SetIncidentSource(FocusTarget::Node("pe-01".to_owned())),
+        );
+        assert_eq!(
+            state.incident.as_ref().unwrap().source,
+            IncidentSource::Node("pe-01".to_owned())
+        );
+        assert_eq!(state.incident.as_ref().unwrap().radius, 8);
+
+        state.accept_normal_loaded(
+            load_sample().unwrap(),
+            Some(SceneOrigin::Builtin(BuiltinNetwork::Sample)),
+        );
+        assert!(state.incident.is_none());
+        assert!(state.incident_hop_return.is_none());
+        assert!(state.reveal_return.is_none());
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn incident_hop_return_clears_on_filter_layout_tab_clear_and_reload() {
+        fn state_with_hop_return() -> AppState {
+            let mut state = app_state();
+            state.set_view(ViewMode::Physical);
+            let _ = update(
+                &mut state,
+                Message::SetIncidentSource(FocusTarget::Node("pe-01".to_owned())),
+            );
+            let _ = update(
+                &mut state,
+                Message::Locate(FocusTarget::Node("ag-01".to_owned())),
+            );
+            let _ = update(&mut state, Message::LocateIncidentLink("phy-1".to_owned()));
+            assert!(state.incident_hop_return.is_some());
+            state
+        }
+
+        let mut filtered = state_with_hop_return();
+        let _ = update(&mut filtered, Message::SetView(ViewMode::L2));
+        assert!(filtered.incident_hop_return.is_none());
+
+        let mut laid_out = state_with_hop_return();
+        let _ = update(&mut laid_out, Message::SetLayout(LayoutMode::Hierarchical));
+        assert!(laid_out.incident_hop_return.is_none());
+
+        let mut tabbed = state_with_hop_return();
+        let _ = update(&mut tabbed, Message::SelectRightTab(RightTab::Incident));
+        assert!(tabbed.incident_hop_return.is_none());
+
+        let mut cleared = state_with_hop_return();
+        let _ = update(&mut cleared, Message::ClearIncident);
+        assert!(cleared.incident_hop_return.is_none());
+
+        let mut reloaded = state_with_hop_return();
+        reloaded.accept_normal_loaded(
+            load_sample().unwrap(),
+            Some(SceneOrigin::Builtin(BuiltinNetwork::Sample)),
+        );
+        assert!(reloaded.incident_hop_return.is_none());
+        assert!(reloaded.reveal_return.is_none());
+        for state in [filtered, laid_out, tabbed, cleared, reloaded] {
+            state.tile_pool.cancel_all();
+        }
     }
 
     #[test]

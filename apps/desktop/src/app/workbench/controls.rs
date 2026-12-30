@@ -293,9 +293,9 @@ pub(super) fn canvas_legend(state: &AppState) -> Element<'static, Message> {
                 status_dot(ui::DANGER),
                 text("事故源").size(12).color(ui::TEXT_SECONDARY),
                 status_dot(ui::INCIDENT_ORANGE),
-                text("1–2 跳").size(12).color(ui::TEXT_SECONDARY),
+                text("1–4 跳").size(12).color(ui::TEXT_SECONDARY),
                 status_dot(ui::INCIDENT_PURPLE),
-                text("3–4 跳").size(12).color(ui::TEXT_SECONDARY),
+                text("5–8 跳").size(12).color(ui::TEXT_SECONDARY),
             ]
             .spacing(5)
             .align_y(Alignment::Center)
