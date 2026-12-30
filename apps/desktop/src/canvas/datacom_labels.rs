@@ -278,6 +278,7 @@ fn base_occupied_rects(
             incident,
             context.frame.width(),
             context.frame.height(),
+            context.title_placements,
             context.drag,
         ) {
             occupied.insert(rect);
@@ -3535,6 +3536,7 @@ mod tests {
             &incident,
             800.0,
             600.0,
+            &[],
             None,
         )
         .expect("static source reservation exists");
@@ -3545,6 +3547,7 @@ mod tests {
             &incident,
             800.0,
             600.0,
+            &[],
             Some(&drag),
         )
         .expect("moving source reservation exists");

@@ -1,12 +1,12 @@
 use iced::widget::text::Wrapping;
-use iced::widget::{button, container, row, text, Column, Row};
+use iced::widget::{button, container, row, space, text, Column, Row};
 use iced::{Alignment, Color, Element, Length};
 use topo_core::{Direction, NodeIndex, Status};
 use topo_render::Scene;
 
 use super::super::{layer_label_cn, link_endpoints, EndpointView, Message};
 use crate::analysis::{IncidentAnalysis, IncidentHop, IncidentNodePath, IncidentSource};
-use crate::canvas::Selection;
+use crate::canvas::{Selection, SELECTED};
 use crate::icons::Icon;
 use crate::ui;
 
@@ -95,6 +95,7 @@ pub(super) fn basis_card(
     scene: &Scene,
     analysis: &IncidentAnalysis,
     selection: &Selection,
+    aggregate_view_active: bool,
 ) -> Option<Element<'static, Message>> {
     let detail = selected_node_basis(scene, analysis, selection)?;
     let node_name = scene
@@ -133,8 +134,9 @@ pub(super) fn basis_card(
                     children.push(card);
                 }
             }
+            children.push(basis_legend(!aggregate_view_active));
             children.push(
-                text("结构估算 · 箭头按包声明 · 不代表实流量或主备选择。")
+                text("箭头按包声明 · 不代表实流量或主备选择。")
                     .size(11)
                     .color(ui::TEXT_SECONDARY)
                     .wrapping(Wrapping::WordOrGlyph)
@@ -164,6 +166,33 @@ pub(super) fn basis_card(
             .style(|_| ui::soft_group_style())
             .into(),
     )
+}
+
+fn basis_legend(links_drawn: bool) -> Element<'static, Message> {
+    if links_drawn {
+        row![
+            container(space::horizontal())
+                .width(Length::Fixed(22.0))
+                .height(Length::Fixed(2.0))
+                .style(|_| container::Style {
+                    background: Some(SELECTED.into()),
+                    ..Default::default()
+                }),
+            text("蓝线 · 邻接依据")
+                .size(11)
+                .font(ui::medium_font())
+                .color(SELECTED)
+                .wrapping(Wrapping::WordOrGlyph),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        basis_note(
+            "聚合视图未绘制邻接蓝线，路径仅列于本卡。",
+            ui::TEXT_SECONDARY,
+        )
+    }
 }
 
 fn basis_note(label: &'static str, color: Color) -> Element<'static, Message> {
@@ -483,22 +512,67 @@ mod tests {
             "phy-1"
         );
 
-        let mut card: Element<'static, Message> = basis_card(
-            state.scene.as_deref().unwrap(),
-            &incident.analysis,
-            &state.selection,
+        for width in [214.0_f32, 284.0, 304.0] {
+            let mut card: Element<'static, Message> = basis_card(
+                state.scene.as_deref().unwrap(),
+                &incident.analysis,
+                &state.selection,
+                false,
+            )
+            .unwrap();
+            let renderer = iced::Renderer::new(crate::ui::ui_font(), 16.0.into());
+            let mut tree = tree::Tree::new(&card);
+            let node = card.as_widget_mut().layout(
+                &mut tree,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(width, 1_200.0)),
+            );
+            assert!((node.size().width - width).abs() < 0.5);
+            assert!(
+                layout_max_right(layout::Layout::new(&node)) <= width + 0.01,
+                "basis card overflowed at {width}pt"
+            );
+        }
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn branch_ha_ap_basis_card_lists_three_hops_without_overflow() {
+        let loaded = load_pipeline(&fixture_path("branch-ha.topo.json")).unwrap();
+        let analysis = IncidentAnalysis::compute(
+            &loaded.scene,
+            IncidentSource::Node("n03".to_owned()),
+            8,
+            IncidentDirection::Both,
+            ViewMode::Physical.layer_mask(),
         )
         .unwrap();
-        let renderer = iced::Renderer::new(crate::ui::ui_font(), 16.0.into());
-        let mut tree = tree::Tree::new(&card);
-        let node = card.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &layout::Limits::new(Size::ZERO, Size::new(284.0, 480.0)),
-        );
-        assert!((node.size().width - 284.0).abs() < 0.5);
-        assert!(layout_max_right(layout::Layout::new(&node)) <= 284.01);
-        state.tile_pool.cancel_all();
+        let selection = Selection::Node {
+            id: "n09".to_owned(),
+        };
+        let detail = selected_node_basis(&loaded.scene, &analysis, &selection).unwrap();
+        assert_eq!(detail.title(), "邻接依据 · 3跳");
+
+        for aggregate_view_active in [false, true] {
+            for width in [214.0_f32, 284.0, 304.0] {
+                let mut card: Element<'static, Message> =
+                    basis_card(&loaded.scene, &analysis, &selection, aggregate_view_active)
+                        .unwrap();
+                let renderer = iced::Renderer::new(crate::ui::ui_font(), 16.0.into());
+                let mut tree = tree::Tree::new(&card);
+                let node = card.as_widget_mut().layout(
+                    &mut tree,
+                    &renderer,
+                    &layout::Limits::new(Size::ZERO, Size::new(width, 2_000.0)),
+                );
+                assert!((node.size().width - width).abs() < 0.5);
+                assert!(
+                    layout_max_right(layout::Layout::new(&node)) <= width + 0.01,
+                    "branch-ha three-hop basis card overflowed at {width}pt \
+                     (aggregate={aggregate_view_active})"
+                );
+            }
+        }
     }
 
     #[test]

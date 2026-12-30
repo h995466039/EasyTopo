@@ -4,7 +4,7 @@ use iced::widget::text::Wrapping;
 use iced::widget::{button, container, row, space, text, Column, Row};
 use iced::{Alignment, Element, Length};
 use topo_core::{LinkIndex, NodeIndex, Snapshot, Status};
-use topo_render::Scene;
+use topo_render::{DetailLevel, Scene};
 
 use super::{
     layer_label_cn, link_endpoints, link_target_button, muted_note, page_bounds, pager_row,
@@ -220,7 +220,16 @@ pub(super) fn panel(state: &AppState) -> Element<'static, Message> {
     .style(|_| ui::soft_group_style())
     .into()];
 
-    if let Some(basis) = path::basis_card(scene, &incident.analysis, &state.selection) {
+    let aggregate_view_active = state
+        .projection
+        .as_ref()
+        .is_some_and(|projection| projection.detail_level() == DetailLevel::Overview);
+    if let Some(basis) = path::basis_card(
+        scene,
+        &incident.analysis,
+        &state.selection,
+        aggregate_view_active,
+    ) {
         children.push(basis);
     }
 
@@ -529,36 +538,7 @@ fn empty_panel(state: &AppState, scene: &Scene, snapshot: &Snapshot) -> Element<
             .quick_sources
             .page(page, QUICK_SOURCE_PAGE_SIZE)
         {
-            children.push(
-                button(
-                    row![
-                        ui::icon(Icon::Siren, 13.0, ui::status_color(source.status)),
-                        Column::with_children(vec![
-                            text(source.title)
-                                .size(13)
-                                .font(ui::medium_font())
-                                .color(ui::TEXT)
-                                .wrapping(Wrapping::None)
-                                .into(),
-                            text(source.detail)
-                                .size(12)
-                                .color(ui::status_color(source.status))
-                                .wrapping(Wrapping::None)
-                                .into(),
-                        ])
-                        .spacing(1)
-                        .width(Length::Fill),
-                        text("设为源").size(12).color(ui::DANGER),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                )
-                .on_press(Message::SetIncidentSource(source.target))
-                .style(ui::list_button_style(false))
-                .padding([5, 6])
-                .width(Length::Fill)
-                .into(),
-            );
+            children.push(quick_source_button(source));
         }
         children.extend(pager_row(
             state,
@@ -570,6 +550,52 @@ fn empty_panel(state: &AppState, scene: &Scene, snapshot: &Snapshot) -> Element<
         ));
     }
     Column::with_children(children).spacing(8).into()
+}
+
+fn quick_source_button(source: QuickSource) -> Element<'static, Message> {
+    let details = Column::with_children(vec![
+        text(source.title)
+            .size(13)
+            .font(ui::medium_font())
+            .color(ui::TEXT)
+            .wrapping(Wrapping::WordOrGlyph)
+            .width(Length::Fill)
+            .into(),
+        text(source.detail)
+            .size(12)
+            .color(ui::status_color(source.status))
+            .wrapping(Wrapping::WordOrGlyph)
+            .width(Length::Fill)
+            .into(),
+    ])
+    .spacing(1)
+    .width(Length::Fill)
+    .clip(true);
+    let action = container(
+        text("设为源")
+            .size(12)
+            .color(ui::DANGER)
+            .wrapping(Wrapping::None),
+    )
+    .width(Length::Fixed(42.0))
+    .center_x(Length::Fixed(42.0))
+    .clip(true);
+    let content = Row::with_children(vec![
+        ui::icon(Icon::Siren, 13.0, ui::status_color(source.status)).into(),
+        details.into(),
+        action.into(),
+    ])
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .width(Length::Fill)
+    .clip(true);
+    button(content)
+        .on_press(Message::SetIncidentSource(source.target))
+        .style(ui::list_button_style(false))
+        .padding([5, 6])
+        .width(Length::Fill)
+        .clip(true)
+        .into()
 }
 
 fn incident_controls(incident: &super::super::IncidentState) -> Element<'static, Message> {
@@ -614,11 +640,15 @@ fn incident_radius_buttons(
     (1..=8)
         .map(|radius| {
             let active = incident.radius == radius;
-            button(text(radius.to_string()).size(12).color(if active {
-                iced::Color::WHITE
-            } else {
-                ui::TEXT_SECONDARY
-            }))
+            button(
+                container(text(radius.to_string()).size(12).color(if active {
+                    iced::Color::WHITE
+                } else {
+                    ui::TEXT_SECONDARY
+                }))
+                .width(Length::Fill)
+                .center_x(Length::Fill),
+            )
             .on_press(Message::SetIncidentRadius(radius))
             .style(ui::segment_style(active))
             .padding([5, 3])
@@ -635,11 +665,15 @@ fn incident_direction_buttons(
         .into_iter()
         .map(|direction| {
             let active = incident.direction == direction;
-            button(text(direction.label()).size(12).color(if active {
-                iced::Color::WHITE
-            } else {
-                ui::TEXT_SECONDARY
-            }))
+            button(
+                container(text(direction.label()).size(12).color(if active {
+                    iced::Color::WHITE
+                } else {
+                    ui::TEXT_SECONDARY
+                }))
+                .width(Length::Fill)
+                .center_x(Length::Fill),
+            )
             .on_press(Message::SetIncidentDirection(direction))
             .style(ui::segment_style(active))
             .padding([5, 4])
@@ -920,7 +954,10 @@ fn source_title(scene: &Scene, source: &IncidentSource) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{incident_radius_buttons, QuickSourceCache};
+    use super::{
+        build_quick_sources, incident_controls, incident_direction_buttons,
+        incident_radius_buttons, quick_source_button, QuickSource, QuickSourceCache,
+    };
     use crate::analysis::{
         FocusTarget, IncidentAnalysis, IncidentDirection, IncidentSource, NetworkSummary, ViewMode,
     };
@@ -932,11 +969,87 @@ mod tests {
     use iced::widget::Row;
     use iced::{Element, Length, Size};
     use std::path::PathBuf;
+    use topo_core::Status;
 
     fn fixture_path(file: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/sample")
             .join(file)
+    }
+
+    fn layout_max_right(layout: layout::Layout<'_>) -> f32 {
+        let bounds = layout.bounds();
+        layout
+            .children()
+            .map(layout_max_right)
+            .fold(bounds.x + bounds.width, f32::max)
+    }
+
+    fn assert_segment_labels_are_centered(
+        buttons: Vec<Element<'static, Message>>,
+        width: f32,
+        expected: usize,
+    ) {
+        let mut row: Element<'static, Message> = Row::with_children(buttons)
+            .spacing(2)
+            .width(Length::Fill)
+            .into();
+        let renderer = iced::Renderer::new(crate::ui::ui_font(), 16.0.into());
+        let mut tree = tree::Tree::new(&row);
+        let node = row.as_widget_mut().layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, Size::new(width, 40.0)),
+        );
+        assert!((node.size().width - width).abs() < 0.5);
+        let row_layout = layout::Layout::new(&node);
+        let buttons = row_layout.children().collect::<Vec<_>>();
+        assert_eq!(buttons.len(), expected);
+        for button in buttons {
+            let button_bounds = button.bounds();
+            let content = button.children().next().expect("button content");
+            let label = content.children().next().expect("centered segment label");
+            let button_center = button_bounds.x + button_bounds.width * 0.5;
+            let label_center = label.bounds().x + label.bounds().width * 0.5;
+            assert!(
+                (button_center - label_center).abs() <= 0.55,
+                "button center {button_center} != label center {label_center}"
+            );
+        }
+    }
+
+    fn assert_quick_source_fits(source: QuickSource, width: f32) {
+        let mut row = quick_source_button(source);
+        let renderer = iced::Renderer::new(crate::ui::ui_font(), 16.0.into());
+        let mut tree = tree::Tree::new(&row);
+        let node = row.as_widget_mut().layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, Size::new(width, 2_000.0)),
+        );
+        assert!((node.size().width - width).abs() < 0.5);
+        assert!(
+            node.size().height > 48.0,
+            "long quick-source text should wrap instead of staying on one line"
+        );
+        let layout = layout::Layout::new(&node);
+        assert!(
+            layout_max_right(layout) <= width + 0.5,
+            "quick-source row overflowed {width}pt"
+        );
+        let content = layout.children().next().expect("button content");
+        let children = content.children().collect::<Vec<_>>();
+        assert_eq!(children.len(), 3);
+        let source_text = children[1];
+        let action = children[2];
+        assert!(
+            layout_max_right(source_text) <= action.bounds().x - 5.5,
+            "wrapped source text must leave the fixed action area clear"
+        );
+        assert!(
+            action.bounds().x + action.bounds().width
+                <= content.bounds().x + content.bounds().width + 0.5
+        );
     }
 
     #[test]
@@ -1064,27 +1177,61 @@ mod tests {
         );
         let incident = state.incident.as_ref().unwrap();
         assert_eq!(incident.radius, 1);
-        let radii = incident_radius_buttons(incident);
-        assert_eq!(radii.len(), 8);
-        let mut row: Element<'static, Message> = Row::with_children(radii)
-            .spacing(2)
-            .width(Length::Fill)
-            .into();
-        let renderer = iced::Renderer::new(crate::ui::ui_font(), 16.0.into());
-        let mut tree = tree::Tree::new(&row);
-        let node = row.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &layout::Limits::new(Size::ZERO, Size::new(214.0, 40.0)),
-        );
-        assert!((node.size().width - 214.0).abs() < 0.5);
-        let children = layout::Layout::new(&node).children().collect::<Vec<_>>();
-        assert_eq!(children.len(), 8);
-        for child in children {
-            let bounds = child.bounds();
-            assert!(bounds.x >= -0.01);
-            assert!(bounds.x + bounds.width <= 214.01);
+        for width in [214.0_f32, 304.0] {
+            let radii = incident_radius_buttons(incident);
+            assert_eq!(radii.len(), 8);
+            assert_segment_labels_are_centered(radii, width - 16.0 - 54.0, 8);
+            let directions = incident_direction_buttons(incident);
+            assert_eq!(directions.len(), 3);
+            assert_segment_labels_are_centered(directions, width - 16.0 - 54.0, 3);
+
+            let mut controls = incident_controls(incident);
+            let renderer = iced::Renderer::new(crate::ui::ui_font(), 16.0.into());
+            let mut tree = tree::Tree::new(&controls);
+            let node = controls.as_widget_mut().layout(
+                &mut tree,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(width, 120.0)),
+            );
+            assert!((node.size().width - width).abs() < 0.5);
+            assert!(
+                layout_max_right(layout::Layout::new(&node)) <= width + 0.5,
+                "incident controls overflowed {width}pt"
+            );
         }
         state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn quick_source_rows_wrap_long_chinese_and_ascii_without_covering_the_action() {
+        let loaded = load_pipeline(&fixture_path("branch-ha.topo.json")).unwrap();
+        let summary = NetworkSummary::from_scene(&loaded.scene);
+        let source = build_quick_sources(&loaded.scene, &summary)
+            .into_iter()
+            .find(|source| {
+                matches!(
+                    &source.target,
+                    FocusTarget::Link(id) if id == "br-phy-ar1-fw2"
+                )
+            })
+            .expect("branch-ha degraded link is a quick source");
+        assert_eq!(source.title, "AR-01 至 FW-02 备用业务物理链路（劣化）");
+        for width in [214.0_f32, 304.0] {
+            assert_quick_source_fits(source.clone(), width);
+        }
+
+        let long_ascii = QuickSource {
+            target: FocusTarget::Link("long-ascii-source".to_owned()),
+            title:
+                "AR-01_TO_FW-02_BACKUP_BUSINESS_PHYSICAL_LINK_WITH_A_LONG_UNBROKEN_IDENTIFIER"
+                    .to_owned(),
+            detail:
+                "physical · AR-01-CORE-EDGE-PRIMARY-DEVICE → FW-02-CORE-EDGE-BACKUP-DEVICE · degraded"
+                    .to_owned(),
+            status: Status::Degraded,
+        };
+        for width in [214.0_f32, 304.0] {
+            assert_quick_source_fits(long_ascii.clone(), width);
+        }
     }
 }
