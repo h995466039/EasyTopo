@@ -16,7 +16,7 @@ use super::drag_overlay::PreparedDragLinks;
 use super::{
     clipped_logical_segments, drag_delta_for_node, group_screen_rect, incident_source_badge_rect,
     moved_node_world_position, text, DragOverlay, GroupTitlePlacement, Hover, NodeLabelPlacement,
-    ScreenRect, Selection, ViewTransform, HOVERED, INK, SECONDARY_INK, SELECTED,
+    ScreenRect, Selection, ViewTransform, CANVAS_BACKGROUND, HOVERED, INK, SECONDARY_INK, SELECTED,
 };
 use crate::analysis::IncidentAnalysis;
 use crate::pipeline::GroupBox;
@@ -49,6 +49,10 @@ const SPACE_WIDTH_FACTOR: f64 = 0.32;
 const SYMBOL_WIDTH_FACTOR: f64 = 0.52;
 const PARALLEL_LINK_LANE_SPACING: f64 = LINK_HEIGHT + COLLISION_PADDING * 2.0;
 const PARALLEL_LINK_MAX_LEADER_LENGTH: f64 = PARALLEL_LINK_LANE_SPACING * 1.5;
+const LINK_LEADER_HALO_WIDTH: f32 = 4.0;
+const LINK_LEADER_STROKE_WIDTH: f32 = 1.2;
+const LINK_LEADER_DOT_HALO_RADIUS: f32 = 3.4;
+const LINK_LEADER_DOT_RADIUS: f32 = 2.0;
 const LINK_ARROW_FRACTION: f64 = 0.58;
 const LINK_ARROW_CLEARANCE: f64 = 7.0;
 const FOCUS_OCCUPANCY_RADIUS: f64 = 260.0;
@@ -122,6 +126,7 @@ struct PlacedLinkAnnotation {
     rect: ScreenRect,
     anchor: Point,
     leader: Option<[Point; 2]>,
+    bridges_paths: bool,
 }
 
 #[derive(Default)]
@@ -139,6 +144,7 @@ enum NodeAnnotationPhase {
 #[derive(Default)]
 struct OccupiedRects {
     rects: Vec<ScreenRect>,
+    segments: Vec<[Point; 2]>,
 }
 
 impl OccupiedRects {
@@ -147,26 +153,36 @@ impl OccupiedRects {
     }
 
     fn insert_segment(&mut self, segment: [Point; 2]) {
-        self.rects.push(segment_bounds(segment));
+        self.segments.push(segment);
     }
 
     fn intersects(&self, rect: ScreenRect, padding: f64) -> bool {
         self.rects
             .iter()
             .any(|existing| existing.intersects_padded(rect, padding))
+            || self
+                .segments
+                .iter()
+                .any(|existing| segment_intersects_rect(*existing, rect, padding))
     }
 
     fn intersects_segment(&self, segment: [Point; 2], padding: f64) -> bool {
         self.rects
             .iter()
             .any(|existing| segment_intersects_rect(segment, *existing, padding))
+            || self
+                .segments
+                .iter()
+                .any(|existing| segment_distance(segment, *existing) <= padding)
     }
 }
 
 #[derive(Clone, Debug)]
-struct ParallelLinkPath {
+struct RenderedLinkPath {
     link_index: LinkIndex,
+    endpoint_pair: (NodeIndex, NodeIndex),
     annotated: bool,
+    bounds: ScreenRect,
     segments: Vec<[Point; 2]>,
 }
 
@@ -857,24 +873,25 @@ fn draw_link_annotations(
     if candidates.is_empty() {
         return Vec::new();
     }
+    let link_paths = rendered_link_paths(context, &candidates, small_graph);
     let endpoint_pairs = candidates
         .iter()
         .map(|candidate| link_endpoint_pair(context.scene, candidate.link_index))
         .collect::<Vec<_>>();
-    let parallel_bundles = parallel_bundles(context, &candidates, &endpoint_pairs, small_graph);
+    let parallel_bundles = parallel_bundles(&link_paths);
     let lanes = candidates
         .iter()
         .enumerate()
         .map(|(candidate_index, candidate)| {
-            let parallel_paths = endpoint_pairs[candidate_index]
+            let bundle_indices = endpoint_pairs[candidate_index]
                 .and_then(|pair| {
                     parallel_bundles
                         .iter()
                         .find(|(bundled_pair, _)| *bundled_pair == pair)
-                        .map(|(_, paths)| paths.as_slice())
+                        .map(|(_, indices)| indices.as_slice())
                 })
                 .unwrap_or(&[]);
-            parallel_link_lane(parallel_paths, candidate.link_index)
+            parallel_link_lane(&link_paths, bundle_indices, candidate.link_index)
         })
         .collect::<Vec<_>>();
     let canvas_bounds = canvas_bounds(context.frame);
@@ -907,26 +924,22 @@ fn draw_link_annotations(
             }
         }
 
-        let endpoint_pair = (
+        let endpoint_pair = endpoint_pairs[candidate_index].unwrap_or((
             geometry.source_node.min(geometry.target_node),
             geometry.source_node.max(geometry.target_node),
-        );
-        let parallel_paths = parallel_bundles
+        ));
+        let bundle_indices = parallel_bundles
             .iter()
             .find(|(bundled_pair, _)| *bundled_pair == endpoint_pair)
-            .map(|(_, paths)| paths.as_slice())
+            .map(|(_, indices)| indices.as_slice())
             .unwrap_or(&[]);
-        let cached_segments = parallel_paths
+        let Some(path_index) = link_paths
             .iter()
-            .find(|path| path.link_index == candidate.link_index)
-            .map(|path| path.segments.as_slice());
-        let fallback_segments;
-        let segments = if let Some(segments) = cached_segments {
-            segments
-        } else {
-            fallback_segments = link_annotation_segments(context, candidate.link_index);
-            fallback_segments.as_slice()
+            .position(|path| path.link_index == candidate.link_index)
+        else {
+            continue;
         };
+        let segments = link_paths[path_index].segments.as_slice();
         if segments.is_empty() {
             continue;
         }
@@ -941,84 +954,115 @@ fn draw_link_annotations(
         }
         seen_pairs.insert(pair);
 
-        let has_parallel_peer = parallel_paths
-            .iter()
-            .any(|path| path.link_index != candidate.link_index);
+        let has_parallel_peer = bundle_indices.iter().any(|&index| index != path_index);
         let width = annotation_badge_width(&candidate.spec.text, LINK_ANNOTATION_FONT_SIZE);
         let mut placed = None;
         let orientation = segment_path_orientation(segments);
-        for offset in link_annotation_offsets(lane) {
-            for fraction in LINK_ANCHOR_FRACTIONS {
-                let Some(segment_anchor) = segment_anchor_along(segments, fraction) else {
-                    continue;
-                };
-                let normal_offset = offset * orientation;
-                let anchor = Point::new(
-                    (f64::from(segment_anchor.point.x) + segment_anchor.normal_x * normal_offset)
-                        as f32,
-                    (f64::from(segment_anchor.point.y) + segment_anchor.normal_y * normal_offset)
-                        as f32,
-                );
-                let rect = centered_rect(
-                    f64::from(anchor.x) - width * 0.5,
-                    f64::from(anchor.y) - LINK_HEIGHT * 0.5,
-                    width,
-                    LINK_HEIGHT,
-                );
-                if !canvas_bounds.contains_rect(rect)
-                    || occupied.intersects(rect, COLLISION_PADDING)
-                    || parallel_paths.iter().any(|path| {
-                        path.link_index != candidate.link_index
-                            && path_intersects_rect(path, rect, COLLISION_PADDING)
-                    })
-                    || drawn_summaries.iter().any(|(existing, existing_anchor)| {
-                        existing == &candidate.spec.text
-                            && f64::from(existing_anchor.x - anchor.x)
-                                .hypot(f64::from(existing_anchor.y - anchor.y))
-                                < 64.0
-                    })
-                {
-                    continue;
-                }
-                let leader = if !has_parallel_peer {
-                    None
-                } else {
-                    link_annotation_leader(segment_anchor.point, rect)
-                };
-                if leader.is_some_and(|leader| {
-                    segment_length(leader) > PARALLEL_LINK_MAX_LEADER_LENGTH
-                        || occupied.intersects_segment(leader, 1.0)
-                        || parallel_paths.iter().any(|path| {
-                            path.link_index != candidate.link_index
-                                && path.annotated
+        'placement: for pass in LINK_PLACEMENT_PASSES {
+            for offset in link_annotation_offsets(lane) {
+                for fraction in LINK_ANCHOR_FRACTIONS {
+                    let Some(segment_anchor) = segment_anchor_along(segments, fraction) else {
+                        continue;
+                    };
+                    let normal_offset = offset * orientation;
+                    let anchor = Point::new(
+                        (f64::from(segment_anchor.point.x)
+                            + segment_anchor.normal_x * normal_offset)
+                            as f32,
+                        (f64::from(segment_anchor.point.y)
+                            + segment_anchor.normal_y * normal_offset)
+                            as f32,
+                    );
+                    let rect = centered_rect(
+                        f64::from(anchor.x) - width * 0.5,
+                        f64::from(anchor.y) - LINK_HEIGHT * 0.5,
+                        width,
+                        LINK_HEIGHT,
+                    );
+                    if !canvas_bounds.contains_rect(rect)
+                        || occupied.intersects(rect, COLLISION_PADDING)
+                        || drawn_summaries.iter().any(|(existing, existing_anchor)| {
+                            existing == &candidate.spec.text
+                                && f64::from(existing_anchor.x - anchor.x)
+                                    .hypot(f64::from(existing_anchor.y - anchor.y))
+                                    < 64.0
+                        })
+                    {
+                        continue;
+                    }
+                    let rect_crosses_parallel = bundle_indices.iter().any(|&index| {
+                        index != path_index
+                            && path_intersects_rect(&link_paths[index], rect, COLLISION_PADDING)
+                    });
+                    if rect_crosses_parallel {
+                        continue;
+                    }
+                    let rect_crosses_unrelated =
+                        link_paths.iter().enumerate().any(|(index, path)| {
+                            index != path_index
+                                && !bundle_indices.contains(&index)
+                                && path_intersects_rect(path, rect, COLLISION_PADDING)
+                        });
+                    let leader = if !has_parallel_peer {
+                        None
+                    } else {
+                        link_annotation_leader(segment_anchor.point, rect)
+                    };
+                    if leader.is_some_and(|leader| {
+                        segment_length(leader) > PARALLEL_LINK_MAX_LEADER_LENGTH
+                            || occupied.intersects_segment(leader, 1.0)
+                    }) {
+                        continue;
+                    }
+                    let leader_crosses_parallel = leader.is_some_and(|leader| {
+                        bundle_indices.iter().any(|&index| {
+                            index != path_index
+                                && path_intersects_segment(
+                                    &link_paths[index],
+                                    leader,
+                                    COLLISION_PADDING,
+                                )
+                        })
+                    });
+                    let leader_crosses_unrelated = leader.is_some_and(|leader| {
+                        link_paths.iter().enumerate().any(|(index, path)| {
+                            index != path_index
+                                && !bundle_indices.contains(&index)
                                 && path_intersects_segment(path, leader, COLLISION_PADDING)
                         })
-                }) {
-                    continue;
+                    });
+                    let allowed = match pass {
+                        LinkPlacementPass::Clean => {
+                            !rect_crosses_unrelated
+                                && !leader_crosses_parallel
+                                && !leader_crosses_unrelated
+                        }
+                        LinkPlacementPass::BridgeParallel => {
+                            !rect_crosses_unrelated && !leader_crosses_unrelated
+                        }
+                        LinkPlacementPass::BridgeAny => !rect_crosses_unrelated,
+                        LinkPlacementPass::AllowUnrelatedOverlap => true,
+                    };
+                    if !allowed {
+                        continue;
+                    }
+                    placed = Some((
+                        anchor,
+                        segment_anchor.point,
+                        rect,
+                        leader,
+                        leader_crosses_parallel || leader_crosses_unrelated,
+                    ));
+                    break 'placement;
                 }
-                placed = Some((anchor, segment_anchor.point, rect, leader));
-                break;
-            }
-            if placed.is_some() {
-                break;
             }
         }
-        let Some((anchor, path_anchor, rect, leader)) = placed else {
+        let Some((anchor, path_anchor, rect, leader, bridges_paths)) = placed else {
             continue;
         };
         let (fill, border, text_color) = link_badge_palette(candidate.selected, candidate.hovered);
-        if let Some([start, end]) = leader {
-            let path = canvas::Path::line(start, end);
-            context.frame.stroke(
-                &path,
-                canvas::Stroke::default()
-                    .with_color(border)
-                    .with_width(1.0)
-                    .with_line_cap(canvas::LineCap::Round),
-            );
-            context
-                .frame
-                .fill(&canvas::Path::circle(start, 1.5), border);
+        if let Some(leader) = leader {
+            draw_link_leader(&mut *context.frame, leader, border, bridges_paths);
         }
         draw_badge(
             &mut *context.frame,
@@ -1041,95 +1085,88 @@ fn draw_link_annotations(
             rect,
             anchor: path_anchor,
             leader,
+            bridges_paths,
         });
         drawn += 1;
     }
     placed_annotations
 }
 
-fn parallel_bundles(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LinkPlacementPass {
+    Clean,
+    BridgeParallel,
+    BridgeAny,
+    AllowUnrelatedOverlap,
+}
+
+const LINK_PLACEMENT_PASSES: [LinkPlacementPass; 4] = [
+    LinkPlacementPass::Clean,
+    LinkPlacementPass::BridgeParallel,
+    LinkPlacementPass::BridgeAny,
+    LinkPlacementPass::AllowUnrelatedOverlap,
+];
+
+fn rendered_link_paths(
     context: &AnnotationContext<'_>,
     candidates: &[LinkCandidate],
-    endpoint_pairs: &[Option<(NodeIndex, NodeIndex)>],
     small_graph: bool,
-) -> Vec<((NodeIndex, NodeIndex), Vec<ParallelLinkPath>)> {
-    let mut seen_pairs = HashSet::new();
-    let mut repeated_candidate_pairs = HashSet::new();
-    for pair in endpoint_pairs.iter().flatten() {
-        if !seen_pairs.insert(*pair) {
-            repeated_candidate_pairs.insert(*pair);
-        }
-    }
-    if repeated_candidate_pairs.is_empty() {
-        return Vec::new();
-    }
-    let repeated_pairs = if small_graph {
-        repeated_endpoint_pairs(context.scene)
+) -> Vec<RenderedLinkPath> {
+    let link_indices = if small_graph {
+        (0..context.scene.snapshot().links.len() as LinkIndex).collect::<Vec<_>>()
     } else {
-        HashSet::new()
-    };
-    let mut bundles = Vec::new();
-    for pair in endpoint_pairs {
-        let Some(pair) = *pair else {
-            continue;
-        };
-        if !repeated_pairs.contains(&pair) && !repeated_candidate_pairs.contains(&pair) {
-            continue;
-        }
-        if bundles
+        candidates
             .iter()
-            .any(|(bundled_pair, _)| *bundled_pair == pair)
-        {
+            .map(|candidate| candidate.link_index)
+            .collect::<Vec<_>>()
+    };
+    link_indices
+        .into_iter()
+        .filter_map(|link_index| {
+            let endpoint_pair = link_endpoint_pair(context.scene, link_index)?;
+            let segments = link_annotation_segments(context, link_index);
+            let bounds = path_bounds(&segments)?;
+            Some(RenderedLinkPath {
+                link_index,
+                endpoint_pair,
+                annotated: candidates
+                    .iter()
+                    .any(|candidate| candidate.link_index == link_index),
+                bounds,
+                segments,
+            })
+        })
+        .collect()
+}
+
+fn parallel_bundles(paths: &[RenderedLinkPath]) -> Vec<((NodeIndex, NodeIndex), Vec<usize>)> {
+    let mut seen_pairs = HashSet::new();
+    let mut bundles = Vec::new();
+    for path in paths {
+        if !seen_pairs.insert(path.endpoint_pair) {
             continue;
         }
-        let paths = if small_graph {
-            (0..context.scene.snapshot().links.len() as LinkIndex)
-                .filter_map(|link_index| {
-                    if link_endpoint_pair(context.scene, link_index) != Some(pair) {
-                        return None;
-                    }
-                    let segments = link_annotation_segments(context, link_index);
-                    if segments.is_empty() {
-                        return None;
-                    }
-                    Some(ParallelLinkPath {
-                        link_index,
-                        annotated: candidates
-                            .iter()
-                            .any(|candidate| candidate.link_index == link_index),
-                        segments,
-                    })
-                })
-                .collect::<Vec<_>>()
-        } else {
-            candidates
-                .iter()
-                .filter_map(|candidate| {
-                    if link_endpoint_pair(context.scene, candidate.link_index) != Some(pair) {
-                        return None;
-                    }
-                    let segments = link_annotation_segments(context, candidate.link_index);
-                    if segments.is_empty() {
-                        return None;
-                    }
-                    Some(ParallelLinkPath {
-                        link_index: candidate.link_index,
-                        annotated: true,
-                        segments,
-                    })
-                })
-                .collect::<Vec<_>>()
-        };
-        if paths.iter().any(|path| path.annotated) {
-            bundles.push((pair, paths));
+        let indices = paths
+            .iter()
+            .enumerate()
+            .filter(|(_, candidate)| candidate.endpoint_pair == path.endpoint_pair)
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        if indices.len() > 1 && indices.iter().any(|&index| paths[index].annotated) {
+            bundles.push((path.endpoint_pair, indices));
         }
     }
     bundles
 }
 
-fn parallel_link_lane(paths: &[ParallelLinkPath], link_index: LinkIndex) -> ParallelLinkLane {
-    let mut peers = paths
+fn parallel_link_lane(
+    paths: &[RenderedLinkPath],
+    path_indices: &[usize],
+    link_index: LinkIndex,
+) -> ParallelLinkLane {
+    let mut peers = path_indices
         .iter()
+        .map(|&index| &paths[index])
         .filter(|path| path.annotated)
         .collect::<Vec<_>>();
     if peers.len() <= 1 {
@@ -1183,19 +1220,6 @@ fn link_endpoint_pair(scene: &Scene, link_index: LinkIndex) -> Option<(NodeIndex
     ))
 }
 
-fn repeated_endpoint_pairs(scene: &Scene) -> HashSet<(NodeIndex, NodeIndex)> {
-    let mut seen = HashSet::new();
-    let mut repeated = HashSet::new();
-    for link_index in 0..scene.snapshot().links.len() as LinkIndex {
-        if let Some(pair) = link_endpoint_pair(scene, link_index) {
-            if !seen.insert(pair) {
-                repeated.insert(pair);
-            }
-        }
-    }
-    repeated
-}
-
 fn link_annotation_segments(
     context: &AnnotationContext<'_>,
     link_index: LinkIndex,
@@ -1241,20 +1265,28 @@ fn segment_path_orientation(segments: &[[Point; 2]]) -> f64 {
     }
 }
 
-fn link_annotation_offsets(lane: ParallelLinkLane) -> [f64; 5] {
+fn link_annotation_offsets(lane: ParallelLinkLane) -> Vec<f64> {
     if lane.count <= 1 {
-        return [0.0, -12.0, 12.0, -24.0, 24.0];
+        return vec![0.0, -12.0, 12.0, -24.0, 24.0, -36.0, 36.0];
     }
     let centered = (lane.ordinal as f64 - (lane.count.saturating_sub(1) as f64) * 0.5)
         * PARALLEL_LINK_LANE_SPACING;
     let outward = if centered < 0.0 { -1.0 } else { 1.0 };
-    [
-        centered,
-        0.0,
-        centered + outward * PARALLEL_LINK_LANE_SPACING,
-        centered + outward * PARALLEL_LINK_LANE_SPACING * 2.0,
-        centered + outward * PARALLEL_LINK_LANE_SPACING * 3.0,
-    ]
+    let mut offsets = vec![centered, 0.0];
+    let step = PARALLEL_LINK_LANE_SPACING * 0.5;
+    for distance_index in 1..=4 {
+        let distance = step * f64::from(distance_index);
+        for direction in [outward, -outward] {
+            let offset = centered + direction * distance;
+            if !offsets
+                .iter()
+                .any(|existing| (existing - offset).abs() < 1.0e-6)
+            {
+                offsets.push(offset);
+            }
+        }
+    }
+    offsets
 }
 
 fn link_candidates(context: &AnnotationContext<'_>, corpus_enabled: bool) -> Vec<LinkCandidate> {
@@ -1861,16 +1893,77 @@ fn link_annotation_leader(path_point: Point, rect: ScreenRect) -> Option<[Point;
     Some([path_point, edge])
 }
 
-fn path_intersects_rect(path: &ParallelLinkPath, rect: ScreenRect, padding: f64) -> bool {
+fn draw_link_leader(
+    frame: &mut canvas::Frame<iced::Renderer>,
+    leader: [Point; 2],
+    color: Color,
+    bridges_paths: bool,
+) {
+    let path = canvas::Path::line(leader[0], leader[1]);
+    if bridges_paths {
+        frame.stroke(
+            &path,
+            canvas::Stroke::default()
+                .with_color(CANVAS_BACKGROUND)
+                .with_width(LINK_LEADER_HALO_WIDTH)
+                .with_line_cap(canvas::LineCap::Round),
+        );
+    }
+    frame.stroke(
+        &path,
+        canvas::Stroke::default()
+            .with_color(color)
+            .with_width(if bridges_paths {
+                LINK_LEADER_STROKE_WIDTH
+            } else {
+                1.0
+            })
+            .with_line_cap(canvas::LineCap::Round),
+    );
+    if bridges_paths {
+        frame.fill(
+            &canvas::Path::circle(leader[0], LINK_LEADER_DOT_HALO_RADIUS),
+            CANVAS_BACKGROUND,
+        );
+        frame.fill(
+            &canvas::Path::circle(leader[0], LINK_LEADER_DOT_RADIUS),
+            DATACOM_NAVY,
+        );
+    } else {
+        frame.fill(&canvas::Path::circle(leader[0], 1.5), color);
+    }
+}
+
+fn path_bounds(segments: &[[Point; 2]]) -> Option<ScreenRect> {
+    let first = segments.first()?;
+    let mut bounds = segment_bounds(*first);
+    for segment in segments.iter().skip(1) {
+        let segment_bounds = segment_bounds(*segment);
+        bounds.min_x = bounds.min_x.min(segment_bounds.min_x);
+        bounds.min_y = bounds.min_y.min(segment_bounds.min_y);
+        bounds.max_x = bounds.max_x.max(segment_bounds.max_x);
+        bounds.max_y = bounds.max_y.max(segment_bounds.max_y);
+    }
+    Some(bounds)
+}
+
+fn path_intersects_rect(path: &RenderedLinkPath, rect: ScreenRect, padding: f64) -> bool {
+    if !path.bounds.intersects_padded(rect, padding) {
+        return false;
+    }
     path.segments
         .iter()
         .any(|segment| segment_intersects_rect(*segment, rect, padding))
 }
 
-fn path_intersects_segment(path: &ParallelLinkPath, segment: [Point; 2], padding: f64) -> bool {
+fn path_intersects_segment(path: &RenderedLinkPath, segment: [Point; 2], padding: f64) -> bool {
+    let bounds = segment_bounds(segment);
+    if !path.bounds.intersects_padded(bounds, padding) {
+        return false;
+    }
     path.segments
         .iter()
-        .any(|candidate| segment_intersects_rect(segment, segment_bounds(*candidate), padding))
+        .any(|candidate| segment_distance(segment, *candidate) <= padding)
 }
 
 fn segment_bounds(segment: [Point; 2]) -> ScreenRect {
@@ -1888,6 +1981,87 @@ fn segment_bounds(segment: [Point; 2]) -> ScreenRect {
 
 fn segment_length(segment: [Point; 2]) -> f64 {
     f64::from(segment[1].x - segment[0].x).hypot(f64::from(segment[1].y - segment[0].y))
+}
+
+fn segment_distance(left: [Point; 2], right: [Point; 2]) -> f64 {
+    let left_start = (f64::from(left[0].x), f64::from(left[0].y));
+    let left_end = (f64::from(left[1].x), f64::from(left[1].y));
+    let right_start = (f64::from(right[0].x), f64::from(right[0].y));
+    let right_end = (f64::from(right[1].x), f64::from(right[1].y));
+    if segments_intersect(left_start, left_end, right_start, right_end) {
+        return 0.0;
+    }
+    [
+        point_segment_distance(left_start, right_start, right_end),
+        point_segment_distance(left_end, right_start, right_end),
+        point_segment_distance(right_start, left_start, left_end),
+        point_segment_distance(right_end, left_start, left_end),
+    ]
+    .into_iter()
+    .fold(f64::INFINITY, f64::min)
+}
+
+fn point_segment_distance(point: (f64, f64), start: (f64, f64), end: (f64, f64)) -> f64 {
+    let delta_x = end.0 - start.0;
+    let delta_y = end.1 - start.1;
+    let length_squared = delta_x * delta_x + delta_y * delta_y;
+    if length_squared <= f64::EPSILON {
+        return (point.0 - start.0).hypot(point.1 - start.1);
+    }
+    let local = (((point.0 - start.0) * delta_x + (point.1 - start.1) * delta_y) / length_squared)
+        .clamp(0.0, 1.0);
+    let nearest_x = start.0 + delta_x * local;
+    let nearest_y = start.1 + delta_y * local;
+    (point.0 - nearest_x).hypot(point.1 - nearest_y)
+}
+
+fn segments_intersect(
+    left_start: (f64, f64),
+    left_end: (f64, f64),
+    right_start: (f64, f64),
+    right_end: (f64, f64),
+) -> bool {
+    let left_side_right_start = segment_side(left_start, left_end, right_start);
+    let left_side_right_end = segment_side(left_start, left_end, right_end);
+    let right_side_left_start = segment_side(right_start, right_end, left_start);
+    let right_side_left_end = segment_side(right_start, right_end, left_end);
+    if left_side_right_start == 0 && point_on_segment(right_start, left_start, left_end) {
+        return true;
+    }
+    if left_side_right_end == 0 && point_on_segment(right_end, left_start, left_end) {
+        return true;
+    }
+    if right_side_left_start == 0 && point_on_segment(left_start, right_start, right_end) {
+        return true;
+    }
+    if right_side_left_end == 0 && point_on_segment(left_end, right_start, right_end) {
+        return true;
+    }
+    left_side_right_start != 0
+        && left_side_right_end != 0
+        && right_side_left_start != 0
+        && right_side_left_end != 0
+        && left_side_right_start != left_side_right_end
+        && right_side_left_start != right_side_left_end
+}
+
+fn segment_side(start: (f64, f64), end: (f64, f64), point: (f64, f64)) -> i8 {
+    let cross = (end.0 - start.0) * (point.1 - start.1) - (end.1 - start.1) * (point.0 - start.0);
+    if cross > f64::EPSILON {
+        1
+    } else if cross < -f64::EPSILON {
+        -1
+    } else {
+        0
+    }
+}
+
+fn point_on_segment(point: (f64, f64), start: (f64, f64), end: (f64, f64)) -> bool {
+    let tolerance = f64::EPSILON * 16.0;
+    point.0 >= start.0.min(end.0) - tolerance
+        && point.0 <= start.0.max(end.0) + tolerance
+        && point.1 >= start.1.min(end.1) - tolerance
+        && point.1 <= start.1.max(end.1) + tolerance
 }
 
 fn segment_intersects_rect(segment: [Point; 2], rect: ScreenRect, padding: f64) -> bool {
@@ -3841,8 +4015,7 @@ mod tests {
         assert_eq!(keepalive.link_index, keepalive_link);
 
         let pair = link_endpoint_pair(&fixture.scene, peer_link).expect("Peer-Link endpoints");
-        let parallel_paths = (0..fixture.scene.snapshot().links.len() as LinkIndex)
-            .filter(|&link_index| link_endpoint_pair(&fixture.scene, link_index) == Some(pair))
+        let visible_paths = (0..fixture.scene.snapshot().links.len() as LinkIndex)
             .map(|link_index| {
                 let geometry = fixture
                     .scene
@@ -3855,17 +4028,25 @@ mod tests {
                     820.0,
                     false,
                 );
+                let bounds = path_bounds(&segments).expect("parallel path has bounds");
                 (
                     link_index,
-                    ParallelLinkPath {
+                    RenderedLinkPath {
                         link_index,
+                        endpoint_pair: link_endpoint_pair(&fixture.scene, link_index)
+                            .expect("rendered link endpoints"),
                         annotated: link_index == peer_link || link_index == keepalive_link,
+                        bounds,
                         segments,
                     },
                 )
             })
             .collect::<Vec<_>>();
-        for &(link_index, ref path) in &parallel_paths {
+        let parallel_paths = visible_paths
+            .iter()
+            .filter(|(_, path)| path.endpoint_pair == pair)
+            .collect::<Vec<_>>();
+        for &(link_index, ref path) in parallel_paths.iter().copied() {
             if link_index != peer_link {
                 assert!(
                     !path_intersects_rect(path, peer.rect, 0.0),
@@ -3893,19 +4074,36 @@ mod tests {
         }
         assert_eq!(peer_leader[0], peer.anchor);
         assert_eq!(keepalive_leader[0], keepalive.anchor);
-        assert!(peer.rect.max_y < keepalive.rect.min_y);
-        for (link_index, leader, other_name) in [
-            (peer_link, peer_leader, "Keepalive"),
-            (keepalive_link, keepalive_leader, "Peer-Link"),
+        for (annotation, link_index, leader, name) in [
+            (peer, peer_link, peer_leader, "Peer-Link"),
+            (keepalive, keepalive_link, keepalive_leader, "Keepalive"),
         ] {
+            let crosses_other_path = parallel_paths.iter().any(|(path_link, path)| {
+                *path_link != link_index && path_intersects_segment(path, leader, 0.0)
+            });
+            assert_eq!(
+                annotation.bridges_paths, crosses_other_path,
+                "{name} must mark exactly the bridging leaders"
+            );
             assert!(
-                !parallel_paths
+                !visible_paths
                     .iter()
-                    .filter(|(path_link, path)| { *path_link != link_index && path.annotated })
+                    .filter(|(_, path)| path.endpoint_pair != pair)
                     .any(|(_, path)| path_intersects_segment(path, leader, 0.0)),
-                "label leader must not cross the annotated {other_name} path"
+                "{name} leader must avoid unrelated links"
+            );
+            assert!(
+                !visible_paths
+                    .iter()
+                    .filter(|(path_link, _)| *path_link != link_index)
+                    .any(|(_, path)| path_intersects_rect(path, annotation.rect, 0.0)),
+                "{name} badge must avoid every other rendered link: {annotation:?}"
             );
         }
+        assert!(
+            peer.bridges_paths,
+            "Peer-Link is an interior edge and must use a visibly bridged leader"
+        );
 
         let scene = scene_from_json(
             json!({
@@ -4035,6 +4233,195 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn single_small_graph_candidate_detects_only_visible_parallel_peers() {
+        let scene = scene_from_json(
+            json!({
+                "schema_version": "1.0",
+                "network_id": "single-parallel-candidate",
+                "name": "Single parallel candidate",
+                "nodes": [
+                    {
+                        "id": "n0",
+                        "name": "N0",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical", "l3"]
+                    },
+                    {
+                        "id": "n1",
+                        "name": "N1",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical", "l3"]
+                    }
+                ],
+                "ports": [
+                    {"id": "p0", "node_id": "n0", "name": "P0", "status": "up"},
+                    {"id": "p1", "node_id": "n1", "name": "P1", "status": "up"}
+                ],
+                "links": [
+                    {
+                        "id": "keepalive",
+                        "name": "Keepalive",
+                        "layer": "l3",
+                        "source_port": "p0",
+                        "target_port": "p1",
+                        "direction": "both",
+                        "status": "up",
+                        "extensions": {
+                            "cn.easytopo.datacom": {
+                                "kind": "keepalive",
+                                "plane": "management"
+                            }
+                        }
+                    },
+                    {
+                        "id": "member",
+                        "name": "Member",
+                        "layer": "physical",
+                        "source_port": "p0",
+                        "target_port": "p1",
+                        "direction": "both",
+                        "status": "up",
+                        "extensions": {
+                            "cn.easytopo.datacom": {
+                                "kind": "member",
+                                "plane": "underlay"
+                            }
+                        }
+                    }
+                ]
+            }),
+            &[WorldPoint::new(200.0, 300.0), WorldPoint::new(600.0, 300.0)],
+        );
+        let selection = Selection::Link {
+            id: "keepalive".to_owned(),
+        };
+        let render = |link_plane: Option<&str>, layers: Option<LayerMask>| {
+            let projection = Projection::new(
+                &scene,
+                Camera::new(WorldPoint::new(400.0, 300.0), 1.0).expect("camera builds"),
+                Viewport::new(800.0, 600.0, 1.0).expect("viewport builds"),
+                ProjectionConfig {
+                    link_plane: link_plane.map(str::to_owned),
+                    layers: layers.unwrap_or_else(|| ProjectionConfig::default().layers),
+                    ..ProjectionConfig::default()
+                },
+                &|| false,
+            )
+            .expect("projection builds");
+            let transform = ViewTransform::from_projection(&projection);
+            let renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.0.into());
+            let mut frame = canvas::Frame::new(&renderer, Size::new(800.0, 600.0));
+            let report = draw_annotations_report(AnnotationContext {
+                frame: &mut frame,
+                scene: &scene,
+                projection: &projection,
+                transform,
+                groups: &[],
+                title_placements: &[],
+                label_placements: &[],
+                visible_nodes: &[0, 1],
+                selection: &selection,
+                hover: &Hover::None,
+                drag: None,
+                prepared_drag_links: None,
+                incident: None,
+                simplify_gesture: false,
+                aggregate_view_active: false,
+            });
+            (report, transform)
+        };
+
+        let (report, transform) = render(None, None);
+        assert_eq!(report.links.len(), 1);
+        let annotation = &report.links[0];
+        assert_eq!(annotation.text, "Keepalive");
+        assert!(
+            annotation.leader.is_some(),
+            "single visible candidate must still recognize its unannotated parallel peer"
+        );
+        let member_index = scene.link_index("member").expect("member link exists");
+        let member_geometry = scene
+            .link_geometry(member_index)
+            .expect("member geometry exists");
+        let member_segments =
+            clipped_logical_segments(&member_geometry.points, transform, 800.0, 600.0, false);
+        assert!(
+            !member_segments
+                .iter()
+                .any(|segment| segment_intersects_rect(*segment, annotation.rect, 0.0)),
+            "single candidate badge must avoid the unannotated visible peer"
+        );
+        let member_path = RenderedLinkPath {
+            link_index: member_index,
+            endpoint_pair: link_endpoint_pair(&scene, member_index).expect("member endpoints"),
+            annotated: false,
+            bounds: path_bounds(&member_segments).expect("member path has bounds"),
+            segments: member_segments,
+        };
+        let leader = annotation.leader.expect("parallel label has a leader");
+        assert_eq!(
+            annotation.bridges_paths,
+            path_intersects_segment(&member_path, leader, 0.0),
+            "bridging state must reflect the unannotated visible peer"
+        );
+
+        for (label, filtered_report) in [
+            ("plane", render(Some("management"), None).0),
+            (
+                "layer",
+                render(None, Some(LayerMask::from_bits(LayerMask::L3_BIT))).0,
+            ),
+        ] {
+            assert_eq!(filtered_report.links.len(), 1);
+            assert!(
+                filtered_report.links[0].leader.is_none(),
+                "{label}-hidden parallel links must not force a leader"
+            );
+            assert!(!filtered_report.links[0].bridges_paths);
+        }
+    }
+
+    #[test]
+    fn diagonal_path_collisions_use_exact_segment_distance() {
+        let diagonal = [[Point::new(0.0, 0.0), Point::new(100.0, 100.0)]];
+        let path = RenderedLinkPath {
+            link_index: 0,
+            endpoint_pair: (0, 1),
+            annotated: true,
+            bounds: path_bounds(&diagonal).expect("diagonal path has bounds"),
+            segments: diagonal.to_vec(),
+        };
+        let near_corner = [Point::new(0.0, 100.0), Point::new(20.0, 100.0)];
+        let crossing = [Point::new(0.0, 100.0), Point::new(100.0, 0.0)];
+        assert!(!path_intersects_segment(&path, near_corner, 3.0));
+        assert!(path_intersects_segment(&path, crossing, 3.0));
+        assert!(!path_intersects_segment(
+            &path,
+            [Point::new(0.0, 6.0), Point::new(100.0, 106.0)],
+            3.0
+        ));
+        assert!(path_intersects_segment(
+            &path,
+            [Point::new(0.0, 4.0), Point::new(100.0, 104.0)],
+            3.0
+        ));
+
+        let mut occupied = OccupiedRects::default();
+        occupied.insert_segment(diagonal[0]);
+        assert!(!occupied.intersects_segment(near_corner, 3.0));
+        assert!(occupied.intersects_segment(crossing, 3.0));
+        let near_bounds_corner = ScreenRect {
+            min_x: 0.0,
+            min_y: 85.0,
+            max_x: 20.0,
+            max_y: 95.0,
+        };
+        assert!(!occupied.intersects(near_bounds_corner, 1.0));
     }
 
     #[test]
