@@ -1,0 +1,100 @@
+{
+  "schema_version": "1.0",
+  "cases": [
+    {
+      "file": "duplicate-key.json",
+      "expected_codes": ["E_DUP"],
+      "pointer": "/network_id",
+      "description": "Duplicate object key; parser reports the duplicate and first occurrence."
+    },
+    {
+      "file": "duplicate-id.json",
+      "expected_codes": ["E_DUP"],
+      "pointer": "/ports/1/id",
+      "entry": "/ports/0/id",
+      "description": "Duplicate port ID across the network with first declaration reference."
+    },
+    {
+      "file": "missing-endpoint.json",
+      "expected_codes": ["E_REF"],
+      "pointer": "/links/1/target_port",
+      "entry": "missing",
+      "description": "Second link targets a missing port."
+    },
+    {
+      "file": "invalid-layer.json",
+      "expected_codes": ["E_SCHEMA"],
+      "pointer": "/nodes/0/layers/1",
+      "description": "Node layers contain an enum value outside physical, l2, and l3."
+    },
+    {
+      "file": "group-cycle.json",
+      "expected_codes": ["E_GROUP"],
+      "pointer": "/groups/0/parent_id",
+      "description": "Two groups form a parent cycle."
+    },
+    {
+      "file": "unknown-version.json",
+      "expected_codes": ["E_VERSION"],
+      "pointer": "/schema_version",
+      "description": "Unsupported schema_version is reported before remaining fields."
+    },
+    {
+      "file": "same-port-self-loop.json",
+      "expected_codes": ["E_ENDPOINT"],
+      "pointer": "/links/0/target_port",
+      "entry": "p1",
+      "description": "A link connects an existing port to itself."
+    },
+    {
+      "file": "invalid-utf8.bin",
+      "expected_codes": ["E_JSON"],
+      "byte_offset": 52,
+      "description": "One invalid UTF-8 byte inside a JSON string."
+    },
+    {
+      "file": "bom.bin",
+      "expected_codes": ["E_JSON"],
+      "pointer": "",
+      "byte_offset": 0,
+      "description": "UTF-8 byte-order mark is forbidden."
+    },
+    {
+      "file": "entity-id-trailing-lf.json",
+      "expected_codes": ["E_SCHEMA"],
+      "pointer": "/groups/0/id",
+      "description": "Entity ID ends with a line feed."
+    },
+    {
+      "file": "extension-namespace-trailing-lf.json",
+      "expected_codes": ["E_SCHEMA"],
+      "pointer": "/extensions/com.example\n",
+      "description": "Extension namespace ends with a line feed."
+    },
+    {
+      "file": "multiple-roots.json",
+      "expected_codes": ["E_JSON"],
+      "pointer": "",
+      "description": "A second root JSON value follows the first."
+    },
+    {
+      "file": "number-overflow.json",
+      "expected_codes": ["E_JSON"],
+      "pointer": "/extensions/com.example.number/value",
+      "description": "A numeric literal overflows finite f64."
+    },
+    {
+      "file": "unknown-field.json",
+      "expected_codes": ["E_SCHEMA"],
+      "pointer": "/vendor",
+      "description": "Unknown root field outside extensions is rejected."
+    },
+    {
+      "file": "reverse-support.json",
+      "expected_codes": ["E_LAYER"],
+      "pointer": "/links/1/supports/0",
+      "entry": "l2(physical)->l1(physical)",
+      "description": "Physical links cannot support other links."
+    }
+  ]
+}

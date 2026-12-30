@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EasyTopo information package 1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "network_id", "name", "nodes", "ports", "links"],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "network_id": {"$ref": "#/$defs/id"},
+    "name": {"$ref": "#/$defs/name"},
+    "groups": {"type": "array", "items": {"$ref": "#/$defs/group"}, "default": []},
+    "nodes": {"type": "array", "items": {"$ref": "#/$defs/node"}},
+    "ports": {"type": "array", "items": {"$ref": "#/$defs/port"}},
+    "links": {"type": "array", "items": {"$ref": "#/$defs/link"}},
+    "extensions": {"$ref": "#/$defs/extensions"}
+  },
+  "$defs": {
+    "id": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$", "not": {"pattern": "[^A-Za-z0-9._:-]"}},
+    "name": {"type": "string", "minLength": 1, "maxLength": 256},
+    "status": {"enum": ["up", "down", "degraded", "unknown"], "default": "unknown"},
+    "layer": {"enum": ["physical", "l2", "l3"]},
+    "extensions": {
+      "type": "object",
+      "propertyNames": {"type": "string", "pattern": "^[a-z][a-z0-9-]*([.][a-z][a-z0-9-]*)+$", "not": {"pattern": "[^a-z0-9.-]"}, "maxLength": 128},
+      "additionalProperties": {"type": "object"},
+      "default": {}
+    },
+    "position": {
+      "type": "object", "additionalProperties": false, "required": ["x", "y"],
+      "properties": {
+        "x": {"type": "number", "minimum": -10000000, "maximum": 10000000},
+        "y": {"type": "number", "minimum": -10000000, "maximum": 10000000}
+      }
+    },
+    "group": {
+      "type": "object", "additionalProperties": false, "required": ["id", "name"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "name": {"$ref": "#/$defs/name"},
+        "parent_id": {"$ref": "#/$defs/id"}, "extensions": {"$ref": "#/$defs/extensions"}
+      }
+    },
+    "node": {
+      "type": "object", "additionalProperties": false, "required": ["id", "name", "layers"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "name": {"$ref": "#/$defs/name"},
+        "tier": {"enum": ["core", "aggregation", "access", "unknown"], "default": "unknown"},
+        "layers": {"type": "array", "items": {"$ref": "#/$defs/layer"}, "minItems": 1, "uniqueItems": true},
+        "status": {"$ref": "#/$defs/status"}, "group_id": {"$ref": "#/$defs/id"},
+        "position": {"$ref": "#/$defs/position"}, "extensions": {"$ref": "#/$defs/extensions"}
+      }
+    },
+    "port": {
+      "type": "object", "additionalProperties": false, "required": ["id", "node_id", "name"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "node_id": {"$ref": "#/$defs/id"},
+        "name": {"$ref": "#/$defs/name"}, "status": {"$ref": "#/$defs/status"},
+        "extensions": {"$ref": "#/$defs/extensions"}
+      }
+    },
+    "link": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "layer", "source_port", "target_port", "direction"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "name": {"$ref": "#/$defs/name"},
+        "layer": {"$ref": "#/$defs/layer"}, "source_port": {"$ref": "#/$defs/id"},
+        "target_port": {"$ref": "#/$defs/id"}, "direction": {"enum": ["forward", "both"]},
+        "status": {"$ref": "#/$defs/status"},
+        "supports": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true, "default": []},
+        "extensions": {"$ref": "#/$defs/extensions"}
+      }
+    }
+  }
+}

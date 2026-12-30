@@ -1,0 +1,21 @@
+{
+  "colored_pixels": 155540,
+  "dark_pixels": 48952,
+  "mean_rgb": [
+    241.8926729720518,
+    244.29683154396727,
+    246.68336017382413
+  ],
+  "non_background_pixels": 2241115,
+  "non_white_pixels": 3001914,
+  "physical_size": [
+    2880,
+    1630
+  ],
+  "pixel_count": 4694400,
+  "png": "normal.png",
+  "rgba_bytes": 18777600,
+  "rgba_sha256": "1c131efa2d20bd347575cb3dd5e83dae715255f8a24829172920056b76c25e56",
+  "sampled_unique_colors": 442,
+  "scale_factor": 2.0
+}

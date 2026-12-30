@@ -1,0 +1,151 @@
+{
+  "schema_version": "1.0",
+  "network_id": "linear-chain-demo",
+  "name": "岚汐沿线接入链",
+  "groups": [
+    {"id": "west", "name": "西段"},
+    {"id": "east", "name": "东段"}
+  ],
+  "nodes": [
+    {
+      "id": "c1",
+      "name": "链-01",
+      "tier": "aggregation",
+      "status": "up",
+      "layers": ["physical", "l2"],
+      "group_id": "west",
+      "position": {"x": 130, "y": 410}
+    },
+    {
+      "id": "c2",
+      "name": "链-02",
+      "tier": "aggregation",
+      "status": "up",
+      "layers": ["physical", "l2"],
+      "group_id": "west",
+      "position": {"x": 258, "y": 410}
+    },
+    {
+      "id": "c3",
+      "name": "链-03",
+      "tier": "aggregation",
+      "status": "degraded",
+      "layers": ["physical", "l2"],
+      "group_id": "west",
+      "position": {"x": 386, "y": 410},
+      "extensions": {
+        "cn.easytopo.incident": {
+          "summary": "中西段误码升高，中继 VLAN 降级"
+        }
+      }
+    },
+    {
+      "id": "c4",
+      "name": "链-04",
+      "tier": "aggregation",
+      "status": "up",
+      "layers": ["physical", "l2"],
+      "group_id": "east",
+      "position": {"x": 514, "y": 410}
+    },
+    {
+      "id": "c5",
+      "name": "链-05",
+      "tier": "aggregation",
+      "status": "up",
+      "layers": ["physical", "l2"],
+      "group_id": "east",
+      "position": {"x": 642, "y": 410}
+    },
+    {
+      "id": "c6",
+      "name": "链-06",
+      "tier": "aggregation",
+      "status": "up",
+      "layers": ["physical", "l2"],
+      "group_id": "east",
+      "position": {"x": 770, "y": 410}
+    }
+  ],
+  "ports": [
+    {"id": "c1:p1", "node_id": "c1", "name": "GE0/0/1", "status": "up"},
+    {"id": "c2:p1", "node_id": "c2", "name": "GE0/0/1", "status": "up"},
+    {"id": "c2:p2", "node_id": "c2", "name": "GE0/0/2", "status": "degraded"},
+    {"id": "c2:l2", "node_id": "c2", "name": "Eth-Trunk20", "status": "degraded"},
+    {"id": "c3:p1", "node_id": "c3", "name": "GE0/0/1", "status": "degraded"},
+    {"id": "c3:p2", "node_id": "c3", "name": "GE0/0/2", "status": "up"},
+    {"id": "c3:l2", "node_id": "c3", "name": "Eth-Trunk20", "status": "degraded"},
+    {"id": "c4:p1", "node_id": "c4", "name": "GE0/0/1", "status": "up"},
+    {"id": "c4:p2", "node_id": "c4", "name": "GE0/0/2", "status": "up"},
+    {"id": "c5:p1", "node_id": "c5", "name": "GE0/0/1", "status": "up"},
+    {"id": "c5:p2", "node_id": "c5", "name": "GE0/0/2", "status": "up"},
+    {"id": "c6:p1", "node_id": "c6", "name": "GE0/0/1", "status": "up"}
+  ],
+  "links": [
+    {
+      "id": "phy-c1-c2",
+      "name": "链-01 至 链-02",
+      "layer": "physical",
+      "source_port": "c1:p1",
+      "target_port": "c2:p1",
+      "direction": "both",
+      "status": "up"
+    },
+    {
+      "id": "phy-c2-c3",
+      "name": "链-02 至 链-03",
+      "layer": "physical",
+      "source_port": "c2:p2",
+      "target_port": "c3:p1",
+      "direction": "both",
+      "status": "degraded",
+      "extensions": {
+        "cn.easytopo.incident": {
+          "cause": "光模块误码升高"
+        }
+      }
+    },
+    {
+      "id": "phy-c3-c4",
+      "name": "链-03 至 链-04",
+      "layer": "physical",
+      "source_port": "c3:p2",
+      "target_port": "c4:p1",
+      "direction": "both",
+      "status": "up"
+    },
+    {
+      "id": "phy-c4-c5",
+      "name": "链-04 至 链-05",
+      "layer": "physical",
+      "source_port": "c4:p2",
+      "target_port": "c5:p1",
+      "direction": "both",
+      "status": "up"
+    },
+    {
+      "id": "phy-c5-c6",
+      "name": "链-05 至 链-06",
+      "layer": "physical",
+      "source_port": "c5:p2",
+      "target_port": "c6:p1",
+      "direction": "both",
+      "status": "up"
+    },
+    {
+      "id": "l2-relay-vlan",
+      "name": "中继 VLAN 20",
+      "layer": "l2",
+      "source_port": "c2:l2",
+      "target_port": "c3:l2",
+      "direction": "both",
+      "status": "degraded",
+      "supports": ["phy-c2-c3"]
+    }
+  ],
+  "extensions": {
+    "cn.easytopo.demo": {
+      "scenario": "chain"
+    }
+  }
+}

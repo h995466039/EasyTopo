@@ -1,0 +1,22 @@
+{
+  "generator_version": "1.0.0",
+  "seed": 42,
+  "sets": {
+    "D3": {
+      "file": "D3.topo.json",
+      "generator_version": "1.0.0",
+      "seed": 42,
+      "set": "D3",
+      "nodes": 3000,
+      "ports": 18000,
+      "links": 9000,
+      "groups": 7,
+      "parent_groups": 2,
+      "child_groups": 5,
+      "physical_links": 6000,
+      "l3_links": 3000,
+      "byte_len": 2824218,
+      "sha256": "bdaf6d7640e2755fe7e972197200bcdb4af6c8521feccf24babf9a7aa05c5f26"
+    }
+  }
+}

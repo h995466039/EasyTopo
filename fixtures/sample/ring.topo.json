@@ -1,0 +1,169 @@
+{
+  "schema_version": "1.0",
+  "network_id": "metro-ring-demo",
+  "name": "澄川城域环网",
+  "groups": [
+    {"id": "north", "name": "北环段"},
+    {"id": "south", "name": "南环段"}
+  ],
+  "nodes": [
+    {
+      "id": "r1",
+      "name": "环-01",
+      "tier": "aggregation",
+      "status": "up",
+      "layers": ["physical", "l2"],
+      "group_id": "north",
+      "position": {"x": 452, "y": 150}
+    },
+    {
+      "id": "r2",
+      "name": "环-02",
+      "tier": "aggregation",
+      "status": "up",
+      "layers": ["physical", "l2"],
+      "group_id": "north",
+      "position": {"x": 677, "y": 280}
+    },
+    {
+      "id": "r3",
+      "name": "环-03",
+      "tier": "aggregation",
+      "status": "degraded",
+      "layers": ["physical", "l2"],
+      "group_id": "south",
+      "position": {"x": 677, "y": 540},
+      "extensions": {
+        "cn.easytopo.incident": {
+          "summary": "东南段光路衰耗偏高"
+        }
+      }
+    },
+    {
+      "id": "r4",
+      "name": "环-04",
+      "tier": "aggregation",
+      "status": "up",
+      "layers": ["physical", "l2"],
+      "group_id": "south",
+      "position": {"x": 452, "y": 670}
+    },
+    {
+      "id": "r5",
+      "name": "环-05",
+      "tier": "aggregation",
+      "status": "up",
+      "layers": ["physical", "l2"],
+      "group_id": "south",
+      "position": {"x": 227, "y": 540}
+    },
+    {
+      "id": "r6",
+      "name": "环-06",
+      "tier": "aggregation",
+      "status": "up",
+      "layers": ["physical", "l2"],
+      "group_id": "north",
+      "position": {"x": 227, "y": 280}
+    }
+  ],
+  "ports": [
+    {"id": "r1:p1", "node_id": "r1", "name": "WAN1/0/1", "status": "up"},
+    {"id": "r1:p2", "node_id": "r1", "name": "WAN1/0/2", "status": "up"},
+    {"id": "r1:svc", "node_id": "r1", "name": "Ethernet0/1", "status": "degraded"},
+    {"id": "r2:p1", "node_id": "r2", "name": "WAN1/0/1", "status": "up"},
+    {"id": "r2:p2", "node_id": "r2", "name": "WAN1/0/2", "status": "degraded"},
+    {"id": "r3:p1", "node_id": "r3", "name": "WAN1/0/1", "status": "degraded"},
+    {"id": "r3:p2", "node_id": "r3", "name": "WAN1/0/2", "status": "up"},
+    {"id": "r4:p1", "node_id": "r4", "name": "WAN1/0/1", "status": "up"},
+    {"id": "r4:p2", "node_id": "r4", "name": "WAN1/0/2", "status": "up"},
+    {"id": "r4:svc", "node_id": "r4", "name": "Ethernet0/1", "status": "degraded"},
+    {"id": "r5:p1", "node_id": "r5", "name": "WAN1/0/1", "status": "up"},
+    {"id": "r5:p2", "node_id": "r5", "name": "WAN1/0/2", "status": "up"},
+    {"id": "r6:p1", "node_id": "r6", "name": "WAN1/0/1", "status": "up"},
+    {"id": "r6:p2", "node_id": "r6", "name": "WAN1/0/2", "status": "up"}
+  ],
+  "links": [
+    {
+      "id": "phy-r1-r2",
+      "name": "环-01 至 环-02",
+      "layer": "physical",
+      "source_port": "r1:p1",
+      "target_port": "r2:p1",
+      "direction": "both",
+      "status": "up"
+    },
+    {
+      "id": "phy-r2-r3",
+      "name": "环-02 至 环-03",
+      "layer": "physical",
+      "source_port": "r2:p2",
+      "target_port": "r3:p1",
+      "direction": "both",
+      "status": "degraded",
+      "extensions": {
+        "cn.easytopo.incident": {
+          "cause": "光纤衰耗偏高"
+        }
+      }
+    },
+    {
+      "id": "phy-r3-r4",
+      "name": "环-03 至 环-04",
+      "layer": "physical",
+      "source_port": "r3:p2",
+      "target_port": "r4:p1",
+      "direction": "both",
+      "status": "up"
+    },
+    {
+      "id": "phy-r4-r5",
+      "name": "环-04 至 环-05",
+      "layer": "physical",
+      "source_port": "r4:p2",
+      "target_port": "r5:p1",
+      "direction": "both",
+      "status": "up"
+    },
+    {
+      "id": "phy-r5-r6",
+      "name": "环-05 至 环-06",
+      "layer": "physical",
+      "source_port": "r5:p2",
+      "target_port": "r6:p1",
+      "direction": "both",
+      "status": "up"
+    },
+    {
+      "id": "phy-r6-r1",
+      "name": "环-06 至 环-01",
+      "layer": "physical",
+      "source_port": "r6:p2",
+      "target_port": "r1:p2",
+      "direction": "both",
+      "status": "up"
+    },
+    {
+      "id": "l2-ring-service",
+      "name": "环网保护业务",
+      "layer": "l2",
+      "source_port": "r1:svc",
+      "target_port": "r4:svc",
+      "direction": "both",
+      "status": "degraded",
+      "supports": [
+        "phy-r1-r2",
+        "phy-r2-r3",
+        "phy-r3-r4",
+        "phy-r4-r5",
+        "phy-r5-r6",
+        "phy-r6-r1"
+      ]
+    }
+  ],
+  "extensions": {
+    "cn.easytopo.demo": {
+      "scenario": "ring"
+    }
+  }
+}

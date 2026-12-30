@@ -1,0 +1,197 @@
+{
+  "schema_version": "1.0",
+  "network_id": "backbone-mesh-demo",
+  "name": "青屿骨干实验网",
+  "groups": [
+    {"id": "north-pair", "name": "北侧出口"},
+    {"id": "south-pair", "name": "南侧节点"}
+  ],
+  "nodes": [
+    {
+      "id": "m1",
+      "name": "核-01",
+      "tier": "core",
+      "status": "up",
+      "layers": ["physical", "l2", "l3"],
+      "group_id": "north-pair",
+      "position": {"x": 452, "y": 150}
+    },
+    {
+      "id": "m2",
+      "name": "核-02",
+      "tier": "core",
+      "status": "degraded",
+      "layers": ["physical", "l2", "l3"],
+      "group_id": "north-pair",
+      "position": {"x": 699, "y": 330},
+      "extensions": {
+        "cn.easytopo.incident": {
+          "summary": "东北骨干段降级，同步业务容量受限"
+        }
+      }
+    },
+    {
+      "id": "m3",
+      "name": "核-03",
+      "tier": "core",
+      "status": "up",
+      "layers": ["physical", "l2", "l3"],
+      "group_id": "south-pair",
+      "position": {"x": 605, "y": 620}
+    },
+    {
+      "id": "m4",
+      "name": "核-04",
+      "tier": "core",
+      "status": "up",
+      "layers": ["physical", "l2", "l3"],
+      "group_id": "south-pair",
+      "position": {"x": 299, "y": 620}
+    },
+    {
+      "id": "m5",
+      "name": "核-05",
+      "tier": "core",
+      "status": "up",
+      "layers": ["physical", "l2", "l3"],
+      "group_id": "north-pair",
+      "position": {"x": 205, "y": 330}
+    }
+  ],
+  "ports": [
+    {"id": "m1:p1", "node_id": "m1", "name": "100GE0/0/1", "status": "degraded"},
+    {"id": "m1:p2", "node_id": "m1", "name": "100GE0/0/2", "status": "up"},
+    {"id": "m1:p3", "node_id": "m1", "name": "100GE0/0/3", "status": "up"},
+    {"id": "m1:p4", "node_id": "m1", "name": "100GE0/0/4", "status": "up"},
+    {"id": "m1:l3", "node_id": "m1", "name": "Loopback10", "status": "degraded"},
+    {"id": "m2:p1", "node_id": "m2", "name": "100GE0/0/1", "status": "degraded"},
+    {"id": "m2:p2", "node_id": "m2", "name": "100GE0/0/2", "status": "up"},
+    {"id": "m2:p3", "node_id": "m2", "name": "100GE0/0/3", "status": "up"},
+    {"id": "m2:p4", "node_id": "m2", "name": "100GE0/0/4", "status": "up"},
+    {"id": "m3:p1", "node_id": "m3", "name": "100GE0/0/1", "status": "up"},
+    {"id": "m3:p2", "node_id": "m3", "name": "100GE0/0/2", "status": "up"},
+    {"id": "m3:p3", "node_id": "m3", "name": "100GE0/0/3", "status": "up"},
+    {"id": "m3:p4", "node_id": "m3", "name": "100GE0/0/4", "status": "up"},
+    {"id": "m4:p1", "node_id": "m4", "name": "100GE0/0/1", "status": "up"},
+    {"id": "m4:p2", "node_id": "m4", "name": "100GE0/0/2", "status": "up"},
+    {"id": "m4:p3", "node_id": "m4", "name": "100GE0/0/3", "status": "up"},
+    {"id": "m4:p4", "node_id": "m4", "name": "100GE0/0/4", "status": "up"},
+    {"id": "m4:l3", "node_id": "m4", "name": "Loopback10", "status": "degraded"},
+    {"id": "m5:p1", "node_id": "m5", "name": "100GE0/0/1", "status": "up"},
+    {"id": "m5:p2", "node_id": "m5", "name": "100GE0/0/2", "status": "up"},
+    {"id": "m5:p3", "node_id": "m5", "name": "100GE0/0/3", "status": "up"},
+    {"id": "m5:p4", "node_id": "m5", "name": "100GE0/0/4", "status": "up"}
+  ],
+  "links": [
+    {
+      "id": "phy-m1-m2",
+      "name": "核-01 至 核-02",
+      "layer": "physical",
+      "source_port": "m1:p1",
+      "target_port": "m2:p1",
+      "direction": "both",
+      "status": "degraded",
+      "extensions": {
+        "cn.easytopo.incident": {
+          "cause": "误码率升高"
+        }
+      }
+    },
+    {
+      "id": "phy-m1-m3",
+      "name": "核-01 至 核-03",
+      "layer": "physical",
+      "source_port": "m1:p2",
+      "target_port": "m3:p1",
+      "direction": "both",
+      "status": "up"
+    },
+    {
+      "id": "phy-m1-m4",
+      "name": "核-01 至 核-04",
+      "layer": "physical",
+      "source_port": "m1:p3",
+      "target_port": "m4:p1",
+      "direction": "both",
+      "status": "up"
+    },
+    {
+      "id": "phy-m1-m5",
+      "name": "核-01 至 核-05",
+      "layer": "physical",
+      "source_port": "m1:p4",
+      "target_port": "m5:p1",
+      "direction": "both",
+      "status": "up"
+    },
+    {
+      "id": "phy-m2-m3",
+      "name": "核-02 至 核-03",
+      "layer": "physical",
+      "source_port": "m2:p2",
+      "target_port": "m3:p2",
+      "direction": "both",
+      "status": "up"
+    },
+    {
+      "id": "phy-m2-m4",
+      "name": "核-02 至 核-04",
+      "layer": "physical",
+      "source_port": "m2:p3",
+      "target_port": "m4:p2",
+      "direction": "both",
+      "status": "up"
+    },
+    {
+      "id": "phy-m2-m5",
+      "name": "核-02 至 核-05",
+      "layer": "physical",
+      "source_port": "m2:p4",
+      "target_port": "m5:p2",
+      "direction": "both",
+      "status": "up"
+    },
+    {
+      "id": "phy-m3-m4",
+      "name": "核-03 至 核-04",
+      "layer": "physical",
+      "source_port": "m3:p3",
+      "target_port": "m4:p3",
+      "direction": "both",
+      "status": "up"
+    },
+    {
+      "id": "phy-m3-m5",
+      "name": "核-03 至 核-05",
+      "layer": "physical",
+      "source_port": "m3:p4",
+      "target_port": "m5:p3",
+      "direction": "both",
+      "status": "up"
+    },
+    {
+      "id": "phy-m4-m5",
+      "name": "核-04 至 核-05",
+      "layer": "physical",
+      "source_port": "m4:p4",
+      "target_port": "m5:p4",
+      "direction": "both",
+      "status": "up"
+    },
+    {
+      "id": "l3-core-sync",
+      "name": "核心同步业务",
+      "layer": "l3",
+      "source_port": "m1:l3",
+      "target_port": "m4:l3",
+      "direction": "forward",
+      "status": "degraded",
+      "supports": ["phy-m1-m4", "phy-m1-m2", "phy-m2-m4"]
+    }
+  ],
+  "extensions": {
+    "cn.easytopo.demo": {
+      "scenario": "mesh"
+    }
+  }
+}

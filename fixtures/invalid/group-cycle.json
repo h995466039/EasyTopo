@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0",
+  "network_id": "group-cycle",
+  "name": "Group cycle",
+  "groups": [
+    {"id": "g1", "name": "Group 1", "parent_id": "g2"},
+    {"id": "g2", "name": "Group 2", "parent_id": "g1"}
+  ],
+  "nodes": [],
+  "ports": [],
+  "links": []
+}

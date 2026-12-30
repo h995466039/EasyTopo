@@ -1,0 +1,526 @@
+{
+  "schema_version": "1.0",
+  "network_id": "hub-spoke-branch-demo",
+  "name": "栖鸥总部与分支",
+  "groups": [
+    {
+      "id": "north-sites",
+      "name": "北侧站点"
+    },
+    {
+      "id": "south-sites",
+      "name": "南侧站点"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "h1",
+      "name": "总部-核心",
+      "tier": "core",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "position": {
+        "x": 452,
+        "y": 410
+      },
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "router",
+          "domain": "wan",
+          "role": "hub",
+          "roles": [
+            "gateway"
+          ],
+          "site": "栖鸥总部",
+          "model": "EasyHub-1"
+        }
+      }
+    },
+    {
+      "id": "s1",
+      "name": "站-01",
+      "tier": "access",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2"
+      ],
+      "group_id": "north-sites",
+      "position": {
+        "x": 452,
+        "y": 160
+      },
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "ar",
+          "domain": "wan",
+          "role": "spoke",
+          "roles": [
+            "branch"
+          ],
+          "site": "虚拟分支-01",
+          "model": "EasyAR-1"
+        }
+      }
+    },
+    {
+      "id": "s2",
+      "name": "站-02",
+      "tier": "access",
+      "status": "degraded",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "north-sites",
+      "position": {
+        "x": 669,
+        "y": 285
+      },
+      "extensions": {
+        "cn.easytopo.incident": {
+          "summary": "北侧上联抖动，共享业务降级"
+        },
+        "cn.easytopo.datacom": {
+          "device_type": "ar",
+          "domain": "wan",
+          "role": "spoke",
+          "roles": [
+            "branch"
+          ],
+          "site": "虚拟分支-02",
+          "model": "EasyAR-1"
+        }
+      }
+    },
+    {
+      "id": "s3",
+      "name": "站-03",
+      "tier": "access",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2"
+      ],
+      "group_id": "south-sites",
+      "position": {
+        "x": 669,
+        "y": 535
+      },
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "ar",
+          "domain": "wan",
+          "role": "spoke",
+          "roles": [
+            "branch"
+          ],
+          "site": "虚拟分支-03",
+          "model": "EasyAR-1"
+        }
+      }
+    },
+    {
+      "id": "s4",
+      "name": "站-04",
+      "tier": "access",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2"
+      ],
+      "group_id": "south-sites",
+      "position": {
+        "x": 452,
+        "y": 660
+      },
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "ar",
+          "domain": "wan",
+          "role": "spoke",
+          "roles": [
+            "branch"
+          ],
+          "site": "虚拟分支-04",
+          "model": "EasyAR-1"
+        }
+      }
+    },
+    {
+      "id": "s5",
+      "name": "站-05",
+      "tier": "access",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2"
+      ],
+      "group_id": "south-sites",
+      "position": {
+        "x": 235,
+        "y": 535
+      },
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "ar",
+          "domain": "wan",
+          "role": "spoke",
+          "roles": [
+            "branch"
+          ],
+          "site": "虚拟分支-05",
+          "model": "EasyAR-1"
+        }
+      }
+    },
+    {
+      "id": "s6",
+      "name": "站-06",
+      "tier": "access",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2"
+      ],
+      "group_id": "north-sites",
+      "position": {
+        "x": 235,
+        "y": 285
+      },
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "ar",
+          "domain": "wan",
+          "role": "spoke",
+          "roles": [
+            "branch"
+          ],
+          "site": "虚拟分支-06",
+          "model": "EasyAR-1"
+        }
+      }
+    }
+  ],
+  "ports": [
+    {
+      "id": "h1:p1",
+      "node_id": "h1",
+      "name": "GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "h1:p2",
+      "node_id": "h1",
+      "name": "GE0/0/2",
+      "status": "degraded",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "h1:p3",
+      "node_id": "h1",
+      "name": "GE0/0/3",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "h1:p4",
+      "node_id": "h1",
+      "name": "GE0/0/4",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "h1:p5",
+      "node_id": "h1",
+      "name": "GE0/0/5",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "h1:p6",
+      "node_id": "h1",
+      "name": "GE0/0/6",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "h1:l3",
+      "node_id": "h1",
+      "name": "Vlanif100",
+      "status": "degraded",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "tunnel",
+          "mode": "overlay",
+          "description": "SD-WAN 共享业务出口"
+        }
+      }
+    },
+    {
+      "id": "s1:p1",
+      "node_id": "s1",
+      "name": "GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "s2:p1",
+      "node_id": "s2",
+      "name": "GE0/0/1",
+      "status": "degraded",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "s2:l3",
+      "node_id": "s2",
+      "name": "Vlanif100",
+      "status": "degraded",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "tunnel",
+          "mode": "overlay",
+          "description": "SD-WAN 共享业务出口"
+        }
+      }
+    },
+    {
+      "id": "s3:p1",
+      "node_id": "s3",
+      "name": "GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "s4:p1",
+      "node_id": "s4",
+      "name": "GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "s5:p1",
+      "node_id": "s5",
+      "name": "GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "s6:p1",
+      "node_id": "s6",
+      "name": "GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    }
+  ],
+  "links": [
+    {
+      "id": "phy-hq-s1",
+      "name": "总部至站-01",
+      "layer": "physical",
+      "source_port": "h1:p1",
+      "target_port": "s1:p1",
+      "direction": "both",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "downlink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-hq-s2",
+      "name": "总部至站-02",
+      "layer": "physical",
+      "source_port": "h1:p2",
+      "target_port": "s2:p1",
+      "direction": "both",
+      "status": "degraded",
+      "extensions": {
+        "cn.easytopo.incident": {
+          "cause": "链路持续抖动"
+        },
+        "cn.easytopo.datacom": {
+          "kind": "downlink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-hq-s3",
+      "name": "总部至站-03",
+      "layer": "physical",
+      "source_port": "h1:p3",
+      "target_port": "s3:p1",
+      "direction": "both",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "downlink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-hq-s4",
+      "name": "总部至站-04",
+      "layer": "physical",
+      "source_port": "h1:p4",
+      "target_port": "s4:p1",
+      "direction": "both",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "downlink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-hq-s5",
+      "name": "总部至站-05",
+      "layer": "physical",
+      "source_port": "h1:p5",
+      "target_port": "s5:p1",
+      "direction": "both",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "downlink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-hq-s6",
+      "name": "总部至站-06",
+      "layer": "physical",
+      "source_port": "h1:p6",
+      "target_port": "s6:p1",
+      "direction": "both",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "downlink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "l3-shared-service",
+      "name": "共享业务",
+      "layer": "l3",
+      "source_port": "h1:l3",
+      "target_port": "s2:l3",
+      "direction": "forward",
+      "status": "degraded",
+      "supports": [
+        "phy-hq-s2"
+      ],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "tunnel",
+          "plane": "overlay",
+          "protocol": "IPsec",
+          "bandwidth_mbps": 100,
+          "vrf": "shared-service"
+        }
+      }
+    }
+  ],
+  "extensions": {
+    "cn.easytopo.demo": {
+      "scenario": "hub-spoke"
+    },
+    "cn.easytopo.datacom": {
+      "solution": "sd_wan",
+      "topology": "hub_spoke",
+      "domain": "wan"
+    }
+  }
+}

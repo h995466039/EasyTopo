@@ -1,0 +1,5202 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use iced::widget::scrollable::{Direction as ScrollDirection, Scrollbar};
+use iced::widget::text::Wrapping;
+use iced::widget::{
+    button, container, mouse_area, row, scrollable, space, stack, text, text_input, tooltip,
+    Column, Row,
+};
+use iced::{Alignment, Color, Element, Length, Padding, Theme};
+use topo_core::{Direction, Layer, Snapshot, Status};
+use topo_render::{DetailLevel, Scene};
+
+use super::{
+    builtin_display_name, search_shortcuts::PointerRegion, search_shortcuts::SearchInputGuard,
+    truncate_chars, AppState, DrawerSide, Message, NoticeTone, PanelPage, PendingDestination,
+    RightTab, SceneOrigin, BOTTOM_BAR_HEIGHT, LEFT_PANEL_WIDTH, RIGHT_PANEL_WIDTH, TOP_BAR_HEIGHT,
+};
+use crate::analysis::{
+    FocusTarget, GroupTreeEntry, LayoutMode, NetworkKind, NetworkSummary, ViewMode,
+};
+use crate::canvas::{topology_canvas, Selection};
+use crate::icons::Icon;
+use crate::pipeline::BuiltinNetwork;
+use crate::ui;
+
+mod compact;
+mod controls;
+mod incident;
+mod inspector;
+mod relations;
+mod search;
+
+pub(super) const SEARCH_INPUT_ID: &str = "easy-topo-workbench-search";
+const SEARCH_PAGE_SIZE: usize = 6;
+const SEARCH_RESULT_LIMIT: usize = search::RESULT_LIMIT;
+const PANEL_PAGE_SIZE: usize = 6;
+const REDUNDANCY_INSTANCE_PAGE_SIZE: usize = 1;
+const GROUP_TREE_COLLAPSE_THRESHOLD: usize = 50;
+pub(super) const GROUP_TREE_PAGE_SIZE: usize = 30;
+pub(super) const GROUP_TREE_SCROLL_ID: &str = "easy-topo-group-tree";
+pub(super) const SIDEBAR_SCROLL_ID: &str = "easy-topo-sidebar";
+pub(super) const GROUP_TREE_ROW_PITCH: f32 = 29.0;
+const GROUP_TREE_ROW_HEIGHT: f32 = 28.0;
+const GROUP_TREE_INDENT_STEP: f32 = 8.0;
+const GROUP_TREE_MAX_INDENT: f32 = 20.0;
+const GROUP_TREE_SCROLLBAR_CLEARANCE: f32 = 2.0;
+const SIDEBAR_SCROLLBAR_WIDTH: f32 = 6.0;
+const SIDEBAR_SCROLLBAR_SCROLLER_WIDTH: f32 = 4.0;
+const SIDEBAR_SCROLLBAR_MARGIN: f32 = 1.0;
+const SIDEBAR_SCROLLBAR_SPACING: f32 = 4.0;
+const GROUP_TREE_NAME_CHARS: usize = 16;
+const BRAND_MARK_GAP: f32 = 8.0;
+const BRAND_TITLE_GAP: f32 = 5.0;
+const BRAND_STAR_SLOT_WIDTH: f32 = 10.0;
+const BRAND_BADGE_HORIZONTAL_PADDING: f32 = 14.0;
+const SEARCH_PREVIOUS_GLYPH: &str = "‹";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerRegionKind {
+    /// Search-menu or unhandled field-chrome presses that restore text focus.
+    Search,
+    /// A press already handled by the active search text input.
+    SearchInput,
+    Builtin,
+    ViewMenu,
+    Diagnostics,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CanvasTool {
+    #[default]
+    Select,
+    Pan,
+}
+
+impl CanvasTool {
+    pub(super) const fn is_pan(self) -> bool {
+        matches!(self, Self::Pan)
+    }
+}
+
+#[derive(Default)]
+struct GroupTreeIndex {
+    visible: Vec<usize>,
+    row_by_tree_index: Vec<usize>,
+    tree_index_by_id: HashMap<String, usize>,
+}
+
+impl GroupTreeIndex {
+    fn rebuild(&mut self, tree: &[GroupTreeEntry], collapsed_groups: &HashSet<String>) {
+        self.visible = visible_group_tree_indices(tree, collapsed_groups);
+        self.row_by_tree_index.clear();
+        self.row_by_tree_index.resize(tree.len(), usize::MAX);
+        for (row, &tree_index) in self.visible.iter().enumerate() {
+            self.row_by_tree_index[tree_index] = row;
+        }
+        self.tree_index_by_id.clear();
+        self.tree_index_by_id.reserve(tree.len());
+        for (tree_index, entry) in tree.iter().enumerate() {
+            self.tree_index_by_id.insert(entry.id.clone(), tree_index);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.visible.clear();
+        self.row_by_tree_index.clear();
+        self.tree_index_by_id.clear();
+    }
+
+    fn visible(&self) -> &[usize] {
+        &self.visible
+    }
+
+    fn tree_index(&self, id: &str) -> Option<usize> {
+        self.tree_index_by_id.get(id).copied()
+    }
+
+    fn location(&self, id: &str) -> Option<(usize, usize)> {
+        let tree_index = self.tree_index(id)?;
+        let row = *self.row_by_tree_index.get(tree_index)?;
+        (row != usize::MAX).then_some((row / GROUP_TREE_PAGE_SIZE, row % GROUP_TREE_PAGE_SIZE))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct PageSnapshot {
+    pub(super) panel_pages: HashMap<PanelPage, usize>,
+    pub(super) relation_pages: HashMap<PanelPage, usize>,
+}
+
+pub(super) struct WorkbenchState {
+    pub(super) query: String,
+    pub(super) search_focused: bool,
+    pointer_keep_search: bool,
+    pointer_keep_builtin: bool,
+    pointer_keep_view_menu: bool,
+    pointer_keep_diagnostics: bool,
+    entries: Option<Vec<search::SearchEntry>>,
+    group_tree_index: GroupTreeIndex,
+    results: Vec<search::SearchHit>,
+    selected_result: usize,
+    search_page: usize,
+    search_truncated: bool,
+    relations: relations::RelationCache,
+    quick_sources: incident::QuickSourceCache,
+    panel_pages: HashMap<PanelPage, usize>,
+    group_tree_scroll_y: f32,
+    pub(super) legend_expanded: bool,
+    pub(super) builtin_dropdown_open: bool,
+    pub(super) view_menu_open: bool,
+    pub(super) diagnostics_open: bool,
+    pub(super) shortcuts_open: bool,
+    pub(super) canvas_tool: CanvasTool,
+    pub(super) evidence_expanded: bool,
+    pub(super) drawer: Option<DrawerSide>,
+}
+
+impl Default for WorkbenchState {
+    fn default() -> Self {
+        Self {
+            query: String::new(),
+            search_focused: false,
+            pointer_keep_search: false,
+            pointer_keep_builtin: false,
+            pointer_keep_view_menu: false,
+            pointer_keep_diagnostics: false,
+            entries: None,
+            group_tree_index: GroupTreeIndex::default(),
+            results: Vec::new(),
+            selected_result: 0,
+            search_page: 0,
+            search_truncated: false,
+            relations: relations::RelationCache::default(),
+            quick_sources: incident::QuickSourceCache::default(),
+            panel_pages: HashMap::new(),
+            group_tree_scroll_y: 0.0,
+            legend_expanded: false,
+            builtin_dropdown_open: false,
+            view_menu_open: false,
+            diagnostics_open: false,
+            shortcuts_open: false,
+            canvas_tool: CanvasTool::Select,
+            evidence_expanded: false,
+            drawer: None,
+        }
+    }
+}
+
+impl WorkbenchState {
+    pub(super) fn reset_scene(&mut self) {
+        self.query.clear();
+        self.search_focused = false;
+        self.pointer_keep_search = false;
+        self.pointer_keep_builtin = false;
+        self.pointer_keep_view_menu = false;
+        self.pointer_keep_diagnostics = false;
+        self.selected_result = 0;
+        self.search_page = 0;
+        self.search_truncated = false;
+        self.results.clear();
+        self.relations.clear();
+        self.quick_sources.clear();
+        self.panel_pages.clear();
+        self.group_tree_scroll_y = 0.0;
+        self.legend_expanded = false;
+        self.builtin_dropdown_open = false;
+        self.view_menu_open = false;
+        self.diagnostics_open = false;
+        self.shortcuts_open = false;
+        self.canvas_tool = CanvasTool::Select;
+        self.evidence_expanded = false;
+        self.entries = None;
+        self.group_tree_index.clear();
+    }
+
+    pub(super) fn rebuild_group_tree_index(
+        &mut self,
+        tree: &[GroupTreeEntry],
+        collapsed_groups: &HashSet<String>,
+    ) {
+        self.group_tree_index.rebuild(tree, collapsed_groups);
+    }
+
+    pub(super) fn group_tree_visible_indices(&self) -> &[usize] {
+        self.group_tree_index.visible()
+    }
+
+    pub(super) fn group_tree_location(&self, id: &str) -> Option<(usize, usize)> {
+        self.group_tree_index.location(id)
+    }
+
+    pub(super) fn group_tree_index(&self, id: &str) -> Option<usize> {
+        self.group_tree_index.tree_index(id)
+    }
+
+    fn ensure_entries(&mut self, scene: Option<&Scene>, summary: Option<&NetworkSummary>) -> bool {
+        if self.entries.is_some() {
+            return true;
+        }
+        let Some(scene) = scene else {
+            return false;
+        };
+        self.entries = Some(search::build_entries(scene, summary));
+        true
+    }
+
+    pub(super) fn begin_search(&mut self, scene: Option<&Scene>, summary: Option<&NetworkSummary>) {
+        self.search_focused = true;
+        if !self.query.trim().is_empty() && self.results.is_empty() {
+            let query = self.query.clone();
+            self.set_query(query, scene, summary);
+        }
+    }
+
+    pub(super) fn dismiss_keep_query(&mut self) {
+        self.search_focused = false;
+        self.pointer_keep_search = false;
+    }
+
+    pub(super) fn dismiss_and_clear(&mut self) {
+        self.search_focused = false;
+        self.pointer_keep_search = false;
+        self.query.clear();
+        self.results.clear();
+        self.selected_result = 0;
+        self.search_page = 0;
+        self.search_truncated = false;
+    }
+
+    pub(super) fn set_query(
+        &mut self,
+        query: String,
+        scene: Option<&Scene>,
+        summary: Option<&NetworkSummary>,
+    ) {
+        self.search_focused = true;
+        self.query = query;
+        self.selected_result = 0;
+        self.search_page = 0;
+        self.search_truncated = false;
+        let query = self.query.trim().to_owned();
+        if query.is_empty() {
+            self.results.clear();
+            return;
+        }
+        if !self.ensure_entries(scene, summary) {
+            self.results.clear();
+            return;
+        }
+        let entries = self.entries.as_deref().unwrap_or(&[]);
+        let results = search::filter_entries(entries, &query, SEARCH_RESULT_LIMIT);
+        self.search_truncated = results.truncated;
+        self.results = results.hits;
+    }
+
+    pub(super) fn move_search_selection(&mut self, delta: isize) {
+        if self.results.is_empty() {
+            return;
+        }
+        let max = self.results.len().saturating_sub(1);
+        let next = (self.selected_result as isize + delta).clamp(0, max as isize) as usize;
+        self.selected_result = next;
+        self.search_page = next / SEARCH_PAGE_SIZE;
+    }
+
+    pub(super) fn move_search_page(&mut self, delta: isize) {
+        if self.results.is_empty() {
+            return;
+        }
+        let last_page = self.results.len().saturating_sub(1) / SEARCH_PAGE_SIZE;
+        let next = (self.search_page as isize + delta).clamp(0, last_page as isize) as usize;
+        self.search_page = next;
+        self.selected_result = (next * SEARCH_PAGE_SIZE).min(self.results.len() - 1);
+    }
+
+    pub(super) fn selected_search_index(&self) -> Option<usize> {
+        (!self.results.is_empty()).then_some(self.selected_result)
+    }
+
+    pub(super) fn take_search_target(&mut self, index: usize) -> Option<FocusTarget> {
+        let target = self.results.get(index)?.target.clone();
+        self.dismiss_keep_query();
+        Some(target)
+    }
+
+    pub(super) fn page(&self, key: PanelPage) -> usize {
+        if relations::is_relation_page(key) {
+            self.relations.page(key)
+        } else {
+            self.panel_pages.get(&key).copied().unwrap_or(0)
+        }
+    }
+
+    pub(super) fn set_page(&mut self, key: PanelPage, page: usize) {
+        if relations::is_relation_page(key) {
+            self.relations.set_page(key, page);
+        } else {
+            self.panel_pages.insert(key, page);
+            if key == PanelPage::NodeRedundancy {
+                self.panel_pages
+                    .insert(PanelPage::NodeRedundancyPartners, 0);
+            }
+        }
+    }
+
+    pub(super) fn page_snapshot(&self) -> PageSnapshot {
+        PageSnapshot {
+            panel_pages: self.panel_pages.clone(),
+            relation_pages: self.relations.pages_snapshot(),
+        }
+    }
+
+    pub(super) fn restore_page_snapshot(&mut self, snapshot: PageSnapshot) {
+        self.panel_pages = snapshot.panel_pages;
+        self.relations.restore_pages(snapshot.relation_pages);
+    }
+
+    pub(super) fn reset_selection_pages(&mut self) {
+        self.panel_pages.retain(|page, _| !is_selection_page(*page));
+        self.relations.reset_pages();
+    }
+
+    pub(super) fn reset_incident_pages(&mut self) {
+        self.panel_pages.retain(|page, _| !is_incident_page(*page));
+    }
+
+    pub(super) fn group_tree_scroll_y(&self) -> f32 {
+        self.group_tree_scroll_y
+    }
+
+    pub(super) fn set_group_tree_scroll_y(&mut self, scroll_y: f32) {
+        self.group_tree_scroll_y = if scroll_y.is_finite() {
+            scroll_y.max(0.0)
+        } else {
+            0.0
+        };
+    }
+
+    pub(super) fn close_drawer(&mut self) {
+        self.drawer = None;
+    }
+
+    pub(super) fn toggle_builtin_dropdown(&mut self) {
+        self.builtin_dropdown_open = !self.builtin_dropdown_open;
+        self.view_menu_open = false;
+        self.diagnostics_open = false;
+        self.shortcuts_open = false;
+        self.pointer_keep_view_menu = false;
+        self.pointer_keep_diagnostics = false;
+    }
+
+    pub(super) fn close_builtin_dropdown(&mut self) {
+        self.builtin_dropdown_open = false;
+        self.pointer_keep_builtin = false;
+    }
+
+    pub(super) fn close_shortcuts(&mut self) {
+        self.shortcuts_open = false;
+    }
+
+    pub(super) fn toggle_shortcuts(&mut self) {
+        self.shortcuts_open = !self.shortcuts_open;
+        self.view_menu_open = false;
+        self.diagnostics_open = false;
+        self.pointer_keep_view_menu = false;
+        self.pointer_keep_diagnostics = false;
+        if self.shortcuts_open {
+            self.builtin_dropdown_open = false;
+            self.pointer_keep_builtin = false;
+        }
+    }
+
+    pub(super) fn toggle_view_menu(&mut self) {
+        self.view_menu_open = !self.view_menu_open;
+        if self.view_menu_open {
+            self.builtin_dropdown_open = false;
+            self.shortcuts_open = false;
+            self.diagnostics_open = false;
+            self.pointer_keep_builtin = false;
+            self.pointer_keep_diagnostics = false;
+        }
+    }
+
+    pub(super) fn close_view_menu(&mut self) {
+        self.view_menu_open = false;
+        self.pointer_keep_view_menu = false;
+    }
+
+    pub(super) fn toggle_diagnostics(&mut self) {
+        self.diagnostics_open = !self.diagnostics_open;
+        if self.diagnostics_open {
+            self.builtin_dropdown_open = false;
+            self.shortcuts_open = false;
+            self.view_menu_open = false;
+            self.pointer_keep_builtin = false;
+            self.pointer_keep_view_menu = false;
+        }
+    }
+
+    pub(super) fn close_diagnostics(&mut self) {
+        self.diagnostics_open = false;
+        self.pointer_keep_diagnostics = false;
+    }
+
+    pub(super) fn set_canvas_tool(&mut self, tool: CanvasTool) {
+        self.canvas_tool = tool;
+        self.shortcuts_open = false;
+        self.view_menu_open = false;
+        self.diagnostics_open = false;
+        self.pointer_keep_view_menu = false;
+        self.pointer_keep_diagnostics = false;
+    }
+
+    pub(super) fn keep_pointer_region(&mut self, region: PointerRegionKind) {
+        match region {
+            PointerRegionKind::Search | PointerRegionKind::SearchInput => {
+                self.pointer_keep_search = true
+            }
+            PointerRegionKind::Builtin => self.pointer_keep_builtin = true,
+            PointerRegionKind::ViewMenu => self.pointer_keep_view_menu = true,
+            PointerRegionKind::Diagnostics => self.pointer_keep_diagnostics = true,
+        }
+    }
+
+    pub(super) fn handle_pointer_pressed(&mut self) {
+        if !std::mem::take(&mut self.pointer_keep_search) {
+            self.search_focused = false;
+        }
+        if !std::mem::take(&mut self.pointer_keep_builtin) {
+            self.builtin_dropdown_open = false;
+        }
+        if !std::mem::take(&mut self.pointer_keep_view_menu) {
+            self.view_menu_open = false;
+        }
+        if !std::mem::take(&mut self.pointer_keep_diagnostics) {
+            self.diagnostics_open = false;
+        }
+    }
+}
+
+fn is_selection_page(page: PanelPage) -> bool {
+    matches!(
+        page,
+        PanelPage::NodePorts
+            | PanelPage::NodeRedundancy
+            | PanelPage::NodeRedundancyPartners
+            | PanelPage::NodeMultiMembers
+            | PanelPage::GroupMembers
+            | PanelPage::AggregateMembers
+            | PanelPage::LinkSupports
+            | PanelPage::LinkCarriers
+            | PanelPage::PortLinks
+    )
+}
+
+fn is_incident_page(page: PanelPage) -> bool {
+    matches!(
+        page,
+        PanelPage::IncidentQuick
+            | PanelPage::IncidentBoundary
+            | PanelPage::IncidentBusiness
+            | PanelPage::IncidentReachable
+            | PanelPage::IncidentLinks
+            | PanelPage::IncidentSupport
+            | PanelPage::IncidentSupportNodes
+            | PanelPage::IncidentSupportGroups
+            | PanelPage::IncidentUpstream
+            | PanelPage::IncidentDownstream
+            | PanelPage::IncidentBypass
+            | PanelPage::IncidentGroups
+    )
+}
+
+pub(super) fn view(state: &AppState) -> Element<'_, Message> {
+    let top = top_bar(state);
+    let body = body(state);
+    let bottom = status_bar(state);
+    let base: Element<'_, Message> = Column::with_children(vec![top, body, bottom])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+    let mut layers = vec![base];
+    if let Some(menu) = compact::view_menu_layer(state) {
+        layers.push(menu);
+    }
+    if let Some(diagnostics) = compact::diagnostics_layer(state) {
+        layers.push(diagnostics);
+    }
+    if let Some(dropdown) = search_dropdown(state) {
+        let left = search_field_offset(state.content_logical_size.width);
+        layers.push(
+            container(row![
+                space::horizontal().width(Length::Fixed(left)),
+                dropdown,
+            ])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding([TOP_BAR_HEIGHT + 4.0, 0.0])
+            .align_y(Alignment::Start)
+            .into(),
+        );
+    }
+    if state.pending_replacement.is_some() {
+        layers.push(replacement_prompt(state));
+    }
+    let workspace: Element<'_, Message> = stack(layers)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+    PointerRegion::new(workspace, Message::WorkbenchPointerPressed).into()
+}
+
+fn top_bar(state: &AppState) -> Element<'_, Message> {
+    let width = state.content_logical_size.width;
+    let compact = width < 1200.0;
+    let narrow = width < 960.0;
+    let search = search_field(state, narrow);
+    let search_area: Element<'_, Message> = container(search)
+        .width(Length::Fixed(search_field_width(width)))
+        .into();
+    let view_control: Element<'_, Message> = if narrow {
+        compact::view_picker(state)
+    } else {
+        view_switch(state, compact)
+    };
+    container(
+        row![
+            brand_section(state, compact, narrow),
+            search_area,
+            space::horizontal(),
+            view_control,
+            top_actions(state, compact, narrow),
+        ]
+        .spacing(if compact { 6.0 } else { 10.0 })
+        .align_y(Alignment::Center),
+    )
+    .padding([8.0, 10.0])
+    .height(Length::Fixed(TOP_BAR_HEIGHT))
+    .width(Length::Fill)
+    .style(|_| ui::top_bar_style())
+    .into()
+}
+
+fn search_field_width(content_width: f32) -> f32 {
+    if content_width < 960.0 {
+        (content_width - 540.0).clamp(180.0, 300.0)
+    } else if content_width < 1200.0 {
+        300.0
+    } else {
+        384.0
+    }
+}
+
+fn search_field_offset(content_width: f32) -> f32 {
+    let compact = content_width < 1200.0;
+    let narrow = content_width < 960.0;
+    let brand_width = brand_section_width(compact, narrow);
+    10.0 + brand_width + if compact { 6.0 } else { 10.0 }
+}
+
+fn brand_section_width(compact: bool, narrow: bool) -> f32 {
+    if narrow {
+        126.0
+    } else if compact {
+        168.0
+    } else {
+        214.0
+    }
+}
+
+fn brand_mark_size(narrow: bool) -> f32 {
+    if narrow {
+        28.0
+    } else {
+        32.0
+    }
+}
+
+fn brand_title_width(compact: bool, narrow: bool) -> f32 {
+    brand_section_width(compact, narrow) - brand_mark_size(narrow) - BRAND_MARK_GAP
+}
+
+fn brand_badge_width(label: &str) -> f32 {
+    label.chars().count() as f32 * 12.0 + BRAND_BADGE_HORIZONTAL_PADDING
+}
+
+fn brand_title_fixed_width(modified: bool, origin_label: Option<&str>) -> f32 {
+    let mut fixed_width = 0.0;
+    let mut fixed_items = 0;
+    if modified {
+        fixed_width += BRAND_STAR_SLOT_WIDTH;
+        fixed_items += 1;
+    }
+    if let Some(label) = origin_label {
+        fixed_width += brand_badge_width(label);
+        fixed_items += 1;
+    }
+    fixed_width + fixed_items as f32 * BRAND_TITLE_GAP
+}
+
+fn brand_title_name_width(
+    compact: bool,
+    narrow: bool,
+    modified: bool,
+    origin_label: Option<&str>,
+) -> f32 {
+    (brand_title_width(compact, narrow) - brand_title_fixed_width(modified, origin_label)).max(0.0)
+}
+
+fn brand_name_budget(
+    compact: bool,
+    narrow: bool,
+    modified: bool,
+    origin_label: Option<&str>,
+) -> usize {
+    let available = brand_title_name_width(compact, narrow, modified, origin_label);
+    let font_size = if narrow { 13.0 } else { 14.0 };
+    ((available / font_size).floor() as usize).max(1)
+}
+
+fn brand_section(state: &AppState, compact: bool, narrow: bool) -> Element<'static, Message> {
+    let origin_label = match state.scene_origin {
+        Some(SceneOrigin::Builtin(BuiltinNetwork::Sample)) => Some("小样本"),
+        Some(SceneOrigin::Builtin(_)) => Some("示例"),
+        _ => None,
+    };
+    let network_name = state.network_name();
+    let title_row = brand_title_row(&network_name, origin_label, state.modified, compact, narrow);
+    let subtitle = if compact {
+        None
+    } else {
+        let subtitle = state
+            .scene
+            .as_ref()
+            .map(|scene| scene.snapshot().network_id.clone())
+            .unwrap_or_else(|| "本机离线工作台".to_owned());
+        Some(
+            text(truncate_chars(&subtitle, 24))
+                .size(12)
+                .color(ui::TEXT_SECONDARY)
+                .wrapping(Wrapping::None)
+                .into(),
+        )
+    };
+    let title_column = if let Some(subtitle) = subtitle {
+        Column::with_children(vec![title_row, subtitle])
+    } else {
+        Column::with_children(vec![title_row])
+    }
+    .spacing(1)
+    .width(Length::Fill);
+    let mark_size = brand_mark_size(narrow);
+    let mark = container(ui::icon(
+        Icon::Network,
+        if narrow { 16.0 } else { 18.0 },
+        Color::WHITE,
+    ))
+    .width(Length::Fixed(mark_size))
+    .height(Length::Fixed(mark_size))
+    .center_x(Length::Fixed(mark_size))
+    .center_y(Length::Fixed(mark_size))
+    .style(|_| ui::brand_mark_primary_style());
+    container(
+        row![mark, title_column]
+            .spacing(BRAND_MARK_GAP)
+            .align_y(Alignment::Center),
+    )
+    .width(Length::Fixed(brand_section_width(compact, narrow)))
+    .clip(true)
+    .into()
+}
+
+fn brand_title_row(
+    network_name: &str,
+    origin_label: Option<&str>,
+    modified: bool,
+    compact: bool,
+    narrow: bool,
+) -> Element<'static, Message> {
+    let name_budget = brand_name_budget(compact, narrow, modified, origin_label);
+    let network_name = truncate_chars(network_name, name_budget);
+    let mut title_children: Vec<Element<'static, Message>> = vec![container(
+        text(network_name)
+            .size(if narrow { 13.0 } else { 14.0 })
+            .font(ui::semibold_font())
+            .color(ui::TEXT)
+            .wrapping(Wrapping::None),
+    )
+    .width(Length::Fill)
+    .clip(true)
+    .into()];
+    if modified {
+        title_children.push(
+            container(
+                text("*")
+                    .size(if narrow { 15.0 } else { 16.0 })
+                    .font(ui::semibold_font())
+                    .color(ui::DEGRADED),
+            )
+            .center_x(Length::Fixed(BRAND_STAR_SLOT_WIDTH))
+            .into(),
+        );
+    }
+    if let Some(label) = origin_label {
+        title_children.push(ui::badge(label, ui::SELECTED_BG, ui::PRIMARY));
+    }
+    Row::with_children(title_children)
+        .spacing(BRAND_TITLE_GAP)
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .into()
+}
+
+fn view_switch(state: &AppState, compact: bool) -> Element<'static, Message> {
+    let mut tabs = Vec::with_capacity(ViewMode::ALL.len());
+    for view in ViewMode::ALL {
+        let active = state.view_mode == view;
+        let color = if active {
+            Color::WHITE
+        } else {
+            ui::TEXT_SECONDARY
+        };
+        let content: Element<'static, Message> = if compact {
+            text(view_label(view)).size(12).color(color).into()
+        } else {
+            row![
+                ui::icon(view_icon(view), 13.0, color),
+                text(view_label(view)).size(12).color(color),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into()
+        };
+        tabs.push(
+            button(content)
+                .on_press(Message::SetView(view))
+                .style(ui::view_tab_style(active))
+                .padding([5, if compact { 6 } else { 8 }])
+                .height(Length::Fixed(30.0))
+                .into(),
+        );
+    }
+    container(
+        Row::with_children(tabs)
+            .spacing(2)
+            .align_y(Alignment::Center),
+    )
+    .padding(2)
+    .style(|_| ui::segmented_group_style())
+    .into()
+}
+
+fn search_field(state: &AppState, narrow: bool) -> Element<'_, Message> {
+    let field: Element<'_, Message> = if state.workbench.search_focused {
+        let clear: Element<'static, Message> = if state.workbench.query.is_empty() {
+            space::horizontal().width(Length::Fixed(4.0)).into()
+        } else {
+            button(ui::icon(Icon::X, 13.0, ui::TEXT_SECONDARY))
+                .on_press(Message::SearchDismiss)
+                .style(ui::ghost_button_style)
+                .padding([4, 5])
+                .into()
+        };
+        let input: Element<'_, Message> =
+            text_input("搜索网元、端口、链路或分组", &state.workbench.query)
+                .id(SEARCH_INPUT_ID)
+                .on_input(Message::SearchChanged)
+                .on_submit(Message::SearchSubmit)
+                .padding([0, 5])
+                .size(13)
+                .font(ui::ui_font())
+                .width(Length::Fill)
+                .style(ui::search_input_style)
+                .into();
+        container(
+            row![
+                ui::icon(Icon::Search, 15.0, ui::PRIMARY),
+                SearchInputGuard::new(input),
+                clear,
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([0, 9])
+        .height(Length::Fixed(36.0))
+        .width(Length::Fill)
+        .align_y(Alignment::Center)
+        .style(|_| ui::search_box_style(true))
+        .into()
+    } else {
+        let has_query = !state.workbench.query.is_empty();
+        let display = if has_query {
+            state.workbench.query.clone()
+        } else {
+            "搜索网元、端口、链路或分组".to_owned()
+        };
+        let mut content: Vec<Element<'static, Message>> = vec![
+            ui::icon(
+                Icon::Search,
+                15.0,
+                if has_query {
+                    ui::TEXT
+                } else {
+                    ui::TEXT_SECONDARY
+                },
+            )
+            .into(),
+            text(truncate_chars(&display, if narrow { 14 } else { 30 }))
+                .size(13)
+                .font(ui::medium_font())
+                .color(if has_query {
+                    ui::TEXT
+                } else {
+                    ui::TEXT_SECONDARY
+                })
+                .wrapping(Wrapping::None)
+                .into(),
+            space::horizontal().into(),
+        ];
+        if !narrow {
+            content.push(
+                container(text("⌘F").size(12).color(ui::TEXT_SECONDARY))
+                    .padding([2, 5])
+                    .style(|_| ui::keycap_style())
+                    .into(),
+            );
+        }
+        let field = container(
+            Row::with_children(content)
+                .spacing(6)
+                .align_y(Alignment::Center),
+        )
+        .padding([0, 9])
+        .height(Length::Fixed(36.0))
+        .width(Length::Fill)
+        .align_y(Alignment::Center)
+        .style(|_| ui::search_box_style(false));
+        mouse_area(field).on_press(Message::SearchFocus).into()
+    };
+    PointerRegion::new(
+        field,
+        Message::KeepPointerRegion(PointerRegionKind::SearchInput),
+    )
+    .with_unhandled_message(Message::KeepPointerRegion(PointerRegionKind::Search))
+    .into()
+}
+
+fn top_actions(state: &AppState, compact: bool, narrow: bool) -> Element<'static, Message> {
+    let open: Element<'static, Message> = if narrow {
+        tooltip(
+            button(ui::icon(Icon::FolderOpen, 15.0, Color::WHITE))
+                .on_press(Message::OpenFile)
+                .style(ui::primary_toolbar_button_style)
+                .padding([8, 8])
+                .width(Length::Fixed(34.0))
+                .height(Length::Fixed(34.0)),
+            tooltip_label("打开信息包 ⌘O"),
+            tooltip::Position::Bottom,
+        )
+        .gap(6)
+        .delay(Duration::from_millis(350))
+        .into()
+    } else {
+        button(
+            row![
+                ui::icon(Icon::FolderOpen, 14.0, Color::WHITE),
+                text("打开").size(13).color(Color::WHITE),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::OpenFile)
+        .style(ui::primary_toolbar_button_style)
+        .padding([6, 10])
+        .height(Length::Fixed(34.0))
+        .into()
+    };
+
+    let save: Element<'static, Message> = if compact {
+        tooltip(
+            button(ui::icon(Icon::FileText, 15.0, ui::TEXT_SECONDARY))
+                .on_press_maybe(state.scene.is_some().then_some(Message::SaveLayout))
+                .style(ui::secondary_toolbar_button_style)
+                .padding([8, 8])
+                .width(Length::Fixed(34.0))
+                .height(Length::Fixed(34.0)),
+            tooltip_label("另存布局 ⌘S"),
+            tooltip::Position::Bottom,
+        )
+        .gap(6)
+        .delay(Duration::from_millis(350))
+        .into()
+    } else {
+        button(
+            row![
+                ui::icon(Icon::FileText, 14.0, ui::TEXT_SECONDARY),
+                text("另存布局").size(13).color(ui::TEXT),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .on_press_maybe(state.scene.is_some().then_some(Message::SaveLayout))
+        .style(ui::secondary_toolbar_button_style)
+        .padding([6, 9])
+        .height(Length::Fixed(34.0))
+        .into()
+    };
+
+    let overlay = state.content_logical_size.width < 1200.0;
+    let left_active = if overlay {
+        state.workbench.drawer == Some(DrawerSide::Left)
+    } else {
+        state.left_panel_open
+    };
+    let right_active = if overlay {
+        state.workbench.drawer == Some(DrawerSide::Right)
+    } else {
+        state.right_panel_open
+    };
+    let left_toggle = icon_tooltip_button(
+        if left_active {
+            Icon::PanelLeftClose
+        } else {
+            Icon::PanelLeftOpen
+        },
+        Message::ToggleLeftPanel,
+        if left_active {
+            "关闭网络侧栏"
+        } else {
+            "打开网络侧栏"
+        },
+        left_active,
+    );
+    let right_toggle = icon_tooltip_button(
+        if right_active {
+            Icon::PanelRightClose
+        } else {
+            Icon::PanelRightOpen
+        },
+        Message::ToggleRightPanel,
+        if right_active {
+            "关闭详情侧栏"
+        } else {
+            "打开详情侧栏"
+        },
+        right_active,
+    );
+    let mut children: Vec<Element<'static, Message>> = vec![open, save];
+    if narrow {
+        children.push(compact::diagnostics_button(state));
+        children.push(space::horizontal().width(Length::Fixed(1.0)).into());
+    }
+    children.extend([left_toggle, right_toggle]);
+    Row::with_children(children)
+        .spacing(if compact { 4.0 } else { 6.0 })
+        .align_y(Alignment::Center)
+        .into()
+}
+
+fn tooltip_label(label: impl Into<String>) -> Element<'static, Message> {
+    let label = label.into();
+    container(text(label).size(12).color(Color::WHITE))
+        .padding([4, 7])
+        .style(|_| ui::tooltip_style())
+        .into()
+}
+
+fn icon_tooltip_button(
+    icon: Icon,
+    message: Message,
+    label: &'static str,
+    active: bool,
+) -> Element<'static, Message> {
+    tooltip(
+        button(ui::icon(
+            icon,
+            15.0,
+            if active {
+                ui::PRIMARY
+            } else {
+                ui::TEXT_SECONDARY
+            },
+        ))
+        .on_press(message)
+        .style(if active {
+            ui::toolbar_toggle_active_style
+        } else {
+            ui::secondary_toolbar_button_style
+        })
+        .padding([8, 8])
+        .width(Length::Fixed(34.0))
+        .height(Length::Fixed(34.0)),
+        tooltip_label(label),
+        tooltip::Position::Bottom,
+    )
+    .gap(6)
+    .delay(Duration::from_millis(350))
+    .into()
+}
+
+fn search_dropdown(state: &AppState) -> Option<Element<'_, Message>> {
+    if !state.workbench.search_focused || state.workbench.query.trim().is_empty() {
+        return None;
+    }
+    let width = search_field_width(state.content_logical_size.width);
+    let mut children = Vec::<Element<'static, Message>>::new();
+    let total = state.workbench.results.len();
+    let page = state
+        .workbench
+        .search_page
+        .min(total.saturating_sub(1).saturating_div(SEARCH_PAGE_SIZE));
+    let start = page * SEARCH_PAGE_SIZE;
+    let end = (start + SEARCH_PAGE_SIZE).min(total);
+    children.push(
+        row![
+            text("搜索结果")
+                .size(12)
+                .font(ui::semibold_font())
+                .color(ui::TEXT),
+            space::horizontal(),
+            text(if state.workbench.search_truncated {
+                format!("前 {} 项", SEARCH_RESULT_LIMIT)
+            } else {
+                format!("{total} 项")
+            })
+            .size(12)
+            .color(ui::TEXT_SECONDARY),
+        ]
+        .align_y(Alignment::Center)
+        .into(),
+    );
+    children.push(ui::hairline());
+    if total == 0 {
+        children.push(
+            container(
+                Column::with_children(vec![
+                    ui::icon(Icon::CircleAlert, 20.0, ui::TEXT_SECONDARY).into(),
+                    text(format!(
+                        "未找到“{}”",
+                        truncate_chars(&state.workbench.query, 24)
+                    ))
+                    .size(13)
+                    .font(ui::medium_font())
+                    .color(ui::TEXT)
+                    .into(),
+                    text("可尝试完整名称、对象 ID 或更短关键词。")
+                        .size(12)
+                        .color(ui::TEXT_SECONDARY)
+                        .into(),
+                ])
+                .spacing(5)
+                .align_x(Alignment::Center),
+            )
+            .padding([16, 10])
+            .width(Length::Fill)
+            .align_x(Alignment::Center)
+            .into(),
+        );
+    } else {
+        for index in start..end {
+            let Some(hit) = state.workbench.results.get(index) else {
+                continue;
+            };
+            let selected = index == state.workbench.selected_result;
+            children.push(
+                button(
+                    row![
+                        container(ui::icon(
+                            hit.kind.icon(),
+                            14.0,
+                            if selected {
+                                ui::PRIMARY
+                            } else {
+                                ui::TEXT_SECONDARY
+                            }
+                        ))
+                        .width(Length::Fixed(24.0))
+                        .height(Length::Fixed(24.0))
+                        .center_x(Length::Fixed(24.0))
+                        .center_y(Length::Fixed(24.0))
+                        .style(|_| ui::result_icon_style()),
+                        Column::with_children(vec![
+                            text(hit.title.clone())
+                                .size(13)
+                                .font(ui::medium_font())
+                                .color(ui::TEXT)
+                                .wrapping(Wrapping::None)
+                                .into(),
+                            text(truncate_chars(&hit.subtitle, 42))
+                                .size(12)
+                                .color(ui::TEXT_SECONDARY)
+                                .wrapping(Wrapping::None)
+                                .into(),
+                        ])
+                        .spacing(1)
+                        .width(Length::Fill),
+                        text(hit.kind.label()).size(12).color(ui::TEXT_SECONDARY),
+                        ui::icon(Icon::ChevronRight, 13.0, ui::TEXT_SECONDARY),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::SearchActivate(index))
+                .style(ui::search_result_style(selected))
+                .padding([7, 8])
+                .width(Length::Fill)
+                .into(),
+            );
+        }
+    }
+    if total > 0 {
+        children.push(ui::hairline());
+        let last_page = total.saturating_sub(1) / SEARCH_PAGE_SIZE;
+        let page_controls = search_page_controls(page, last_page);
+        children.push(
+            row![
+                text("↑↓ 选择 · Enter 定位 · Esc 关闭")
+                    .size(12)
+                    .color(ui::TEXT_SECONDARY),
+                space::horizontal(),
+                page_controls,
+            ]
+            .align_y(Alignment::Center)
+            .into(),
+        );
+    }
+    let dropdown = container(
+        Column::with_children(children)
+            .spacing(3)
+            .width(Length::Fill),
+    )
+    .padding(10)
+    .width(Length::Fixed(width))
+    .style(|_| ui::search_dropdown_style());
+    Some(
+        PointerRegion::new(
+            dropdown,
+            Message::KeepPointerRegion(PointerRegionKind::Search),
+        )
+        .into(),
+    )
+}
+
+fn search_page_controls(page: usize, last_page: usize) -> Element<'static, Message> {
+    if last_page == 0 {
+        return text("1 / 1").size(12).color(ui::TEXT_SECONDARY).into();
+    }
+    row![
+        search_page_button(-1, page > 0),
+        text(format!("{}/{}", page + 1, last_page + 1))
+            .size(12)
+            .color(ui::TEXT_SECONDARY),
+        search_page_button(1, page < last_page),
+    ]
+    .spacing(3)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn search_page_button(direction: isize, enabled: bool) -> Element<'static, Message> {
+    let color = if enabled {
+        ui::TEXT_SECONDARY
+    } else {
+        ui::TEXT_MUTED
+    };
+    let content: Element<'static, Message> = if direction < 0 {
+        text(SEARCH_PREVIOUS_GLYPH).size(16).color(color).into()
+    } else {
+        ui::icon(Icon::ChevronRight, 12.0, color).into()
+    };
+    button(content)
+        .on_press_maybe(enabled.then_some(Message::SearchPage(direction)))
+        .style(ui::ghost_button_style)
+        .padding([3, 5])
+        .width(Length::Fixed(26.0))
+        .into()
+}
+
+fn body(state: &AppState) -> Element<'_, Message> {
+    let width = state.content_logical_size.width;
+    if width >= 1200.0 {
+        let mut children: Vec<Element<'_, Message>> = Vec::new();
+        if state.left_panel_open {
+            children.push(left_panel(state, false));
+        }
+        children.push(canvas_workspace(state));
+        if state.right_panel_open {
+            children.push(right_panel(state, false));
+        }
+        Row::with_children(children)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    } else {
+        let mut layers: Vec<Element<'_, Message>> = vec![canvas_workspace(state)];
+        if let Some(side) = state.workbench.drawer {
+            layers.push(
+                button(space::horizontal())
+                    .on_press(Message::CloseDrawer)
+                    .style(ui::drawer_scrim_style)
+                    .padding(0)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into(),
+            );
+            let align = match side {
+                DrawerSide::Left => Alignment::Start,
+                DrawerSide::Right => Alignment::End,
+            };
+            let panel = match side {
+                DrawerSide::Left => left_panel(state, true),
+                DrawerSide::Right => right_panel(state, true),
+            };
+            layers.push(
+                container(panel)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(align)
+                    .style(|_| ui::drawer_layer_style())
+                    .into(),
+            );
+        }
+        stack(layers)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+}
+
+fn canvas_workspace(state: &AppState) -> Element<'_, Message> {
+    let mut layers: Vec<Element<'_, Message>> = vec![
+        container(space::horizontal())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
+        topology_canvas(Arc::clone(&state.model)),
+    ];
+
+    if state.scene.is_some() {
+        layers.push(overlay(
+            controls::canvas_legend(state),
+            Alignment::End,
+            Alignment::End,
+            [12.0, 50.0],
+        ));
+        layers.push(overlay(
+            zoom_controls(state),
+            Alignment::End,
+            Alignment::End,
+            [12.0, 12.0],
+        ));
+    }
+    layers.push(overlay(
+        controls::tool_shelf(state),
+        Alignment::Start,
+        Alignment::Start,
+        [12.0, 12.0],
+    ));
+    if let Some(panel) = controls::shortcuts_panel(state) {
+        layers.push(overlay(
+            panel,
+            Alignment::Start,
+            Alignment::Start,
+            [12.0, 58.0],
+        ));
+    }
+    if let Some(view) = empty_view(state) {
+        layers.push(overlay(
+            empty_view_card(state, view),
+            Alignment::Center,
+            Alignment::Center,
+            [24.0, 24.0],
+        ));
+    }
+    if state.reveal_return.is_some() && state.load_error.is_none() && !state.loading {
+        layers.push(overlay(
+            return_banner(),
+            Alignment::Center,
+            Alignment::Start,
+            [12.0, 12.0],
+        ));
+    }
+    if let Some(loading) = loading_overlay(state) {
+        layers.push(
+            PointerRegion::blocking(overlay(
+                loading,
+                Alignment::Center,
+                Alignment::Center,
+                [18.0, 18.0],
+            ))
+            .into(),
+        );
+    }
+    if let Some(error) = load_error_overlay(state) {
+        layers.push(
+            PointerRegion::blocking(overlay(
+                error,
+                Alignment::Center,
+                Alignment::Start,
+                [12.0, 12.0],
+            ))
+            .into(),
+        );
+    }
+    stack(layers)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .clip(true)
+        .into()
+}
+
+fn overlay<'a>(
+    content: Element<'a, Message>,
+    align_x: Alignment,
+    align_y: Alignment,
+    padding: [f32; 2],
+) -> Element<'a, Message> {
+    container(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(padding)
+        .align_x(align_x)
+        .align_y(align_y)
+        .into()
+}
+
+fn loading_overlay(state: &AppState) -> Option<Element<'static, Message>> {
+    if !state.loading {
+        return None;
+    }
+    let label = if state.load_cancel_requested {
+        "正在取消加载…".to_owned()
+    } else {
+        match state.load_request.as_ref() {
+            Some(super::LoadRequest::Builtin(entry)) => {
+                format!("正在载入 {}…", builtin_display_name(*entry))
+            }
+            Some(super::LoadRequest::File(path)) => {
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("信息包");
+                format!("正在读取 {name}…")
+            }
+            None => "正在载入…".to_owned(),
+        }
+    };
+    let can_cancel = !state.load_cancel_requested
+        && matches!(state.load_request, Some(super::LoadRequest::File(_)));
+    let mut children: Vec<Element<'static, Message>> = vec![
+        ui::icon(Icon::RefreshCw, 16.0, ui::PRIMARY).into(),
+        text(label)
+            .size(13)
+            .font(ui::medium_font())
+            .color(ui::TEXT)
+            .into(),
+    ];
+    if can_cancel {
+        children.push(space::horizontal().into());
+        children.push(
+            button(text("取消").size(12).color(ui::PRIMARY))
+                .on_press(Message::CancelLoad)
+                .style(ui::ghost_button_style)
+                .padding([4, 8])
+                .into(),
+        );
+    }
+    Some(
+        container(
+            Row::with_children(children)
+                .spacing(8)
+                .align_y(Alignment::Center),
+        )
+        .padding([8, 12])
+        .style(|_| ui::floating_card_style())
+        .into(),
+    )
+}
+
+fn load_error_overlay(state: &AppState) -> Option<Element<'static, Message>> {
+    let error = state.load_error.as_ref()?;
+    let mut children: Vec<Element<'static, Message>> = vec![row![
+        ui::icon(Icon::CircleAlert, 17.0, ui::DANGER),
+        text(format!("加载失败 · {}", error.code))
+            .size(13)
+            .font(ui::semibold_font())
+            .color(ui::DANGER),
+        space::horizontal(),
+        button(ui::icon(Icon::X, 13.0, ui::TEXT_SECONDARY))
+            .on_press(Message::DismissLoadError)
+            .style(ui::ghost_button_style)
+            .padding([4, 5]),
+    ]
+    .align_y(Alignment::Center)
+    .into()];
+    if let Some(source) = &error.source_path {
+        children.push(
+            text(format!("文件 {}", truncate_chars(source, 72)))
+                .size(12)
+                .color(ui::TEXT_SECONDARY)
+                .wrapping(Wrapping::WordOrGlyph)
+                .into(),
+        );
+    }
+    if let Some(path) = &error.path {
+        children.push(
+            text(format!("位置 {path}"))
+                .size(12)
+                .font(ui::mono_font())
+                .color(ui::TEXT_SECONDARY)
+                .wrapping(Wrapping::WordOrGlyph)
+                .into(),
+        );
+    }
+    children.push(
+        text(error.message.clone())
+            .size(13)
+            .color(ui::DANGER)
+            .wrapping(Wrapping::WordOrGlyph)
+            .into(),
+    );
+    if state.retry_request.is_some() {
+        children.push(
+            row![
+                button(text("重试").size(12).color(ui::PRIMARY))
+                    .on_press(Message::RetryLoad)
+                    .style(ui::secondary_toolbar_button_style)
+                    .padding([5, 10]),
+                text("当前网络保持不变").size(12).color(ui::TEXT_SECONDARY),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+    }
+    Some(
+        container(
+            Column::with_children(children)
+                .spacing(6)
+                .width(Length::Fill),
+        )
+        .padding(11)
+        .width(Length::Fixed(
+            (state.content_logical_size.width - 32.0).clamp(300.0, 560.0),
+        ))
+        .style(|_| ui::error_banner_style())
+        .into(),
+    )
+}
+
+fn return_banner() -> Element<'static, Message> {
+    button(
+        row![
+            ui::icon(Icon::ArrowUp, 13.0, ui::PRIMARY),
+            text("已定位")
+                .size(12)
+                .font(ui::medium_font())
+                .color(ui::TEXT),
+            text("返回之前视图").size(12).color(ui::PRIMARY),
+            text("Esc").size(12).color(ui::TEXT_SECONDARY),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .on_press(Message::ReturnFromLocate)
+    .style(ui::return_banner_style)
+    .padding([7, 10])
+    .into()
+}
+
+fn replacement_prompt(state: &AppState) -> Element<'static, Message> {
+    let Some(pending) = state.pending_replacement.as_ref() else {
+        return space::horizontal().into();
+    };
+    let (title, detail) = match &pending.destination {
+        PendingDestination::File(path) => {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map_or_else(|| path.display().to_string(), str::to_owned);
+            (
+                "打开其他网络前，是否保存当前布局？",
+                format!(
+                    "即将打开 “{}”。当前网络的位置修改尚未保存。",
+                    truncate_chars(&name, 42)
+                ),
+            )
+        }
+        PendingDestination::Builtin(entry) => (
+            "切换示例网络前，是否保存当前布局？",
+            format!(
+                "即将切换到 “{}”。当前网络的位置修改尚未保存。",
+                builtin_display_name(*entry)
+            ),
+        ),
+        PendingDestination::Close => (
+            "退出前，是否保存当前布局？",
+            "当前网络的位置修改尚未保存，退出后将无法找回这些未保存的更改。".to_owned(),
+        ),
+    };
+    let mut children: Vec<Element<'static, Message>> = vec![
+        row![
+            container(ui::icon(Icon::AlertTriangle, 18.0, ui::INCIDENT_ORANGE))
+                .width(Length::Fixed(36.0))
+                .height(Length::Fixed(36.0))
+                .center_x(Length::Fixed(36.0))
+                .center_y(Length::Fixed(36.0))
+                .style(|_| ui::warning_icon_style()),
+            Column::with_children(vec![
+                text("未保存的布局更改")
+                    .size(12)
+                    .font(ui::medium_font())
+                    .color(ui::INCIDENT_ORANGE)
+                    .into(),
+                text(title.to_owned())
+                    .size(17)
+                    .font(ui::semibold_font())
+                    .color(ui::TEXT)
+                    .wrapping(Wrapping::WordOrGlyph)
+                    .into(),
+            ])
+            .spacing(2)
+            .width(Length::Fill),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .into(),
+        text(detail)
+            .size(13)
+            .color(ui::TEXT_SECONDARY)
+            .wrapping(Wrapping::WordOrGlyph)
+            .into(),
+    ];
+    if let Some(error) = pending.error.as_ref() {
+        children.push(
+            container(
+                text(error.clone())
+                    .size(12)
+                    .color(ui::DANGER)
+                    .wrapping(Wrapping::WordOrGlyph),
+            )
+            .padding([8, 10])
+            .width(Length::Fill)
+            .style(|_| ui::soft_note_style(true))
+            .into(),
+        );
+    }
+    children.push(ui::hairline());
+    let save_label = if state.save_in_flight.is_some() {
+        "正在保存…"
+    } else {
+        "保存后继续"
+    };
+    children.push(
+        row![
+            text(if state.save_in_flight.is_some() {
+                "请等待保存完成；当前网络不会被替换。"
+            } else {
+                "保存未完成或取消时，当前网络保持不变。"
+            })
+            .size(12)
+            .color(ui::TEXT_SECONDARY)
+            .wrapping(Wrapping::WordOrGlyph)
+            .width(Length::Fill),
+            button(text("取消").size(12).color(ui::TEXT_SECONDARY))
+                .on_press(Message::CancelPendingReplacement)
+                .style(ui::ghost_button_style)
+                .padding([7, 11]),
+            button(text("放弃更改").size(12).color(ui::DANGER))
+                .on_press_maybe(
+                    state
+                        .save_in_flight
+                        .is_none()
+                        .then_some(Message::DiscardChangesAndContinue)
+                )
+                .style(ui::danger_outline_button_style)
+                .padding([7, 11]),
+            button(text(save_label).size(12).color(Color::WHITE))
+                .on_press_maybe(
+                    state
+                        .save_in_flight
+                        .is_none()
+                        .then_some(Message::SaveAndContinue),
+                )
+                .style(ui::primary_button_style)
+                .padding([7, 12]),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center)
+        .into(),
+    );
+    PointerRegion::blocking(
+        container(
+            container(
+                Column::with_children(children)
+                    .spacing(14)
+                    .width(Length::Fill),
+            )
+            .padding(20)
+            .width(Length::Fixed(520.0))
+            .style(|_| ui::modal_card_style()),
+        )
+        .padding(24)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(|_| ui::modal_scrim_style()),
+    )
+    .into()
+}
+
+fn empty_view(state: &AppState) -> Option<ViewMode> {
+    if state.scene.is_none() || state.view_mode == ViewMode::Comprehensive {
+        return None;
+    }
+    let stats = state.projection.as_ref()?.stats();
+    (stats.filtered_real_nodes == 0 && stats.filtered_real_links == 0).then_some(state.view_mode)
+}
+
+fn empty_view_card(state: &AppState, view: ViewMode) -> Element<'static, Message> {
+    let counts = state
+        .summary
+        .as_ref()
+        .map(|summary| summary.counts_for(view))
+        .unwrap_or_default();
+    PointerRegion::blocking(
+        container(
+            Column::with_children(vec![
+                ui::icon(Icon::CircleAlert, 24.0, ui::TEXT_SECONDARY).into(),
+                text(format!("{}视图暂无对象", view_label(view)))
+                    .size(15)
+                    .font(ui::semibold_font())
+                    .color(ui::TEXT)
+                    .into(),
+                text(format!("网元 {} · 链路 {}", counts.nodes, counts.links))
+                    .size(13)
+                    .color(ui::TEXT_SECONDARY)
+                    .into(),
+                text(view_description(view))
+                    .size(12)
+                    .color(ui::TEXT_SECONDARY)
+                    .into(),
+                button(
+                    row![
+                        ui::icon(Icon::LayoutDashboard, 14.0, Color::WHITE),
+                        text("切回综合视图").size(13).color(Color::WHITE),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::SetView(ViewMode::Comprehensive))
+                .style(ui::primary_button_style)
+                .padding([7, 12])
+                .into(),
+            ])
+            .spacing(8)
+            .align_x(Alignment::Center),
+        )
+        .padding(18)
+        .width(Length::Fixed(340.0))
+        .style(|_| ui::floating_card_style()),
+    )
+    .into()
+}
+
+fn zoom_controls(state: &AppState) -> Element<'static, Message> {
+    let zoom = state
+        .projection
+        .as_ref()
+        .map_or(0.0, |projection| projection.camera().zoom * 100.0);
+    let zoom_out = icon_tooltip_button_compact(Icon::ZoomOut, Message::ZoomOut, "缩小");
+    let zoom_in = icon_tooltip_button_compact(Icon::ZoomIn, Message::ZoomIn, "放大");
+    let fit = icon_tooltip_button_compact(
+        Icon::Maximize2,
+        Message::FitSelection,
+        "适应选区（无选区时适应全图）",
+    );
+    PointerRegion::blocking(
+        container(
+            row![
+                zoom_out,
+                button(
+                    text(format!("{zoom:.0}%"))
+                        .size(12)
+                        .font(ui::medium_font())
+                        .color(ui::TEXT)
+                )
+                .on_press(Message::Zoom100)
+                .style(ui::ghost_button_style)
+                .padding([6, 7])
+                .height(Length::Fixed(30.0)),
+                zoom_in,
+                container(space::horizontal())
+                    .width(Length::Fixed(1.0))
+                    .height(Length::Fixed(18.0))
+                    .style(|_: &Theme| ui::divider_style()),
+                fit,
+            ]
+            .spacing(1)
+            .align_y(Alignment::Center),
+        )
+        .padding(2)
+        .style(|_| ui::floating_card_style()),
+    )
+    .into()
+}
+
+fn icon_tooltip_button_compact(
+    icon: Icon,
+    message: Message,
+    label: &'static str,
+) -> Element<'static, Message> {
+    tooltip(
+        button(ui::icon(icon, 14.0, ui::TEXT_SECONDARY))
+            .on_press(message)
+            .style(ui::ghost_button_style)
+            .padding([7, 7])
+            .width(Length::Fixed(30.0))
+            .height(Length::Fixed(30.0)),
+        tooltip_label(label),
+        tooltip::Position::Top,
+    )
+    .gap(6)
+    .delay(Duration::from_millis(300))
+    .into()
+}
+
+fn status_bar(state: &AppState) -> Element<'_, Message> {
+    let narrow = state.content_logical_size.width < 960.0;
+    let left = status_left(state, narrow);
+    let right = status_right(state, narrow);
+    container(
+        row![left, space::horizontal(), right]
+            .spacing(8)
+            .align_y(Alignment::Center),
+    )
+    .padding([4, 10])
+    .height(Length::Fixed(BOTTOM_BAR_HEIGHT))
+    .width(Length::Fill)
+    .style(|_| ui::status_bar_style())
+    .into()
+}
+
+fn status_left(state: &AppState, narrow: bool) -> Element<'static, Message> {
+    let Some(scene) = state.scene.as_ref() else {
+        return text("网元 0 · 端口 0 · 链路 0 · 未选择")
+            .size(12)
+            .color(ui::TEXT_SECONDARY)
+            .into();
+    };
+    let snapshot = scene.snapshot();
+    let (visible_nodes, visible_links) = state
+        .projection
+        .as_ref()
+        .map(|projection| {
+            let stats = projection.stats();
+            (stats.visible_real_nodes, stats.visible_real_links)
+        })
+        .unwrap_or((0, 0));
+    let selection = selection_short(state);
+    let counts = if narrow {
+        format!(
+            "{} 网元 · {} 端口 · {} 链路 · 可见 {}/{} · {selection}",
+            snapshot.nodes.len(),
+            snapshot.ports.len(),
+            snapshot.links.len(),
+            visible_links,
+            snapshot.links.len()
+        )
+    } else {
+        format!(
+            "网元 {} · 端口 {} · 链路 {}  ·  可见 {} 网元 / {} 链路  ·  {selection}",
+            snapshot.nodes.len(),
+            snapshot.ports.len(),
+            snapshot.links.len(),
+            visible_nodes,
+            visible_links
+        )
+    };
+    text(counts)
+        .size(12)
+        .color(ui::TEXT_SECONDARY)
+        .wrapping(Wrapping::None)
+        .into()
+}
+
+fn status_right(state: &AppState, narrow: bool) -> Element<'static, Message> {
+    let zoom = state
+        .projection
+        .as_ref()
+        .map_or(0.0, |projection| projection.camera().zoom * 100.0);
+    let detail = state.projection.as_ref().map_or("自动", |projection| {
+        detail_label(projection.stats().detail_level)
+    });
+    let simplification =
+        if state.drag.is_some() || state.pan_gesture.is_some() || state.zoom_preview.is_some() {
+            "交互中"
+        } else {
+            detail
+        };
+    let mut children: Vec<Element<'static, Message>> = Vec::new();
+    if let Some(notice) = state.notice.as_ref() {
+        let color = match notice.tone {
+            NoticeTone::Neutral => ui::TEXT_SECONDARY,
+            NoticeTone::Success => ui::NORMAL,
+            NoticeTone::Danger => ui::DANGER,
+        };
+        children.push(
+            text(truncate_chars(&notice.text, if narrow { 28 } else { 46 }))
+                .size(12)
+                .font(ui::medium_font())
+                .color(color)
+                .into(),
+        );
+    } else {
+        let (label, color) = if state.loading {
+            ("加载中".to_owned(), ui::PRIMARY)
+        } else if state.load_error.is_some() {
+            ("加载失败".to_owned(), ui::DANGER)
+        } else if state.modified {
+            ("已修改".to_owned(), ui::DEGRADED)
+        } else {
+            ("未修改".to_owned(), ui::TEXT_SECONDARY)
+        };
+        children.push(text(label).size(12).color(color).into());
+    }
+    if narrow {
+        children.push(
+            text(format!("CPU · {zoom:.0}%"))
+                .size(12)
+                .color(ui::TEXT_SECONDARY)
+                .into(),
+        );
+    } else {
+        children.push(
+            text("CPU · 软件渲染")
+                .size(12)
+                .color(ui::TEXT_SECONDARY)
+                .into(),
+        );
+        children.push(
+            text(format!("缩放 {zoom:.0}%"))
+                .size(12)
+                .color(ui::TEXT_SECONDARY)
+                .into(),
+        );
+        children.push(
+            text(format!("简化 {simplification}"))
+                .size(12)
+                .color(ui::TEXT_SECONDARY)
+                .into(),
+        );
+    }
+    Row::with_children(children)
+        .spacing(if narrow { 6.0 } else { 10.0 })
+        .align_y(Alignment::Center)
+        .into()
+}
+
+fn selection_short(state: &AppState) -> String {
+    let Some(scene) = state.scene.as_ref() else {
+        return "未选择".to_owned();
+    };
+    let snapshot = scene.snapshot();
+    let counts = state.selection_counts();
+    match &state.selection {
+        Selection::None => "未选择".to_owned(),
+        Selection::Node { id } => snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == *id)
+            .map_or_else(
+                || "已选网元".to_owned(),
+                |node| {
+                    let hidden = if counts.hidden > 0 {
+                        format!(
+                            " · 隐藏 {}{}",
+                            counts.hidden,
+                            state.hidden_selection_status_suffix()
+                        )
+                    } else {
+                        String::new()
+                    };
+                    format!("已选 {}{hidden}", truncate_chars(&node.name, 12))
+                },
+            ),
+        Selection::Link { id } => snapshot
+            .links
+            .iter()
+            .find(|link| link.id == *id)
+            .map_or_else(
+                || "已选链路".to_owned(),
+                |link| format!("已选 {}", truncate_chars(&link.name, 12)),
+            ),
+        Selection::Port { id, .. } => snapshot
+            .ports
+            .iter()
+            .find(|port| port.id == *id)
+            .map_or_else(
+                || "已选端口".to_owned(),
+                |port| format!("已选 {}", truncate_chars(&port.name, 12)),
+            ),
+        Selection::Nodes { ids } => format!(
+            "已选 {} · 隐藏 {}{}",
+            ids.len(),
+            counts.hidden,
+            state.hidden_selection_status_suffix()
+        ),
+        Selection::Group {
+            name, member_ids, ..
+        } => format!(
+            "已选 {} · {} 台 · 隐藏 {}{}",
+            truncate_chars(name, 12),
+            member_ids.len(),
+            counts.hidden,
+            state.hidden_selection_status_suffix()
+        ),
+        Selection::Aggregate { member_ids, .. } => {
+            format!("已选聚合 {} 项 · 隐藏 {}", member_ids.len(), counts.hidden)
+        }
+    }
+}
+
+fn detail_label(level: DetailLevel) -> &'static str {
+    match level {
+        DetailLevel::Overview => "概览",
+        DetailLevel::Reduced => "简略",
+        DetailLevel::Detailed => "标准",
+        DetailLevel::Inspection => "精细",
+    }
+}
+
+fn left_panel(state: &AppState, drawer: bool) -> Element<'static, Message> {
+    let mut children = Vec::<Element<'static, Message>>::new();
+    children.push(
+        row![
+            text("网络")
+                .size(15)
+                .font(ui::semibold_font())
+                .color(ui::TEXT),
+            space::horizontal(),
+            if drawer {
+                icon_button(Icon::X, Message::CloseDrawer, "关闭侧栏", 28.0)
+            } else {
+                space::horizontal().width(Length::Fixed(1.0)).into()
+            },
+        ]
+        .align_y(Alignment::Center)
+        .into(),
+    );
+    children.push(controls::builtin_selector(state));
+
+    let Some(summary) = state.summary.as_ref() else {
+        children.push(ui::hairline());
+        children.push(
+            container(
+                Column::with_children(vec![
+                    text("载入拓扑后查看网络类型、异常与分组。")
+                        .size(13)
+                        .color(ui::TEXT_SECONDARY)
+                        .wrapping(Wrapping::WordOrGlyph)
+                        .into(),
+                    text("也可将 .topo.json 直接拖入窗口。")
+                        .size(12)
+                        .color(ui::TEXT_SECONDARY)
+                        .wrapping(Wrapping::WordOrGlyph)
+                        .into(),
+                ])
+                .spacing(4),
+            )
+            .padding([8, 2])
+            .into(),
+        );
+        return left_panel_shell(children);
+    };
+
+    children.push(ui::hairline());
+    children.push(inspector::classification_summary(state, summary));
+    children.push(inspector::anomalies_section(state, summary));
+    children.push(ui::hairline());
+    children.push(layout_section(state));
+    children.push(ui::hairline());
+    children.push(
+        row![
+            ui::icon(Icon::ListTree, 14.0, ui::TEXT_SECONDARY),
+            text("网络分组")
+                .size(13)
+                .font(ui::semibold_font())
+                .color(ui::TEXT),
+            space::horizontal(),
+            text(format!("{} 个", summary.group_tree.len()))
+                .size(12)
+                .color(ui::TEXT_SECONDARY),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into(),
+    );
+    if summary.group_tree.is_empty() {
+        children.push(
+            text("当前信息包未定义分组。")
+                .size(12)
+                .color(ui::TEXT_SECONDARY)
+                .into(),
+        );
+    } else {
+        children.push(group_tree(state, summary, sidebar_group_tree_height(state)));
+    }
+
+    left_panel_shell(children)
+}
+
+fn left_panel_shell(children: Vec<Element<'static, Message>>) -> Element<'static, Message> {
+    let content = container(
+        Column::with_children(children)
+            .spacing(8)
+            .width(Length::Fill),
+    )
+    .padding(10)
+    .width(Length::Fill);
+    container(
+        scrollable(content)
+            .id(SIDEBAR_SCROLL_ID)
+            .direction(ScrollDirection::Vertical(sidebar_scrollbar()))
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .width(Length::Fixed(LEFT_PANEL_WIDTH))
+    .height(Length::Fill)
+    .style(|_| ui::panel_style())
+    .into()
+}
+
+fn sidebar_group_tree_height(state: &AppState) -> f32 {
+    let visible_count = state.workbench.group_tree_visible_indices().len();
+    let (start, end, _, _) = page_bounds(
+        state,
+        PanelPage::GroupTree,
+        visible_count,
+        GROUP_TREE_PAGE_SIZE,
+    );
+    let desired = end.saturating_sub(start).max(1) as f32 * GROUP_TREE_ROW_PITCH;
+    let reserved = if state.content_logical_size.height < 600.0 {
+        300.0
+    } else {
+        420.0
+    };
+    let maximum = (state.content_logical_size.height - reserved).clamp(GROUP_TREE_ROW_PITCH, 480.0);
+    desired.min(maximum)
+}
+
+fn sidebar_scrollbar() -> Scrollbar {
+    Scrollbar::new()
+        .width(SIDEBAR_SCROLLBAR_WIDTH)
+        .scroller_width(SIDEBAR_SCROLLBAR_SCROLLER_WIDTH)
+        .margin(SIDEBAR_SCROLLBAR_MARGIN)
+        .spacing(SIDEBAR_SCROLLBAR_SPACING)
+}
+
+fn layout_section(state: &AppState) -> Element<'static, Message> {
+    let mut choices = Vec::with_capacity(LayoutMode::ALL.len());
+    for mode in LayoutMode::ALL {
+        let active = state.layout_mode == mode;
+        choices.push(
+            button(
+                container(
+                    text(layout_label(mode))
+                        .size(12)
+                        .font(if active {
+                            ui::medium_font()
+                        } else {
+                            ui::ui_font()
+                        })
+                        .color(if active {
+                            Color::WHITE
+                        } else {
+                            ui::TEXT_SECONDARY
+                        }),
+                )
+                .width(Length::Fill)
+                .align_x(Alignment::Center),
+            )
+            .on_press(Message::SetLayout(mode))
+            .style(ui::segment_style(active))
+            .padding([5, 3])
+            .width(Length::Fill)
+            .into(),
+        );
+    }
+    Column::with_children(vec![
+        row![
+            ui::icon(Icon::Waypoints, 14.0, ui::TEXT_SECONDARY),
+            text("布局")
+                .size(13)
+                .font(ui::semibold_font())
+                .color(ui::TEXT),
+            space::horizontal(),
+            history_button(
+                Icon::Undo2,
+                "撤销",
+                state.geometry_history.can_undo(),
+                Message::UndoGeometry,
+            ),
+            history_button(
+                Icon::Redo2,
+                "重做",
+                state.geometry_history.can_redo(),
+                Message::RedoGeometry,
+            ),
+        ]
+        .align_y(Alignment::Center)
+        .into(),
+        Row::with_children(choices)
+            .spacing(3)
+            .width(Length::Fill)
+            .into(),
+    ])
+    .spacing(6)
+    .into()
+}
+
+fn history_button(
+    icon: Icon,
+    label: &'static str,
+    enabled: bool,
+    message: Message,
+) -> Element<'static, Message> {
+    let color = if enabled { ui::PRIMARY } else { ui::TEXT_MUTED };
+    button(
+        row![
+            ui::icon(icon, 12.0, color),
+            text(label).size(12).color(color),
+        ]
+        .spacing(3)
+        .align_y(Alignment::Center),
+    )
+    .on_press_maybe(enabled.then_some(message))
+    .style(ui::ghost_button_style)
+    .padding([2, 4])
+    .into()
+}
+
+pub(super) fn default_collapsed_groups(tree: &[GroupTreeEntry]) -> HashSet<String> {
+    if tree.len() <= GROUP_TREE_COLLAPSE_THRESHOLD {
+        return HashSet::new();
+    }
+    tree.iter()
+        .filter(|entry| entry.child_count > 0)
+        .map(|entry| entry.id.clone())
+        .collect()
+}
+
+pub(super) fn visible_group_tree_indices(
+    tree: &[GroupTreeEntry],
+    collapsed_groups: &HashSet<String>,
+) -> Vec<usize> {
+    tree.iter()
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            (!entry
+                .ancestors
+                .iter()
+                .any(|ancestor| collapsed_groups.contains(ancestor)))
+            .then_some(index)
+        })
+        .collect()
+}
+
+fn compact_group_name(name: &str, id: &str) -> String {
+    let source = if name.trim().is_empty() { id } else { name };
+    let chars = source.chars().collect::<Vec<_>>();
+    if chars.len() <= GROUP_TREE_NAME_CHARS {
+        return source.to_owned();
+    }
+    let suffix_chars = (GROUP_TREE_NAME_CHARS * 2 / 3).max(1);
+    let prefix_chars = GROUP_TREE_NAME_CHARS
+        .saturating_sub(suffix_chars + 1)
+        .max(1);
+    let mut label = chars[..prefix_chars].iter().collect::<String>();
+    label.push('…');
+    label.extend(&chars[chars.len() - suffix_chars..]);
+    label
+}
+
+fn group_tree(
+    state: &AppState,
+    summary: &NetworkSummary,
+    viewport_height: f32,
+) -> Element<'static, Message> {
+    let visible = state.workbench.group_tree_visible_indices();
+    let (start, end, page, pages) = page_bounds(
+        state,
+        PanelPage::GroupTree,
+        visible.len(),
+        GROUP_TREE_PAGE_SIZE,
+    );
+    let mut rows = Vec::with_capacity(end.saturating_sub(start));
+    for index in visible[start..end].iter().copied() {
+        let entry = &summary.group_tree[index];
+        let collapsed = state.collapsed_groups.contains(&entry.id);
+        let selected = matches!(
+            &state.selection,
+            Selection::Group { id, .. } if id == &entry.id
+        );
+        let indent = (entry.depth as f32 * GROUP_TREE_INDENT_STEP).min(GROUP_TREE_MAX_INDENT);
+        let toggle: Element<'static, Message> = if entry.child_count > 0 {
+            button(ui::icon(
+                if collapsed {
+                    Icon::ChevronRight
+                } else {
+                    Icon::ChevronDown
+                },
+                13.0,
+                ui::TEXT_SECONDARY,
+            ))
+            .on_press(Message::ToggleGroup(entry.id.clone()))
+            .style(ui::ghost_button_style)
+            .padding([4, 4])
+            .width(Length::Fixed(24.0))
+            .height(Length::Fixed(GROUP_TREE_ROW_HEIGHT))
+            .into()
+        } else {
+            container(space::horizontal())
+                .width(Length::Fixed(24.0))
+                .into()
+        };
+        let label = button(
+            row![
+                space::horizontal().width(Length::Fixed(indent)),
+                ui::icon(
+                    if entry.child_count > 0 {
+                        Icon::Layers
+                    } else {
+                        Icon::ListTree
+                    },
+                    13.0,
+                    if selected {
+                        ui::PRIMARY
+                    } else {
+                        ui::TEXT_SECONDARY
+                    }
+                ),
+                text(compact_group_name(&entry.name, &entry.id))
+                    .size(12)
+                    .font(if selected {
+                        ui::medium_font()
+                    } else {
+                        ui::ui_font()
+                    })
+                    .color(if selected { ui::PRIMARY } else { ui::TEXT })
+                    .wrapping(Wrapping::None),
+                space::horizontal(),
+                text(format!("{}", entry.descendant_nodes))
+                    .size(12)
+                    .color(if selected {
+                        ui::PRIMARY
+                    } else {
+                        ui::TEXT_SECONDARY
+                    }),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::SelectGroup(entry.id.clone()))
+        .style(ui::list_button_style(selected))
+        .padding([3, 3])
+        .height(Length::Fixed(GROUP_TREE_ROW_HEIGHT))
+        .width(Length::Fill);
+        rows.push(
+            row![toggle, label]
+                .spacing(1)
+                .align_y(Alignment::Center)
+                .into(),
+        );
+    }
+    let list = scrollable(
+        container(Column::with_children(rows).spacing(1).width(Length::Fill))
+            .padding(Padding::ZERO.right(GROUP_TREE_SCROLLBAR_CLEARANCE)),
+    )
+    .id(GROUP_TREE_SCROLL_ID)
+    .direction(ScrollDirection::Vertical(sidebar_scrollbar()))
+    .height(Length::Fixed(viewport_height))
+    .width(Length::Fill)
+    .on_scroll(|viewport| Message::GroupTreeScrolled(viewport.absolute_offset().y));
+    let mut children = vec![list.into()];
+    if let Some(pager) = pager_row(
+        state,
+        PanelPage::GroupTree,
+        visible.len(),
+        page,
+        pages,
+        GROUP_TREE_PAGE_SIZE,
+    ) {
+        children.push(pager);
+    }
+    Column::with_children(children)
+        .spacing(4)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+fn icon_button(
+    icon: Icon,
+    message: Message,
+    label: &'static str,
+    size: f32,
+) -> Element<'static, Message> {
+    tooltip(
+        button(ui::icon(icon, 14.0, ui::TEXT_SECONDARY))
+            .on_press(message)
+            .style(ui::ghost_button_style)
+            .padding(6)
+            .width(Length::Fixed(size))
+            .height(Length::Fixed(size)),
+        tooltip_label(label),
+        tooltip::Position::Bottom,
+    )
+    .gap(5)
+    .delay(Duration::from_millis(300))
+    .into()
+}
+
+fn status_bg(status: Status) -> Color {
+    match status {
+        Status::Up => Color::from_rgb8(232, 246, 239),
+        Status::Down => Color::from_rgb8(253, 238, 239),
+        Status::Degraded => Color::from_rgb8(255, 244, 223),
+        Status::Unknown => Color::from_rgb8(239, 243, 247),
+    }
+}
+
+fn status_text(status: Status) -> &'static str {
+    match status {
+        Status::Up => "正常",
+        Status::Down => "中断",
+        Status::Degraded => "劣化",
+        Status::Unknown => "未知",
+    }
+}
+
+fn tier_label(raw: &str) -> &'static str {
+    match raw.to_ascii_lowercase().as_str() {
+        "core" => "核心",
+        "aggregation" | "distribution" | "aggregate" => "汇聚",
+        "access" => "接入",
+        _ => "未分层",
+    }
+}
+
+fn layer_label_cn(layer: Layer) -> &'static str {
+    match layer {
+        Layer::Physical => "物理",
+        Layer::L2 => "L2",
+        Layer::L3 => "L3",
+    }
+}
+
+fn link_icon(layer: Layer) -> Icon {
+    match layer {
+        Layer::Physical => Icon::Cable,
+        Layer::L2 => Icon::Split,
+        Layer::L3 => Icon::Radio,
+    }
+}
+
+fn direction_label(direction: Direction) -> &'static str {
+    match direction {
+        Direction::Forward => "单向",
+        Direction::Both => "双向",
+    }
+}
+
+fn layout_label(mode: LayoutMode) -> &'static str {
+    match mode {
+        LayoutMode::Auto => "自动",
+        LayoutMode::Hierarchical => "分层",
+        LayoutMode::Circular => "环形",
+        LayoutMode::Original => "原始",
+    }
+}
+
+fn view_label(view: ViewMode) -> &'static str {
+    match view {
+        ViewMode::Comprehensive => "综合",
+        ViewMode::Physical => "物理",
+        ViewMode::L2 => "L2",
+        ViewMode::L3 => "L3",
+        ViewMode::Logical => "逻辑",
+    }
+}
+
+fn view_icon(view: ViewMode) -> Icon {
+    match view {
+        ViewMode::Comprehensive => Icon::LayoutDashboard,
+        ViewMode::Physical => Icon::Cable,
+        ViewMode::L2 => Icon::Split,
+        ViewMode::L3 => Icon::Radio,
+        ViewMode::Logical => Icon::Workflow,
+    }
+}
+
+fn view_description(view: ViewMode) -> &'static str {
+    match view {
+        ViewMode::Comprehensive => "跨物理、L2、L3 与逻辑关系总览",
+        ViewMode::Physical => "仅查看物理设备与物理链路",
+        ViewMode::L2 => "查看二层交换网与二层链路",
+        ViewMode::L3 => "查看三层路由网与三层链路",
+        ViewMode::Logical => "查看业务逻辑关系与承载",
+    }
+}
+
+fn network_kind_label(kind: NetworkKind) -> &'static str {
+    match kind {
+        NetworkKind::LayeredCampus => "分层园区网",
+        NetworkKind::SpineLeaf => "叶脊网络",
+        NetworkKind::Ring => "环形网络",
+        NetworkKind::HubSpoke => "星型汇聚网",
+        NetworkKind::Mesh => "网状网络",
+        NetworkKind::Chain => "链式网络",
+        NetworkKind::Mixed => "混合网络",
+    }
+}
+
+fn network_kind_icon(kind: NetworkKind) -> Icon {
+    match kind {
+        NetworkKind::LayeredCampus => Icon::Layers,
+        NetworkKind::SpineLeaf => Icon::GitBranch,
+        NetworkKind::Ring => Icon::CircleDot,
+        NetworkKind::HubSpoke => Icon::Target,
+        NetworkKind::Mesh => Icon::Waypoints,
+        NetworkKind::Chain => Icon::Link,
+        NetworkKind::Mixed => Icon::Merge,
+    }
+}
+
+fn right_panel(state: &AppState, drawer: bool) -> Element<'static, Message> {
+    let mut tabs: Vec<Element<'static, Message>> = Vec::new();
+    for (tab, label, icon) in [
+        (RightTab::Details, "详情", Icon::FileText),
+        (RightTab::Relations, "关系", Icon::Route),
+        (RightTab::Incident, "事故", Icon::Siren),
+    ] {
+        let active = state.right_tab == tab;
+        tabs.push(
+            button(
+                row![
+                    ui::icon(
+                        icon,
+                        13.0,
+                        if active {
+                            ui::PRIMARY
+                        } else {
+                            ui::TEXT_SECONDARY
+                        }
+                    ),
+                    text(label)
+                        .size(13)
+                        .font(if active {
+                            ui::semibold_font()
+                        } else {
+                            ui::medium_font()
+                        })
+                        .color(if active {
+                            ui::PRIMARY
+                        } else {
+                            ui::TEXT_SECONDARY
+                        }),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::SelectRightTab(tab))
+            .style(ui::right_tab_style(active))
+            .padding([7, 5])
+            .width(Length::Fill)
+            .into(),
+        );
+    }
+    let mut tab_children = tabs;
+    if drawer {
+        tab_children.push(icon_button(Icon::X, Message::CloseDrawer, "关闭侧栏", 30.0));
+    }
+    let content: Element<'static, Message> = match state.right_tab {
+        RightTab::Details => details_panel(state),
+        RightTab::Relations => relations::panel(state),
+        RightTab::Incident => incident::panel(state),
+    };
+    container(
+        Column::with_children(vec![
+            container(
+                Row::with_children(tab_children)
+                    .spacing(3)
+                    .width(Length::Fill),
+            )
+            .padding([6, 8])
+            .width(Length::Fill)
+            .style(|_| ui::right_tabs_style())
+            .into(),
+            ui::hairline(),
+            scrollable(container(content).padding([10, 10]).width(Length::Fill))
+                .height(Length::Fill)
+                .width(Length::Fill)
+                .into(),
+        ])
+        .spacing(0),
+    )
+    .width(Length::Fixed(RIGHT_PANEL_WIDTH))
+    .height(Length::Fill)
+    .style(|_| ui::panel_style())
+    .into()
+}
+
+fn details_panel(state: &AppState) -> Element<'static, Message> {
+    let mut children = Vec::<Element<'static, Message>>::new();
+    if let Some(error) = state.load_error.as_ref() {
+        children.push(load_error_inline(state, error));
+    }
+    let Some(scene) = state.scene.as_ref() else {
+        children.push(empty_details_card(None));
+        return Column::with_children(children).spacing(10).into();
+    };
+    let snapshot = scene.snapshot();
+    match &state.selection {
+        Selection::None => children.push(overview_details(state, scene)),
+        Selection::Node { id } => {
+            if let Some(index) = scene.node_index(id) {
+                if let Some(node) = snapshot.nodes.get(index as usize) {
+                    children.push(node_details(state, scene, index, node));
+                }
+            } else {
+                children.push(empty_details_card(Some("对象已不在当前网络")));
+            }
+        }
+        Selection::Link { id } => {
+            if let Some(index) = scene.link_index(id) {
+                if let Some(link) = snapshot.links.get(index as usize) {
+                    children.push(link_details(state, scene, index, link));
+                }
+            } else {
+                children.push(empty_details_card(Some("对象已不在当前网络")));
+            }
+        }
+        Selection::Port { id, .. } => {
+            if let Some(index) = scene.port_index(id) {
+                if let Some(port) = snapshot.ports.get(index as usize) {
+                    children.push(port_details(state, scene, index, port));
+                }
+            } else {
+                children.push(empty_details_card(Some("对象已不在当前网络")));
+            }
+        }
+        Selection::Group {
+            id,
+            name,
+            member_ids,
+        } => {
+            children.push(group_details(state, id, name, member_ids));
+        }
+        Selection::Aggregate { member_ids, .. } => {
+            children.push(aggregate_details(state, member_ids));
+        }
+        Selection::Nodes { ids } => {
+            children.push(nodes_details(state, ids));
+        }
+    }
+    Column::with_children(children).spacing(10).into()
+}
+
+fn load_error_inline(state: &AppState, error: &super::UiError) -> Element<'static, Message> {
+    let mut children = vec![row![
+        ui::icon(Icon::CircleAlert, 16.0, ui::DANGER),
+        text(format!("加载失败 · {}", error.code))
+            .size(13)
+            .font(ui::semibold_font())
+            .color(ui::DANGER),
+        space::horizontal(),
+        button(ui::icon(Icon::X, 12.0, ui::TEXT_SECONDARY))
+            .on_press(Message::DismissLoadError)
+            .style(ui::ghost_button_style)
+            .padding([3, 4]),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .into()];
+    if let Some(source) = &error.source_path {
+        children.push(
+            text(format!("文件 {}", truncate_chars(source, 40)))
+                .size(12)
+                .color(ui::TEXT_SECONDARY)
+                .wrapping(Wrapping::WordOrGlyph)
+                .into(),
+        );
+    }
+    if let Some(path) = &error.path {
+        children.push(
+            text(format!("位置 {path}"))
+                .size(12)
+                .font(ui::mono_font())
+                .color(ui::TEXT_SECONDARY)
+                .wrapping(Wrapping::WordOrGlyph)
+                .into(),
+        );
+    }
+    children.push(
+        text(error.message.clone())
+            .size(12)
+            .color(ui::DANGER)
+            .wrapping(Wrapping::WordOrGlyph)
+            .into(),
+    );
+    if state.retry_request.is_some() {
+        children.push(
+            button(text("重试加载").size(12).color(ui::PRIMARY))
+                .on_press(Message::RetryLoad)
+                .style(ui::secondary_toolbar_button_style)
+                .padding([5, 9])
+                .into(),
+        );
+    }
+    container(
+        Column::with_children(children)
+            .spacing(5)
+            .width(Length::Fill),
+    )
+    .padding(10)
+    .width(Length::Fill)
+    .style(|_| ui::error_banner_style())
+    .into()
+}
+
+fn overview_details(state: &AppState, scene: &Scene) -> Element<'static, Message> {
+    let snapshot = scene.snapshot();
+    let mut children = vec![object_header(
+        Icon::Globe,
+        "全网概览",
+        "选择对象查看详情、关系与影响",
+        None,
+    )];
+    let stats = Row::with_children(vec![
+        overview_stat("网元", snapshot.nodes.len(), "台", ui::PRIMARY),
+        overview_stat("端口", snapshot.ports.len(), "个", ui::TEXT_SECONDARY),
+        overview_stat("链路", snapshot.links.len(), "条", ui::INCIDENT_ORANGE),
+        overview_stat("分组", snapshot.groups.len(), "个", ui::NORMAL),
+    ])
+    .spacing(6)
+    .width(Length::Fill);
+    children.push(stats.into());
+    children.push(ui::hairline());
+    children.push(link_layer_overview(state, snapshot));
+    children.push(ui::hairline());
+    children.push(detail_kv("当前视图", view_label(state.view_mode)));
+    children.push(detail_kv("布局", layout_label(state.layout_mode)));
+    let issues = inspector::overview_issues(state, scene);
+    if !issues.is_empty() {
+        children.push(ui::hairline());
+        children.extend(issues);
+    }
+    container(
+        Column::with_children(children)
+            .spacing(8)
+            .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .into()
+}
+
+fn link_layer_overview(state: &AppState, snapshot: &Snapshot) -> Element<'static, Message> {
+    let physical = snapshot
+        .links
+        .iter()
+        .filter(|link| link.layer == Layer::Physical)
+        .count();
+    let l2 = snapshot
+        .links
+        .iter()
+        .filter(|link| link.layer == Layer::L2)
+        .count();
+    let l3 = snapshot
+        .links
+        .iter()
+        .filter(|link| link.layer == Layer::L3)
+        .count();
+    let total = snapshot.links.len().max(1);
+    let rows = [
+        (
+            ViewMode::Physical,
+            "物理",
+            Icon::Cable,
+            physical,
+            ui::PRIMARY,
+        ),
+        (ViewMode::L2, "L2", Icon::Split, l2, ui::INCIDENT_ORANGE),
+        (ViewMode::L3, "L3", Icon::Radio, l3, ui::NORMAL),
+    ]
+    .into_iter()
+    .map(|(view, label, icon, count, color)| {
+        let active = state.view_mode == view;
+        let filled = 88.0 * count as f32 / total as f32;
+        let track = stack(vec![
+            container(space::horizontal())
+                .width(Length::Fixed(88.0))
+                .height(Length::Fixed(6.0))
+                .style(|_| ui::layer_track_style())
+                .into(),
+            container(space::horizontal())
+                .width(Length::Fixed(filled))
+                .height(Length::Fixed(6.0))
+                .style(move |_| ui::layer_fill_style(color))
+                .into(),
+        ]);
+        button(
+            row![
+                container(ui::icon(icon, 13.0, color))
+                    .width(Length::Fixed(20.0))
+                    .align_x(Alignment::Center),
+                text(label)
+                    .size(12)
+                    .font(if active {
+                        ui::medium_font()
+                    } else {
+                        ui::ui_font()
+                    })
+                    .color(if active { ui::PRIMARY } else { ui::TEXT })
+                    .width(Length::Fixed(34.0)),
+                track,
+                text(format!("{count} 条"))
+                    .size(12)
+                    .font(ui::medium_font())
+                    .color(ui::TEXT_SECONDARY)
+                    .width(Length::Fill),
+                ui::icon(
+                    if active {
+                        Icon::Check
+                    } else {
+                        Icon::ChevronRight
+                    },
+                    12.0,
+                    if active {
+                        ui::PRIMARY
+                    } else {
+                        ui::TEXT_SECONDARY
+                    }
+                ),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::SetView(view))
+        .style(ui::list_button_style(active))
+        .padding([5, 5])
+        .width(Length::Fill)
+        .into()
+    });
+    Column::with_children(vec![
+        row![
+            text("链路分层")
+                .size(13)
+                .font(ui::semibold_font())
+                .color(ui::TEXT),
+            space::horizontal(),
+            text("点击切换视图").size(12).color(ui::TEXT_SECONDARY),
+        ]
+        .align_y(Alignment::Center)
+        .into(),
+        Column::with_children(rows).spacing(2).into(),
+    ])
+    .spacing(5)
+    .into()
+}
+
+fn overview_stat(
+    label: &'static str,
+    count: usize,
+    unit: &'static str,
+    color: Color,
+) -> Element<'static, Message> {
+    container(
+        Column::with_children(vec![
+            text(format!("{count}"))
+                .size(17)
+                .font(ui::semibold_font())
+                .color(color)
+                .into(),
+            text(format!("{label} · {unit}"))
+                .size(12)
+                .color(ui::TEXT_SECONDARY)
+                .into(),
+        ])
+        .spacing(1)
+        .align_x(Alignment::Center),
+    )
+    .padding([6, 3])
+    .width(Length::Fill)
+    .style(|_| ui::stat_tile_style())
+    .into()
+}
+
+fn node_details(
+    state: &AppState,
+    scene: &Scene,
+    node_index: topo_core::NodeIndex,
+    node: &topo_core::Node,
+) -> Element<'static, Message> {
+    let snapshot = scene.snapshot();
+    let mut children = vec![
+        object_header(
+            Icon::Monitor,
+            node.name.clone(),
+            format!("网元 · {}", node.id),
+            Some(node.status),
+        ),
+        selection_actions(true, &node.name),
+        ui::hairline(),
+        detail_kv("状态", status_text(node.status).to_owned()),
+    ];
+    children.extend(inspector::render_fact_rows(inspector::node_fact_rows(
+        scene, node_index,
+    )));
+    let group = node
+        .group_id
+        .as_ref()
+        .and_then(|id| snapshot.groups.iter().find(|group| group.id == *id));
+    if let Some(group) = group {
+        children.push(detail_kv("分组", group.name.clone()));
+        children.push(
+            button(
+                row![
+                    ui::icon(Icon::ListTree, 13.0, ui::TEXT_SECONDARY),
+                    text("在分组中查看").size(12).color(ui::TEXT),
+                    space::horizontal(),
+                    ui::icon(Icon::ChevronRight, 12.0, ui::TEXT_SECONDARY),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::Locate(FocusTarget::Group(group.id.clone())))
+            .style(ui::list_button_style(false))
+            .padding([5, 6])
+            .width(Length::Fill)
+            .into(),
+        );
+    } else {
+        children.push(detail_kv("分组", "未分组"));
+    }
+    let layers = node
+        .layers
+        .iter()
+        .map(layer_label_cn)
+        .collect::<Vec<_>>()
+        .join(" · ");
+    children.push(detail_kv("图层", layers));
+    let redundancy_total = inspector::redundancy_instance_count(scene, node_index);
+    if redundancy_total == 0 {
+        children.push(detail_kv("冗余关系", "未声明"));
+    } else {
+        children.push(section_line("冗余关系", format!("{redundancy_total} 组")));
+        let (_, _, instance_page, instance_pages) = page_bounds(
+            state,
+            PanelPage::NodeRedundancy,
+            redundancy_total,
+            REDUNDANCY_INSTANCE_PAGE_SIZE,
+        );
+        children.extend(pager_row(
+            state,
+            PanelPage::NodeRedundancy,
+            redundancy_total,
+            instance_page,
+            instance_pages,
+            REDUNDANCY_INSTANCE_PAGE_SIZE,
+        ));
+        let partner_total = inspector::redundancy_partner_count(scene, node_index, instance_page);
+        let partner_page_size = inspector::REDUNDANCY_PARTNER_PAGE_SIZE;
+        let (partner_start, partner_end, partner_page, partner_pages) = page_bounds(
+            state,
+            PanelPage::NodeRedundancyPartners,
+            partner_total,
+            partner_page_size,
+        );
+        if let Some(card) = inspector::redundancy_card_page(
+            scene,
+            node_index,
+            instance_page,
+            partner_start,
+            partner_end,
+        ) {
+            children.push(inspector::render_redundancy_card(card, instance_page));
+        }
+        children.extend(pager_row(
+            state,
+            PanelPage::NodeRedundancyPartners,
+            partner_total,
+            partner_page,
+            partner_pages,
+            partner_page_size,
+        ));
+    }
+
+    let ports = scene.network_index().ports_for_node(node_index);
+    children.push(section_line("端口", format!("{} 个", ports.len())));
+    if ports.is_empty() {
+        children.push(muted_note("该网元没有端口记录"));
+    } else {
+        let key = PanelPage::NodePorts;
+        let (start, end, page, pages) = page_bounds(state, key, ports.len(), PANEL_PAGE_SIZE);
+        for port_index in &ports[start..end] {
+            if let Some(port) = snapshot.ports.get(*port_index as usize) {
+                children.push(port_target_button(port));
+            }
+        }
+        children.extend(pager_row(
+            state,
+            key,
+            ports.len(),
+            page,
+            pages,
+            PANEL_PAGE_SIZE,
+        ));
+    }
+    Column::with_children(children).spacing(7).into()
+}
+
+fn port_target_button(port: &topo_core::Port) -> Element<'static, Message> {
+    button(
+        row![
+            ui::icon(Icon::Cable, 14.0, ui::status_color(port.status)),
+            text(port.name.clone())
+                .size(13)
+                .font(ui::medium_font())
+                .color(ui::TEXT)
+                .wrapping(Wrapping::None),
+            space::horizontal(),
+            ui::badge(
+                status_text(port.status),
+                status_bg(port.status),
+                ui::status_color(port.status)
+            ),
+            ui::icon(Icon::LocateFixed, 12.0, ui::TEXT_SECONDARY),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .on_press(Message::Locate(FocusTarget::Port(port.id.clone())))
+    .style(ui::list_button_style(false))
+    .padding([5, 6])
+    .width(Length::Fill)
+    .into()
+}
+
+fn link_details(
+    state: &AppState,
+    scene: &Scene,
+    link_index: topo_core::LinkIndex,
+    link: &topo_core::Link,
+) -> Element<'static, Message> {
+    let snapshot = scene.snapshot();
+    let mut children = vec![
+        object_header(
+            link_icon(link.layer),
+            link.name.clone(),
+            format!("链路 · {} · {}", layer_label_cn(link.layer), link.id),
+            Some(link.status),
+        ),
+        selection_actions(true, &link.name),
+        ui::hairline(),
+        detail_kv("图层", layer_label_cn(link.layer).to_owned()),
+        detail_kv("方向", direction_label(link.direction).to_owned()),
+        detail_kv("状态", status_text(link.status).to_owned()),
+    ];
+    children.extend(inspector::render_fact_rows(inspector::link_fact_rows(
+        scene, link_index,
+    )));
+
+    children.push(section_line("源端 / 宿端", String::new()));
+    let (source, target) = link_endpoints(scene, link_index);
+    children.push(endpoint_block("源端", source));
+    children.push(endpoint_block("宿端", target));
+
+    let index = scene.network_index();
+    let supports = index.supports_of(link_index);
+    children.push(section_line("依赖支撑", format!("{} 条", supports.len())));
+    if supports.is_empty() {
+        children.push(muted_note("未声明可解析的依赖支撑链路"));
+    } else {
+        let key = PanelPage::LinkSupports;
+        let (start, end, page, pages) = page_bounds(state, key, supports.len(), PANEL_PAGE_SIZE);
+        for support_index in &supports[start..end] {
+            if let Some(support) = snapshot.links.get(*support_index as usize) {
+                children.push(link_target_button(
+                    support.name.clone(),
+                    format!(
+                        "{} · {} · {}",
+                        support.id,
+                        layer_label_cn(support.layer),
+                        status_text(support.status)
+                    ),
+                    FocusTarget::Link(support.id.clone()),
+                    support.status,
+                ));
+            }
+        }
+        children.extend(pager_row(
+            state,
+            key,
+            supports.len(),
+            page,
+            pages,
+            PANEL_PAGE_SIZE,
+        ));
+    }
+
+    let carriers = index.supported_by(link_index);
+    children.push(section_line("反向承载", format!("{} 条", carriers.len())));
+    if carriers.is_empty() {
+        children.push(muted_note("当前没有链路声明依赖此对象"));
+    } else {
+        let key = PanelPage::LinkCarriers;
+        let (start, end, page, pages) = page_bounds(state, key, carriers.len(), PANEL_PAGE_SIZE);
+        for carrier_index in &carriers[start..end] {
+            if let Some(carrier) = snapshot.links.get(*carrier_index as usize) {
+                children.push(link_target_button(
+                    carrier.name.clone(),
+                    format!(
+                        "{} · {} · {}",
+                        carrier.id,
+                        layer_label_cn(carrier.layer),
+                        status_text(carrier.status)
+                    ),
+                    FocusTarget::Link(carrier.id.clone()),
+                    carrier.status,
+                ));
+            }
+        }
+        children.extend(pager_row(
+            state,
+            key,
+            carriers.len(),
+            page,
+            pages,
+            PANEL_PAGE_SIZE,
+        ));
+    }
+    Column::with_children(children).spacing(7).into()
+}
+
+#[derive(Clone)]
+struct EndpointView {
+    node_id: Option<String>,
+    node_name: String,
+    node_status: Status,
+    ports: Vec<(String, String, Status)>,
+}
+
+fn link_endpoints(scene: &Scene, link_index: topo_core::LinkIndex) -> (EndpointView, EndpointView) {
+    let snapshot = scene.snapshot();
+    let edge = scene.network_index().link_edges.get(link_index as usize);
+    let port_view = |port_index: topo_core::PortIndex| {
+        snapshot
+            .ports
+            .get(port_index as usize)
+            .map(|port| (port.id.clone(), port.name.clone(), port.status))
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    let source_ports = edge
+        .map(|edge| port_view(edge.source_port))
+        .unwrap_or_default();
+    let target_ports = edge
+        .map(|edge| port_view(edge.target_port))
+        .unwrap_or_default();
+    let endpoint = |node_index: Option<topo_core::NodeIndex>,
+                    ports: Vec<(String, String, Status)>| {
+        let node = node_index.and_then(|index| snapshot.nodes.get(index as usize));
+        EndpointView {
+            node_id: node.map(|node| node.id.clone()),
+            node_name: node.map_or_else(|| "未解析网元".to_owned(), |node| node.name.clone()),
+            node_status: node.map_or(Status::Unknown, |node| node.status),
+            ports,
+        }
+    };
+    (
+        endpoint(edge.map(|edge| edge.source_node), source_ports),
+        endpoint(edge.map(|edge| edge.target_node), target_ports),
+    )
+}
+
+fn endpoint_block(label: &'static str, endpoint: EndpointView) -> Element<'static, Message> {
+    let mut children = vec![row![
+        text(label)
+            .size(12)
+            .font(ui::semibold_font())
+            .color(ui::TEXT_SECONDARY),
+        space::horizontal(),
+        ui::badge(
+            status_text(endpoint.node_status),
+            status_bg(endpoint.node_status),
+            ui::status_color(endpoint.node_status)
+        ),
+    ]
+    .align_y(Alignment::Center)
+    .into()];
+    if let Some(node_id) = endpoint.node_id {
+        children.push(
+            button(
+                row![
+                    ui::icon(Icon::Monitor, 13.0, ui::status_color(endpoint.node_status)),
+                    text(endpoint.node_name)
+                        .size(13)
+                        .font(ui::medium_font())
+                        .color(ui::TEXT)
+                        .wrapping(Wrapping::None),
+                    space::horizontal(),
+                    ui::icon(Icon::LocateFixed, 12.0, ui::TEXT_SECONDARY),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::Locate(FocusTarget::Node(node_id)))
+            .style(ui::list_button_style(false))
+            .padding([4, 5])
+            .width(Length::Fill)
+            .into(),
+        );
+    } else {
+        children.push(text("未解析网元").size(12).color(ui::TEXT_SECONDARY).into());
+    }
+    if endpoint.ports.is_empty() {
+        children.push(text("未解析端口").size(12).color(ui::TEXT_SECONDARY).into());
+    } else {
+        for (port_id, port_name, port_status) in endpoint.ports {
+            children.push(
+                button(
+                    row![
+                        ui::icon(Icon::Cable, 12.0, ui::status_color(port_status)),
+                        text(port_name)
+                            .size(12)
+                            .color(ui::TEXT)
+                            .wrapping(Wrapping::None),
+                        space::horizontal(),
+                        text(status_text(port_status))
+                            .size(12)
+                            .color(ui::status_color(port_status)),
+                        ui::icon(Icon::LocateFixed, 11.0, ui::TEXT_SECONDARY),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::Locate(FocusTarget::Port(port_id)))
+                .style(ui::list_button_style(false))
+                .padding([3, 6])
+                .width(Length::Fill)
+                .into(),
+            );
+        }
+    }
+    container(
+        Column::with_children(children)
+            .spacing(2)
+            .width(Length::Fill),
+    )
+    .padding(7)
+    .width(Length::Fill)
+    .style(|_| ui::soft_group_style())
+    .into()
+}
+
+fn port_details(
+    state: &AppState,
+    scene: &Scene,
+    port_index: topo_core::PortIndex,
+    port: &topo_core::Port,
+) -> Element<'static, Message> {
+    let snapshot = scene.snapshot();
+    let node = scene
+        .node_index(&port.node_id)
+        .and_then(|index| snapshot.nodes.get(index as usize));
+    let mut children = vec![
+        object_header(
+            Icon::Cable,
+            port.name.clone(),
+            format!("端口 · {}", port.id),
+            Some(port.status),
+        ),
+        ui::hairline(),
+        detail_kv("状态", status_text(port.status).to_owned()),
+    ];
+    children.extend(inspector::render_fact_rows(inspector::port_fact_rows(
+        scene, port_index,
+    )));
+    if let Some(node) = node {
+        children.push(
+            button(
+                row![
+                    ui::icon(Icon::Monitor, 13.0, ui::status_color(node.status)),
+                    Column::with_children(vec![
+                        text(node.name.clone())
+                            .size(13)
+                            .font(ui::medium_font())
+                            .color(ui::TEXT)
+                            .into(),
+                        text(format!("所属网元 · {}", status_text(node.status)))
+                            .size(12)
+                            .color(ui::TEXT_SECONDARY)
+                            .into(),
+                    ])
+                    .spacing(1)
+                    .width(Length::Fill),
+                    ui::icon(Icon::ChevronRight, 12.0, ui::TEXT_SECONDARY),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::Locate(FocusTarget::Node(node.id.clone())))
+            .style(ui::list_button_style(false))
+            .padding([5, 6])
+            .width(Length::Fill)
+            .into(),
+        );
+    } else {
+        children.push(detail_kv("所属网元", "未解析网元"));
+    }
+    let related_indices = scene.network_index().links_for_port(port_index).to_vec();
+    children.push(section_line(
+        "关联链路",
+        format!("{} 条", related_indices.len()),
+    ));
+    if related_indices.is_empty() {
+        children.push(muted_note("此端口没有关联链路"));
+    } else {
+        let key = PanelPage::PortLinks;
+        let (start, end, page, pages) =
+            page_bounds(state, key, related_indices.len(), PANEL_PAGE_SIZE);
+        for link_index in &related_indices[start..end] {
+            if let Some(link) = snapshot.links.get(*link_index as usize) {
+                children.push(link_target_button(
+                    link.name.clone(),
+                    format!(
+                        "{} · {} · {}",
+                        layer_label_cn(link.layer),
+                        direction_label(link.direction),
+                        status_text(link.status)
+                    ),
+                    FocusTarget::Link(link.id.clone()),
+                    link.status,
+                ));
+            }
+        }
+        children.extend(pager_row(
+            state,
+            key,
+            related_indices.len(),
+            page,
+            pages,
+            PANEL_PAGE_SIZE,
+        ));
+    }
+    Column::with_children(children).spacing(7).into()
+}
+
+fn group_details(
+    state: &AppState,
+    id: &str,
+    name: &str,
+    member_ids: &[String],
+) -> Element<'static, Message> {
+    let Some(scene) = state.scene.as_ref() else {
+        return space::horizontal().into();
+    };
+    let snapshot = scene.snapshot();
+    let key = PanelPage::GroupMembers;
+    let (start, end, page, pages) = page_bounds(state, key, member_ids.len(), PANEL_PAGE_SIZE);
+    let members = member_ids[start..end]
+        .iter()
+        .filter_map(|member_id| {
+            scene
+                .node_index(member_id)
+                .and_then(|index| snapshot.nodes.get(index as usize))
+        })
+        .collect::<Vec<_>>();
+    let counts = state.selection_counts();
+    let mut children = vec![
+        object_header(
+            Icon::ListTree,
+            name.to_owned(),
+            format!("分组 · {id} · {} 台网元", member_ids.len()),
+            None,
+        ),
+        selection_bulk_actions(),
+        ui::hairline(),
+        detail_kv("成员", format!("{} 台网元", member_ids.len())),
+        detail_kv(
+            "可见 / 隐藏",
+            format!(
+                "{} 台 / {} 台",
+                member_ids.len().saturating_sub(counts.hidden),
+                counts.hidden
+            ),
+        ),
+        section_line("分组内网元", format!("{} 台", member_ids.len())),
+    ];
+    if counts.hidden > 0 {
+        children.push(muted_note(
+            "隐藏成员仍保留在选区中；普通拖动跳过隐藏项，整组标题拖动会移动全部成员。",
+        ));
+    }
+    if member_ids.is_empty() {
+        children.push(muted_note("该分组当前没有成员网元"));
+    } else {
+        for node in &members {
+            children.push(node_target_button(node));
+        }
+        children.extend(pager_row(
+            state,
+            key,
+            member_ids.len(),
+            page,
+            pages,
+            PANEL_PAGE_SIZE,
+        ));
+    }
+    Column::with_children(children).spacing(7).into()
+}
+
+fn nodes_details(state: &AppState, ids: &[String]) -> Element<'static, Message> {
+    let Some(scene) = state.scene.as_ref() else {
+        return space::horizontal().into();
+    };
+    let snapshot = scene.snapshot();
+    let counts = state.selection_counts();
+    let key = PanelPage::NodeMultiMembers;
+    let (start, end, page, pages) = page_bounds(state, key, ids.len(), PANEL_PAGE_SIZE);
+    let members = ids[start..end]
+        .iter()
+        .filter_map(|member_id| {
+            scene
+                .node_index(member_id)
+                .and_then(|index| snapshot.nodes.get(index as usize))
+        })
+        .collect::<Vec<_>>();
+    let mut children = vec![
+        object_header(
+            Icon::Layers,
+            "多选网元".to_owned(),
+            format!("已选 {} 台网元", ids.len()),
+            None,
+        ),
+        selection_bulk_actions(),
+        ui::hairline(),
+        detail_kv("已选", format!("{} 台", ids.len())),
+        detail_kv("隐藏", format!("{} 台", counts.hidden)),
+        section_line("已选网元", format!("{} 台", ids.len())),
+    ];
+    if ids.is_empty() {
+        children.push(muted_note("当前选区没有网元"));
+    } else {
+        if counts.hidden > 0 {
+            children.push(muted_note(
+                "隐藏成员仍保留在选区中；普通拖动只移动当前图层可见项。",
+            ));
+        }
+        for node in &members {
+            children.push(node_target_button(node));
+        }
+        children.extend(pager_row(
+            state,
+            key,
+            ids.len(),
+            page,
+            pages,
+            PANEL_PAGE_SIZE,
+        ));
+    }
+    Column::with_children(children).spacing(7).into()
+}
+
+fn aggregate_details(state: &AppState, member_ids: &[String]) -> Element<'static, Message> {
+    let Some(scene) = state.scene.as_ref() else {
+        return space::horizontal().into();
+    };
+    let snapshot = scene.snapshot();
+    let counts = state.selection_counts();
+    let key = PanelPage::AggregateMembers;
+    let (start, end, page, pages) = page_bounds(state, key, member_ids.len(), PANEL_PAGE_SIZE);
+    let members = member_ids[start..end]
+        .iter()
+        .filter_map(|member_id| {
+            scene
+                .node_index(member_id)
+                .and_then(|index| snapshot.nodes.get(index as usize))
+        })
+        .collect::<Vec<_>>();
+    let mut children = vec![
+        object_header(
+            Icon::Target,
+            "聚合对象".to_owned(),
+            format!("{} 台网元", member_ids.len()),
+            None,
+        ),
+        selection_bulk_actions(),
+        ui::hairline(),
+        text("当前缩放下多个网元被聚合显示，可逐个定位展开查看。")
+            .size(12)
+            .color(ui::TEXT_SECONDARY)
+            .wrapping(Wrapping::WordOrGlyph)
+            .into(),
+        detail_kv("隐藏", format!("{} 台", counts.hidden)),
+        section_line("聚合成员", format!("{} 台", member_ids.len())),
+    ];
+    if member_ids.is_empty() {
+        children.push(muted_note("聚合内暂无可显示的网元"));
+    } else {
+        for node in &members {
+            children.push(node_target_button(node));
+        }
+        children.extend(pager_row(
+            state,
+            key,
+            member_ids.len(),
+            page,
+            pages,
+            PANEL_PAGE_SIZE,
+        ));
+    }
+    Column::with_children(children).spacing(7).into()
+}
+
+fn empty_details_card(message: Option<&'static str>) -> Element<'static, Message> {
+    let mut children = vec![
+        ui::icon(Icon::Database, 24.0, ui::PRIMARY).into(),
+        text(message.unwrap_or("尚未打开拓扑"))
+            .size(15)
+            .font(ui::semibold_font())
+            .color(ui::TEXT)
+            .into(),
+        text("从左侧示例网络下拉选择拓扑，或将 .topo.json 拖入窗口。全部识别、关系与事故范围估算都在本机完成。")
+            .size(12)
+            .color(ui::TEXT_SECONDARY)
+            .wrapping(Wrapping::WordOrGlyph)
+            .into(),
+    ];
+    if message.is_none() {
+        children.push(
+            row![
+                button(text("打开示例网络").size(13).color(Color::WHITE))
+                    .on_press(Message::OpenBuiltin(BuiltinNetwork::Campus))
+                    .style(ui::primary_button_style)
+                    .padding([7, 12]),
+                button(text("打开文件").size(13).color(ui::TEXT))
+                    .on_press(Message::OpenFile)
+                    .style(ui::secondary_toolbar_button_style)
+                    .padding([7, 12]),
+            ]
+            .spacing(6)
+            .into(),
+        );
+    }
+    container(
+        Column::with_children(children)
+            .spacing(8)
+            .align_x(Alignment::Center),
+    )
+    .padding(14)
+    .width(Length::Fill)
+    .style(|_| ui::soft_group_style())
+    .into()
+}
+
+fn object_header(
+    icon: Icon,
+    title: impl Into<String>,
+    subtitle: impl Into<String>,
+    status: Option<Status>,
+) -> Element<'static, Message> {
+    let mut children: Vec<Element<'static, Message>> = vec![
+        container(ui::icon(icon, 17.0, ui::PRIMARY))
+            .width(Length::Fixed(32.0))
+            .height(Length::Fixed(32.0))
+            .center_x(Length::Fixed(32.0))
+            .center_y(Length::Fixed(32.0))
+            .style(|_| ui::result_icon_style())
+            .into(),
+        Column::with_children(vec![
+            text(title.into())
+                .size(15)
+                .font(ui::semibold_font())
+                .color(ui::TEXT)
+                .wrapping(Wrapping::WordOrGlyph)
+                .into(),
+            text(subtitle.into())
+                .size(12)
+                .color(ui::TEXT_SECONDARY)
+                .wrapping(Wrapping::WordOrGlyph)
+                .into(),
+        ])
+        .spacing(1)
+        .width(Length::Fill)
+        .into(),
+    ];
+    if let Some(status) = status {
+        children.push(ui::status_badge(status));
+    }
+    Row::with_children(children)
+        .spacing(7)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+fn selection_actions(incident_source: bool, source_name: &str) -> Element<'static, Message> {
+    let mut buttons = vec![button(
+        row![
+            ui::icon(Icon::Route, 13.0, ui::TEXT_SECONDARY),
+            text("查看关系").size(12).color(ui::TEXT),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .on_press(Message::SelectRightTab(RightTab::Relations))
+    .style(ui::secondary_toolbar_button_style)
+    .padding([5, 8])
+    .into()];
+    if incident_source {
+        buttons.push(
+            tooltip(
+                button(
+                    row![
+                        ui::icon(Icon::Siren, 13.0, ui::DANGER),
+                        text("设为事故源").size(12).color(ui::DANGER),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::SetIncidentFromSelection)
+                .style(ui::danger_outline_button_style)
+                .padding([5, 8]),
+                tooltip_label(format!("以 {source_name} 估算潜在影响")),
+                tooltip::Position::Bottom,
+            )
+            .gap(6)
+            .into(),
+        );
+    }
+    Row::with_children(buttons)
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+fn selection_bulk_actions() -> Element<'static, Message> {
+    row![
+        button(
+            row![
+                ui::icon(Icon::Maximize2, 13.0, ui::PRIMARY),
+                text("适应选区").size(12).color(ui::PRIMARY),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::FitSelection)
+        .style(ui::secondary_toolbar_button_style)
+        .padding([5, 8]),
+        button(
+            row![
+                ui::icon(Icon::Route, 13.0, ui::TEXT_SECONDARY),
+                text("查看关系").size(12).color(ui::TEXT),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::SelectRightTab(RightTab::Relations))
+        .style(ui::secondary_toolbar_button_style)
+        .padding([5, 8]),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn detail_kv(label: &'static str, value: impl Into<String>) -> Element<'static, Message> {
+    row![
+        text(label)
+            .size(12)
+            .color(ui::TEXT_SECONDARY)
+            .width(Length::Fixed(62.0)),
+        text(value.into())
+            .size(13)
+            .color(ui::TEXT)
+            .width(Length::Fill)
+            .wrapping(Wrapping::WordOrGlyph),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Start)
+    .into()
+}
+
+fn section_line(label: &'static str, meta: String) -> Element<'static, Message> {
+    row![
+        text(label)
+            .size(13)
+            .font(ui::semibold_font())
+            .color(ui::TEXT),
+        space::horizontal(),
+        text(meta).size(12).color(ui::TEXT_SECONDARY),
+    ]
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn muted_note(label: impl Into<String>) -> Element<'static, Message> {
+    text(label.into())
+        .size(12)
+        .color(ui::TEXT_SECONDARY)
+        .wrapping(Wrapping::WordOrGlyph)
+        .into()
+}
+
+fn node_target_button(node: &topo_core::Node) -> Element<'static, Message> {
+    button(
+        row![
+            ui::icon(Icon::Monitor, 14.0, ui::status_color(node.status)),
+            Column::with_children(vec![
+                text(node.name.clone())
+                    .size(13)
+                    .font(ui::medium_font())
+                    .color(ui::TEXT)
+                    .wrapping(Wrapping::None)
+                    .into(),
+                text(format!(
+                    "{} · {}",
+                    tier_label(node.tier.as_str()),
+                    status_text(node.status)
+                ))
+                .size(12)
+                .color(ui::status_color(node.status))
+                .into(),
+            ])
+            .spacing(1)
+            .width(Length::Fill),
+            ui::icon(Icon::LocateFixed, 12.0, ui::TEXT_SECONDARY),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .on_press(Message::Locate(FocusTarget::Node(node.id.clone())))
+    .style(ui::list_button_style(false))
+    .padding([5, 6])
+    .width(Length::Fill)
+    .into()
+}
+
+fn link_target_button(
+    title: String,
+    subtitle: String,
+    target: FocusTarget,
+    status: Status,
+) -> Element<'static, Message> {
+    button(
+        row![
+            ui::icon(Icon::Link, 14.0, ui::status_color(status)),
+            Column::with_children(vec![
+                text(title)
+                    .size(13)
+                    .font(ui::medium_font())
+                    .color(ui::TEXT)
+                    .wrapping(Wrapping::WordOrGlyph)
+                    .into(),
+                text(subtitle)
+                    .size(12)
+                    .color(ui::TEXT_SECONDARY)
+                    .wrapping(Wrapping::WordOrGlyph)
+                    .into(),
+            ])
+            .spacing(1)
+            .width(Length::Fill),
+            ui::icon(Icon::LocateFixed, 12.0, ui::TEXT_SECONDARY),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .on_press(Message::Locate(target))
+    .style(ui::list_button_style(false))
+    .padding([5, 6])
+    .width(Length::Fill)
+    .into()
+}
+
+fn page_bounds(
+    state: &AppState,
+    key: PanelPage,
+    total: usize,
+    page_size: usize,
+) -> (usize, usize, usize, usize) {
+    let pages = total.max(1).div_ceil(page_size);
+    let page = state.workbench.page(key).min(pages.saturating_sub(1));
+    let start = page.saturating_mul(page_size).min(total);
+    let end = (start + page_size).min(total);
+    (start, end, page, pages)
+}
+
+fn pager_row(
+    _state: &AppState,
+    key: PanelPage,
+    total: usize,
+    page: usize,
+    pages: usize,
+    page_size: usize,
+) -> Option<Element<'static, Message>> {
+    if total <= page_size {
+        return None;
+    }
+    let start = page.saturating_mul(page_size).min(total);
+    let end = (start + page_size).min(total);
+    Some(
+        row![
+            text(format!("{}-{} / {}", start + 1, end, total))
+                .size(12)
+                .color(ui::TEXT_SECONDARY),
+            space::horizontal(),
+            button(text("上一页").size(12).color(ui::TEXT_SECONDARY))
+                .on_press_maybe((page > 0).then(|| Message::SelectPage(key, page - 1)))
+                .style(ui::ghost_button_style)
+                .padding([3, 6]),
+            text(format!("{}/{}", page + 1, pages))
+                .size(12)
+                .color(ui::TEXT_SECONDARY),
+            button(text("下一页").size(12).color(ui::TEXT_SECONDARY))
+                .on_press_maybe((page + 1 < pages).then_some(Message::SelectPage(key, page + 1)))
+                .style(ui::ghost_button_style)
+                .padding([3, 6]),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .into(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        brand_name_budget, brand_title_fixed_width, brand_title_name_width, brand_title_row,
+        brand_title_width, builtin_display_name, compact, compact_group_name,
+        default_collapsed_groups, empty_view_card, left_panel, link_endpoints, search_field,
+        search_field_width, search_page_button, selection_short, sidebar_group_tree_height,
+        top_actions, top_bar, truncate_chars, visible_group_tree_indices, zoom_controls,
+        CanvasTool, GroupTreeIndex, PointerRegionKind, WorkbenchState, BRAND_STAR_SLOT_WIDTH,
+        BRAND_TITLE_GAP, GROUP_TREE_NAME_CHARS, GROUP_TREE_PAGE_SIZE, GROUP_TREE_ROW_PITCH,
+        SEARCH_PREVIOUS_GLYPH,
+    };
+    use crate::analysis::{FocusTarget, GroupTreeEntry, NetworkSummary, ViewMode};
+    use crate::app::{
+        boot, update, AppState, DrawerSide, Message, PanelPage, SceneOrigin, LEFT_PANEL_WIDTH,
+        TOP_BAR_HEIGHT,
+    };
+    use crate::canvas::Selection;
+    use crate::cli::CliOptions;
+    use crate::pipeline::{load_demo, BuiltinNetwork};
+    use crate::ui;
+    use iced::advanced::{
+        clipboard, layout, mouse, renderer, widget::tree, Clipboard, Shell, Widget,
+    };
+    use iced::widget::stack;
+    use iced::{keyboard, Element, Event, Length, Point, Rectangle, Size, Theme};
+    use serde_json::json;
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use topo_render::Scene;
+
+    #[derive(Default)]
+    struct MemoryClipboard {
+        standard: Option<String>,
+    }
+
+    impl Clipboard for MemoryClipboard {
+        fn read(&self, kind: clipboard::Kind) -> Option<String> {
+            (kind == clipboard::Kind::Standard)
+                .then(|| self.standard.clone())
+                .flatten()
+        }
+
+        fn write(&mut self, kind: clipboard::Kind, contents: String) {
+            if kind == clipboard::Kind::Standard {
+                self.standard = Some(contents);
+            }
+        }
+    }
+
+    struct SearchFieldHarness {
+        tree: tree::Tree,
+        node: layout::Node,
+        renderer: iced::Renderer,
+        clipboard: MemoryClipboard,
+        bounds: Rectangle,
+        input_bounds: Rectangle,
+    }
+
+    impl SearchFieldHarness {
+        fn new(element: &mut Element<'_, Message>) -> Self {
+            let renderer = iced::Renderer::new(ui::ui_font(), 16.0.into());
+            let mut tree = tree::Tree::new(&*element);
+            let node = Self::layout(element, &mut tree, &renderer);
+            let bounds = Rectangle::with_size(node.size());
+            let input_bounds = layout::Layout::new(&node)
+                .children()
+                .next()
+                .unwrap()
+                .children()
+                .nth(1)
+                .unwrap()
+                .bounds();
+            Self {
+                tree,
+                node,
+                renderer,
+                clipboard: MemoryClipboard::default(),
+                bounds,
+                input_bounds,
+            }
+        }
+
+        fn layout(
+            element: &mut Element<'_, Message>,
+            tree: &mut tree::Tree,
+            renderer: &iced::Renderer,
+        ) -> layout::Node {
+            element.as_widget_mut().layout(
+                tree,
+                renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(400.0, 40.0)),
+            )
+        }
+
+        fn diff(&mut self, element: &mut Element<'_, Message>) {
+            element.as_widget_mut().diff(&mut self.tree);
+            self.node = Self::layout(element, &mut self.tree, &self.renderer);
+            self.bounds = Rectangle::with_size(self.node.size());
+            self.input_bounds = layout::Layout::new(&self.node)
+                .children()
+                .next()
+                .unwrap()
+                .children()
+                .nth(1)
+                .unwrap()
+                .bounds();
+        }
+
+        fn send_at(
+            &mut self,
+            element: &mut Element<'_, Message>,
+            point: Point,
+            event: &Event,
+        ) -> (Vec<Message>, iced::event::Status) {
+            let mut messages = Vec::new();
+            let mut shell = Shell::new(&mut messages);
+            element.as_widget_mut().update(
+                &mut self.tree,
+                event,
+                layout::Layout::new(&self.node),
+                mouse::Cursor::Available(point),
+                &self.renderer,
+                &mut self.clipboard,
+                &mut shell,
+                &self.bounds,
+            );
+            let status = shell.event_status();
+            drop(shell);
+            (messages, status)
+        }
+
+        fn press(
+            &mut self,
+            element: &mut Element<'_, Message>,
+            point: Point,
+            button: mouse::Button,
+        ) -> (Vec<Message>, iced::event::Status) {
+            self.send_at(
+                element,
+                point,
+                &Event::Mouse(mouse::Event::ButtonPressed(button)),
+            )
+        }
+
+        fn release(
+            &mut self,
+            element: &mut Element<'_, Message>,
+            point: Point,
+            button: mouse::Button,
+        ) -> (Vec<Message>, iced::event::Status) {
+            self.send_at(
+                element,
+                point,
+                &Event::Mouse(mouse::Event::ButtonReleased(button)),
+            )
+        }
+
+        fn move_cursor(
+            &mut self,
+            element: &mut Element<'_, Message>,
+            point: Point,
+        ) -> (Vec<Message>, iced::event::Status) {
+            self.send_at(
+                element,
+                point,
+                &Event::Mouse(mouse::Event::CursorMoved { position: point }),
+            )
+        }
+
+        fn send_character(
+            &mut self,
+            element: &mut Element<'_, Message>,
+            character: &str,
+            code: keyboard::key::Code,
+            modifiers: keyboard::Modifiers,
+        ) -> (Vec<Message>, iced::event::Status) {
+            let _ = self.send_at(
+                element,
+                Point::new(0.0, 0.0),
+                &Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)),
+            );
+            let key = keyboard::Key::Character(character.into());
+            self.send_at(
+                element,
+                Point::new(0.0, 0.0),
+                &Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: key.clone(),
+                    modified_key: key,
+                    physical_key: keyboard::key::Physical::Code(code),
+                    location: keyboard::Location::Standard,
+                    modifiers,
+                    text: Some(character.into()),
+                    repeat: false,
+                }),
+            )
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ProbeEvent {
+        MousePressed(mouse::Button),
+        MouseReleased(mouse::Button),
+        Wheel,
+    }
+
+    struct PointerProbe {
+        events: Rc<RefCell<Vec<ProbeEvent>>>,
+    }
+
+    impl Widget<Message, Theme, iced::Renderer> for PointerProbe {
+        fn size(&self) -> Size<Length> {
+            Size::new(Length::Fill, Length::Fill)
+        }
+
+        fn layout(
+            &mut self,
+            _tree: &mut tree::Tree,
+            _renderer: &iced::Renderer,
+            limits: &layout::Limits,
+        ) -> layout::Node {
+            layout::atomic(limits, Length::Fill, Length::Fill)
+        }
+
+        fn draw(
+            &self,
+            _tree: &tree::Tree,
+            _renderer: &mut iced::Renderer,
+            _theme: &Theme,
+            _style: &renderer::Style,
+            _layout: layout::Layout<'_>,
+            _cursor: mouse::Cursor,
+            _viewport: &Rectangle,
+        ) {
+        }
+
+        fn update(
+            &mut self,
+            _tree: &mut tree::Tree,
+            event: &Event,
+            layout: layout::Layout<'_>,
+            cursor: mouse::Cursor,
+            _renderer: &iced::Renderer,
+            _clipboard: &mut dyn Clipboard,
+            _shell: &mut Shell<'_, Message>,
+            _viewport: &Rectangle,
+        ) {
+            if let Event::Mouse(mouse::Event::ButtonReleased(button)) = event {
+                self.events
+                    .borrow_mut()
+                    .push(ProbeEvent::MouseReleased(*button));
+                return;
+            }
+            if !cursor.is_over(layout.bounds()) {
+                return;
+            }
+            let event = match event {
+                Event::Mouse(mouse::Event::ButtonPressed(button)) => {
+                    Some(ProbeEvent::MousePressed(*button))
+                }
+                Event::Mouse(mouse::Event::WheelScrolled { .. }) => Some(ProbeEvent::Wheel),
+                _ => None,
+            };
+            if let Some(event) = event {
+                self.events.borrow_mut().push(event);
+            }
+        }
+    }
+
+    struct OverlayHarness {
+        element: Element<'static, Message>,
+        tree: tree::Tree,
+        node: layout::Node,
+        renderer: iced::Renderer,
+        clipboard: MemoryClipboard,
+        bounds: Rectangle,
+        probe_events: Rc<RefCell<Vec<ProbeEvent>>>,
+        base_point: Point,
+    }
+
+    impl OverlayHarness {
+        fn new(overlay: Element<'static, Message>) -> Self {
+            let probe_events = Rc::new(RefCell::new(Vec::new()));
+            let base: Element<'static, Message> = Element::new(PointerProbe {
+                events: Rc::clone(&probe_events),
+            });
+            let mut element: Element<'static, Message> = stack(vec![base, overlay])
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
+            let renderer = iced::Renderer::new(ui::ui_font(), 16.0.into());
+            let mut tree = tree::Tree::new(&element);
+            let node = element.as_widget_mut().layout(
+                &mut tree,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(600.0, 400.0)),
+            );
+            let bounds = Rectangle::with_size(node.size());
+            Self {
+                element,
+                tree,
+                node,
+                renderer,
+                clipboard: MemoryClipboard::default(),
+                bounds,
+                probe_events,
+                base_point: Point::new(bounds.width - 20.0, bounds.height - 20.0),
+            }
+        }
+
+        fn overlay_bounds(&self) -> Rectangle {
+            layout::Layout::new(&self.node)
+                .children()
+                .nth(1)
+                .unwrap()
+                .bounds()
+        }
+
+        fn overlay_descendant_bounds(&self, indices: &[usize]) -> Rectangle {
+            let mut current = layout::Layout::new(&self.node).children().nth(1).unwrap();
+            for index in indices {
+                current = current.children().nth(*index).unwrap();
+            }
+            current.bounds()
+        }
+
+        fn send_at(&mut self, point: Point, event: &Event) -> (Vec<Message>, iced::event::Status) {
+            let mut messages = Vec::new();
+            let mut shell = Shell::new(&mut messages);
+            self.element.as_widget_mut().update(
+                &mut self.tree,
+                event,
+                layout::Layout::new(&self.node),
+                mouse::Cursor::Available(point),
+                &self.renderer,
+                &mut self.clipboard,
+                &mut shell,
+                &self.bounds,
+            );
+            let status = shell.event_status();
+            drop(shell);
+            (messages, status)
+        }
+
+        fn press(
+            &mut self,
+            point: Point,
+            button: mouse::Button,
+        ) -> (Vec<Message>, iced::event::Status) {
+            self.send_at(point, &Event::Mouse(mouse::Event::ButtonPressed(button)))
+        }
+
+        fn release(
+            &mut self,
+            point: Point,
+            button: mouse::Button,
+        ) -> (Vec<Message>, iced::event::Status) {
+            self.send_at(point, &Event::Mouse(mouse::Event::ButtonReleased(button)))
+        }
+
+        fn wheel(&mut self, point: Point) -> (Vec<Message>, iced::event::Status) {
+            self.send_at(
+                point,
+                &Event::Mouse(mouse::Event::WheelScrolled {
+                    delta: mouse::ScrollDelta::Lines { x: 0.0, y: 1.0 },
+                }),
+            )
+        }
+
+        fn probe_events(&self) -> Vec<ProbeEvent> {
+            self.probe_events.borrow().clone()
+        }
+
+        fn clear_probe_events(&self) {
+            self.probe_events.borrow_mut().clear();
+        }
+    }
+
+    fn loaded_app_state() -> AppState {
+        let (mut state, _) = boot(CliOptions {
+            file: None,
+            capture_dir: None,
+            bench: None,
+            smoke_exit_ms: None,
+        });
+        state.canvas_logical_size = Some(Size::new(800.0, 600.0));
+        state.content_logical_size = Size::new(1_440.0, 900.0);
+        state.dpi_scale = 1.0;
+        state.accept_normal_loaded(
+            load_demo().unwrap(),
+            Some(SceneOrigin::Builtin(BuiltinNetwork::Campus)),
+        );
+        state.loading = false;
+        state
+    }
+
+    fn scene_from_value(value: serde_json::Value) -> Scene {
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let package =
+            topo_core::validate_bytes(&bytes, &topo_core::Limits::default(), &|| false).unwrap();
+        let positions = vec![topo_core::Point::new(0.0, 0.0); package.snapshot.nodes.len()];
+        Scene::from_validated(&package, &positions, &|| false).unwrap()
+    }
+
+    #[test]
+    fn search_state_and_message_updates_preserve_exact_id_case() {
+        let scene = scene_from_value(json!({
+            "schema_version": "1.0",
+            "network_id": "search-case",
+            "name": "Search case",
+            "nodes": [
+                {"id": "a", "name": "lower", "layers": ["physical"]},
+                {"id": "A", "name": "upper", "layers": ["physical"]}
+            ],
+            "ports": [],
+            "links": []
+        }));
+        let summary = NetworkSummary::from_scene(&scene);
+        let cases = [("A", "A"), ("a", "a")];
+
+        let mut workbench = WorkbenchState::default();
+        for (query, expected) in cases {
+            workbench.reset_scene();
+            workbench.set_query(query.to_owned(), Some(&scene), Some(&summary));
+            assert_eq!(
+                workbench.take_search_target(0),
+                Some(FocusTarget::Node(expected.to_owned())),
+                "direct state query {query:?} lost exact case"
+            );
+        }
+
+        let mut state = loaded_app_state();
+        state.scene = Some(Arc::new(scene));
+        state.summary = Some(summary);
+        for (query, expected) in cases {
+            state.workbench.reset_scene();
+            let _ = update(&mut state, Message::SearchChanged(query.to_owned()));
+            assert_eq!(
+                state.workbench.take_search_target(0),
+                Some(FocusTarget::Node(expected.to_owned())),
+                "SearchChanged query {query:?} lost exact case"
+            );
+        }
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn overview_issues_hide_clean_declarations_and_keep_problem_sections() {
+        let state = loaded_app_state();
+        let clean = scene_from_value(json!({
+            "schema_version": "1.0",
+            "network_id": "clean-overview",
+            "name": "Clean overview",
+            "nodes": [
+                {"id": "n1", "name": "N1", "layers": ["physical"]}
+            ],
+            "ports": [],
+            "links": []
+        }));
+        assert_eq!(clean.datacom().issue_count(), 0);
+        assert!(super::inspector::overview_issues(&state, &clean).is_empty());
+
+        let invalid = scene_from_value(json!({
+            "schema_version": "1.0",
+            "network_id": "invalid-overview",
+            "name": "Invalid overview",
+            "nodes": [
+                {
+                    "id": "n1",
+                    "name": "N1",
+                    "layers": ["physical"],
+                    "extensions": {
+                        "cn.easytopo.datacom": {
+                            "device_type": 1
+                        }
+                    }
+                }
+            ],
+            "ports": [],
+            "links": []
+        }));
+        assert!(invalid.datacom().issue_count() > 0);
+        assert!(!super::inspector::overview_issues(&state, &invalid).is_empty());
+        state.tile_pool.cancel_all();
+    }
+
+    fn assert_overlay_pointer_blocked(harness: &mut OverlayHarness, target: Point) {
+        for button in [
+            mouse::Button::Left,
+            mouse::Button::Right,
+            mouse::Button::Middle,
+        ] {
+            harness.clear_probe_events();
+            let (pressed, status) = harness.press(target, button);
+            assert_eq!(status, iced::event::Status::Captured);
+            assert!(pressed.is_empty());
+            assert!(harness.probe_events().is_empty());
+
+            let (released, status) = harness.release(target, button);
+            assert_eq!(status, iced::event::Status::Captured);
+            assert!(released.is_empty());
+            assert!(harness.probe_events().is_empty());
+        }
+
+        harness.clear_probe_events();
+        let (wheel, status) = harness.wheel(target);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(wheel.is_empty());
+        assert!(harness.probe_events().is_empty());
+
+        for button in [
+            mouse::Button::Left,
+            mouse::Button::Right,
+            mouse::Button::Middle,
+        ] {
+            harness.clear_probe_events();
+            let (pressed, status) = harness.press(harness.base_point, button);
+            assert_eq!(status, iced::event::Status::Ignored);
+            assert!(pressed.is_empty());
+            assert_eq!(harness.probe_events(), [ProbeEvent::MousePressed(button)]);
+
+            let (released, status) = harness.release(target, button);
+            assert_eq!(status, iced::event::Status::Ignored);
+            assert!(released.is_empty());
+            assert_eq!(
+                harness.probe_events(),
+                [
+                    ProbeEvent::MousePressed(button),
+                    ProbeEvent::MouseReleased(button)
+                ]
+            );
+        }
+
+        harness.clear_probe_events();
+        let (pressed, status) = harness.press(target, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(pressed.is_empty());
+        let (moved, status) = harness.send_at(
+            harness.base_point,
+            &Event::Mouse(mouse::Event::CursorMoved {
+                position: harness.base_point,
+            }),
+        );
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(moved.is_empty());
+        let (wheel, status) = harness.wheel(harness.base_point);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(wheel.is_empty());
+        let (released, status) = harness.release(harness.base_point, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(released.is_empty());
+        assert!(harness.probe_events().is_empty());
+    }
+
+    fn group_entry(
+        id: &str,
+        ancestors: Vec<String>,
+        depth: usize,
+        child_count: usize,
+    ) -> GroupTreeEntry {
+        GroupTreeEntry {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            parent_id: ancestors.first().cloned(),
+            ancestors,
+            depth,
+            direct_nodes: 0,
+            descendant_nodes: 20,
+            child_count,
+        }
+    }
+
+    fn layout_contains_height(node: &layout::Node, expected: f32) -> bool {
+        (node.size().height - expected).abs() < 0.5
+            || node
+                .children()
+                .iter()
+                .any(|child| layout_contains_height(child, expected))
+    }
+
+    #[test]
+    fn large_group_tree_defaults_parents_collapsed_and_restores_ancestors() {
+        let mut tree = vec![group_entry("g00001", Vec::new(), 0, 50)];
+        tree.extend(
+            (1..=50).map(|index| {
+                group_entry(&format!("sg{index:05}"), vec!["g00001".to_owned()], 1, 0)
+            }),
+        );
+
+        let collapsed = default_collapsed_groups(&tree);
+        assert_eq!(collapsed, HashSet::from(["g00001".to_owned()]));
+        assert_eq!(visible_group_tree_indices(&tree, &collapsed), vec![0]);
+        let mut index = GroupTreeIndex::default();
+        index.rebuild(&tree, &collapsed);
+        assert_eq!(index.visible(), &[0]);
+        assert_eq!(index.location("g00001"), Some((0, 0)));
+        assert_eq!(index.location("sg00035"), None);
+
+        let mut expanded = collapsed;
+        expanded.remove("g00001");
+        assert_eq!(
+            visible_group_tree_indices(&tree, &expanded),
+            (0..=50).collect::<Vec<_>>()
+        );
+        index.rebuild(&tree, &expanded);
+        assert_eq!(index.visible(), &(0..=50).collect::<Vec<_>>());
+        assert_eq!(index.location("sg00035"), Some((1, 5)));
+        assert_eq!(index.location("sg00050"), Some((1, 20)));
+        assert!(default_collapsed_groups(&tree[..50]).is_empty());
+    }
+
+    #[test]
+    fn compact_group_names_keep_distinguishing_suffixes() {
+        let first = compact_group_name("Regional Subgroup sg00500", "sg00500");
+        let second = compact_group_name("Regional Subgroup sg00501", "sg00501");
+
+        assert_ne!(first, second);
+        assert!(first.ends_with("sg00500"));
+        assert!(second.ends_with("sg00501"));
+        assert_eq!(first.chars().count(), GROUP_TREE_NAME_CHARS);
+        assert_eq!(
+            compact_group_name("Subgroup sg00500", "sg00500"),
+            "Subgroup sg00500"
+        );
+        assert!((24..=40).contains(&GROUP_TREE_PAGE_SIZE));
+    }
+
+    #[test]
+    fn changing_redundancy_instance_page_resets_partner_page() {
+        let mut state = WorkbenchState::default();
+        state.set_page(PanelPage::NodeRedundancyPartners, 3);
+        state.set_page(PanelPage::NodeRedundancy, 2);
+
+        assert_eq!(state.page(PanelPage::NodeRedundancy), 2);
+        assert_eq!(state.page(PanelPage::NodeRedundancyPartners), 0);
+
+        state.set_page(PanelPage::NodeRedundancyPartners, 4);
+        state.set_page(PanelPage::NodeRedundancyPartners, 5);
+        assert_eq!(state.page(PanelPage::NodeRedundancyPartners), 5);
+    }
+
+    #[test]
+    fn selection_and_incident_page_resets_stay_in_their_own_scopes() {
+        let mut state = WorkbenchState::default();
+        state.set_page(PanelPage::GroupTree, 2);
+        state.set_page(PanelPage::Anomalies, 1);
+        state.set_page(PanelPage::DatacomIssues, 3);
+        state.set_page(PanelPage::NodePorts, 4);
+        state.set_page(PanelPage::RelationDirect, 2);
+        state.set_page(PanelPage::IncidentQuick, 1);
+        state.set_page(PanelPage::IncidentLinks, 3);
+
+        state.reset_selection_pages();
+        assert_eq!(state.page(PanelPage::GroupTree), 2);
+        assert_eq!(state.page(PanelPage::Anomalies), 1);
+        assert_eq!(state.page(PanelPage::DatacomIssues), 3);
+        assert_eq!(state.page(PanelPage::NodePorts), 0);
+        assert_eq!(state.page(PanelPage::RelationDirect), 0);
+        assert_eq!(state.page(PanelPage::IncidentQuick), 1);
+        assert_eq!(state.page(PanelPage::IncidentLinks), 3);
+
+        state.set_page(PanelPage::NodePorts, 4);
+        state.set_page(PanelPage::RelationDirect, 2);
+        state.reset_incident_pages();
+        assert_eq!(state.page(PanelPage::GroupTree), 2);
+        assert_eq!(state.page(PanelPage::Anomalies), 1);
+        assert_eq!(state.page(PanelPage::DatacomIssues), 3);
+        assert_eq!(state.page(PanelPage::NodePorts), 4);
+        assert_eq!(state.page(PanelPage::RelationDirect), 2);
+        assert_eq!(state.page(PanelPage::IncidentQuick), 0);
+        assert_eq!(state.page(PanelPage::IncidentLinks), 0);
+    }
+
+    #[test]
+    fn link_endpoints_use_declared_port_order_and_keep_self_loop_ends_separate() {
+        let scene = scene_from_value(json!({
+            "schema_version": "1.0",
+            "network_id": "endpoint-order",
+            "name": "Endpoint order",
+            "nodes": [
+                {"id": "n1", "name": "N1", "layers": ["physical"]},
+                {"id": "n2", "name": "N2", "layers": ["physical"]}
+            ],
+            "ports": [
+                {"id": "n1:b", "node_id": "n1", "name": "B", "status": "up"},
+                {"id": "n1:a", "node_id": "n1", "name": "A", "status": "down"},
+                {"id": "n2:y", "node_id": "n2", "name": "Y", "status": "up"},
+                {"id": "n2:x", "node_id": "n2", "name": "X", "status": "up"}
+            ],
+            "links": [
+                {
+                    "id": "cross",
+                    "name": "Cross",
+                    "layer": "physical",
+                    "source_port": "n2:y",
+                    "target_port": "n1:a",
+                    "direction": "both",
+                    "status": "up"
+                },
+                {
+                    "id": "loop",
+                    "name": "Loop",
+                    "layer": "physical",
+                    "source_port": "n1:a",
+                    "target_port": "n1:b",
+                    "direction": "both",
+                    "status": "up"
+                }
+            ]
+        }));
+
+        let cross = link_endpoints(&scene, scene.link_index("cross").unwrap());
+        assert_eq!(cross.0.node_id.as_deref(), Some("n2"));
+        assert_eq!(cross.1.node_id.as_deref(), Some("n1"));
+        assert_eq!(
+            cross
+                .0
+                .ports
+                .iter()
+                .map(|port| port.0.as_str())
+                .collect::<Vec<_>>(),
+            ["n2:y"]
+        );
+        assert_eq!(
+            cross
+                .1
+                .ports
+                .iter()
+                .map(|port| port.0.as_str())
+                .collect::<Vec<_>>(),
+            ["n1:a"]
+        );
+
+        let looped = link_endpoints(&scene, scene.link_index("loop").unwrap());
+        assert_eq!(looped.0.node_id.as_deref(), Some("n1"));
+        assert_eq!(looped.1.node_id.as_deref(), Some("n1"));
+        assert_eq!(looped.0.ports[0].0, "n1:a");
+        assert_eq!(looped.1.ports[0].0, "n1:b");
+        assert_ne!(looped.0.ports[0].0, looped.1.ports[0].0);
+    }
+
+    #[test]
+    fn modified_star_keeps_fixed_space_for_long_chinese_titles_at_narrow_widths() {
+        let long_title = "华东区域超长中文园区骨干网络名称";
+        for (content_width, compact, narrow) in [
+            (720.0, true, true),
+            (959.0, true, true),
+            (960.0, true, false),
+            (1_199.0, true, false),
+        ] {
+            assert_eq!(compact, content_width < 1_200.0);
+            assert_eq!(narrow, content_width < 960.0);
+            let title_width = brand_title_width(compact, narrow);
+
+            for origin_label in [None, Some("示例"), Some("小样本")] {
+                let unmodified_fixed = brand_title_fixed_width(false, origin_label);
+                let modified_fixed = brand_title_fixed_width(true, origin_label);
+                assert!(
+                    (modified_fixed - (unmodified_fixed + BRAND_STAR_SLOT_WIDTH + BRAND_TITLE_GAP))
+                        .abs()
+                        < 0.01
+                );
+                let name_width = brand_title_name_width(compact, narrow, true, origin_label);
+                assert!(name_width > 0.0, "{content_width} / {origin_label:?}");
+                assert!(
+                    (name_width + modified_fixed - title_width).abs() < 0.01,
+                    "{content_width} / {origin_label:?}"
+                );
+
+                let budget = brand_name_budget(compact, narrow, true, origin_label);
+                assert!(budget > 0);
+                assert!(truncate_chars(long_title, budget).chars().count() <= budget);
+
+                let mut row = brand_title_row(long_title, origin_label, true, compact, narrow);
+                let mut state = tree::Tree::new(&row);
+                let renderer = iced::Renderer::new(ui::ui_font(), 16.0.into());
+                let node = row.as_widget_mut().layout(
+                    &mut state,
+                    &renderer,
+                    &layout::Limits::new(Size::ZERO, Size::new(title_width, 28.0)),
+                );
+                let children = node.children();
+                assert_eq!(children.len(), if origin_label.is_some() { 3 } else { 2 });
+                assert!(children[0].bounds().width > 0.0);
+                let star = children[1].bounds();
+                assert!((star.width - BRAND_STAR_SLOT_WIDTH).abs() < 0.01);
+                assert!(star.x + star.width <= title_width + 0.01);
+                let rightmost = children.last().unwrap().bounds();
+                assert!(
+                    rightmost.x + rightmost.width <= title_width + 0.01,
+                    "{content_width} / {origin_label:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn search_index_builds_lazily_once_and_resolves_port_owners_by_index() {
+        let loaded = load_demo().unwrap();
+        let scene = loaded.scene;
+        let summary = NetworkSummary::from_scene(&scene);
+        let port = scene.snapshot().ports.first().unwrap();
+        let owner = scene
+            .node_index(&port.node_id)
+            .and_then(|index| scene.snapshot().nodes.get(index as usize))
+            .unwrap();
+
+        let mut state = WorkbenchState::default();
+        state.reset_scene();
+        assert!(state.entries.is_none());
+        state.begin_search(Some(&scene), Some(&summary));
+        assert!(state.entries.is_none());
+
+        state.set_query(port.id.clone(), Some(&scene), Some(&summary));
+        let hit = state
+            .results
+            .first()
+            .expect("port query should return a result");
+        assert_eq!(hit.title, format!("{} / {}", owner.name, port.name));
+        assert_eq!(hit.target, FocusTarget::Port(port.id.clone()));
+
+        let entries = state.entries.as_ref().unwrap();
+        let pointer = entries.as_ptr();
+        let len = entries.len();
+        let group = scene.snapshot().groups.first().unwrap();
+        let expected_members = summary
+            .group_tree
+            .iter()
+            .find(|entry| entry.id == group.id)
+            .unwrap()
+            .descendant_nodes;
+        state.set_query(group.id.clone(), Some(&scene), Some(&summary));
+        assert_eq!(state.entries.as_ref().unwrap().as_ptr(), pointer);
+        assert_eq!(state.entries.as_ref().unwrap().len(), len);
+        let hit = state
+            .results
+            .first()
+            .expect("group query should return a result");
+        assert_eq!(hit.target, FocusTarget::Group(group.id.clone()));
+        assert_eq!(
+            hit.subtitle,
+            format!("分组 · {} 个网元 · {}", expected_members, group.id)
+        );
+
+        state.reset_scene();
+        assert!(state.entries.is_none());
+        assert!(state.results.is_empty());
+        assert!(state.query.is_empty());
+    }
+
+    #[test]
+    fn selection_status_reports_total_and_hidden_members() {
+        let (mut state, _) = boot(CliOptions {
+            file: None,
+            capture_dir: None,
+            bench: None,
+            smoke_exit_ms: None,
+        });
+        state.canvas_logical_size = Some(Size::new(800.0, 600.0));
+        state.content_logical_size = Size::new(1_440.0, 900.0);
+        state.dpi_scale = 1.0;
+        state.accept_normal_loaded(
+            load_demo().unwrap(),
+            Some(SceneOrigin::Builtin(BuiltinNetwork::Campus)),
+        );
+        state.tile_pool.cancel_all();
+        state.set_view(ViewMode::L3);
+        state.selection = Selection::Nodes {
+            ids: vec!["pe-01".to_owned(), "ag-01".to_owned(), "as-07".to_owned()].into(),
+        };
+
+        assert_eq!(selection_short(&state), "已选 3 · 隐藏 1 · 拖动跳过");
+
+        state.selection = Selection::Group {
+            id: "room-a".to_owned(),
+            name: "机房".to_owned(),
+            member_ids: vec!["pe-01".to_owned(), "ag-01".to_owned(), "as-07".to_owned()],
+        };
+        assert_eq!(
+            selection_short(&state),
+            "已选 机房 · 3 台 · 隐藏 1 · 随整组移动"
+        );
+
+        state.selection = Selection::Group {
+            id: "empty-room".to_owned(),
+            name: "空机房".to_owned(),
+            member_ids: Vec::new(),
+        };
+        assert_eq!(selection_short(&state), "已选 空机房 · 0 台 · 隐藏 0");
+
+        state.selection = Selection::Aggregate {
+            key: "test".to_owned(),
+            member_ids: vec!["pe-01".to_owned(), "ag-01".to_owned(), "as-07".to_owned()],
+            center_world: topo_core::Point::new(0.0, 0.0),
+        };
+        assert_eq!(selection_short(&state), "已选聚合 3 项 · 隐藏 1");
+    }
+
+    #[test]
+    fn builtin_catalog_uses_stable_all_with_clear_first_and_last_names() {
+        let labels = BuiltinNetwork::ALL
+            .iter()
+            .copied()
+            .map(builtin_display_name)
+            .collect::<Vec<_>>();
+        assert_eq!(BuiltinNetwork::ALL.first(), Some(&BuiltinNetwork::Campus));
+        assert_eq!(BuiltinNetwork::ALL.last(), Some(&BuiltinNetwork::Sample));
+        assert_eq!(labels.first(), Some(&"北区园区网"));
+        assert_eq!(labels.last(), Some(&"3 台小样本"));
+        for expected in [
+            "叶脊网络",
+            "环形网络",
+            "星型网络",
+            "网状网络",
+            "链式网络",
+            "混合网络",
+        ] {
+            assert!(labels.contains(&expected), "missing {expected}");
+        }
+    }
+
+    #[test]
+    fn workbench_defaults_and_scene_reset_keep_overlays_compact() {
+        let mut state = WorkbenchState::default();
+        assert!(!state.legend_expanded);
+        assert!(!state.builtin_dropdown_open);
+        assert!(!state.view_menu_open);
+        assert!(!state.diagnostics_open);
+        assert!(!state.shortcuts_open);
+        assert_eq!(state.canvas_tool, CanvasTool::Select);
+
+        state.legend_expanded = true;
+        state.builtin_dropdown_open = true;
+        state.view_menu_open = true;
+        state.diagnostics_open = true;
+        state.shortcuts_open = true;
+        state.canvas_tool = CanvasTool::Pan;
+        state.reset_scene();
+
+        assert!(!state.legend_expanded);
+        assert!(!state.builtin_dropdown_open);
+        assert!(!state.view_menu_open);
+        assert!(!state.diagnostics_open);
+        assert!(!state.shortcuts_open);
+        assert_eq!(state.canvas_tool, CanvasTool::Select);
+    }
+
+    #[test]
+    fn active_search_pointer_preserves_selection_and_click_cursor_through_update() {
+        let mut state = loaded_app_state();
+        state.workbench.query = "edge".to_owned();
+        state.workbench.search_focused = true;
+
+        let mut element = search_field(&state, false);
+        let mut harness = SearchFieldHarness::new(&mut element);
+        let input_bounds = harness.input_bounds;
+        assert!(input_bounds.width > 100.0);
+        let left = Point::new(input_bounds.x + 1.0, input_bounds.center().y);
+        let right = Point::new(
+            input_bounds.x + input_bounds.width - 1.0,
+            input_bounds.center().y,
+        );
+
+        let (pressed, status) = harness.press(&mut element, right, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(
+            matches!(
+                pressed.as_slice(),
+                [Message::KeepPointerRegion(PointerRegionKind::SearchInput)]
+            ),
+            "unexpected messages: {pressed:?}"
+        );
+        let (moved, status) = harness.move_cursor(&mut element, left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(moved.is_empty());
+        let (released, status) = harness.release(&mut element, left, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(released.is_empty());
+        let (copied, status) = harness.send_character(
+            &mut element,
+            "c",
+            keyboard::key::Code::KeyC,
+            keyboard::Modifiers::COMMAND,
+        );
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(copied.is_empty());
+        assert_eq!(harness.clipboard.standard.as_deref(), Some("edge"));
+
+        drop(element);
+        for message in pressed {
+            assert_eq!(update(&mut state, message).units(), 0);
+        }
+        assert!(state.workbench.search_focused);
+
+        let mut element = search_field(&state, false);
+        harness.diff(&mut element);
+        harness.clipboard.standard = None;
+        let (copied, status) = harness.send_character(
+            &mut element,
+            "c",
+            keyboard::key::Code::KeyC,
+            keyboard::Modifiers::COMMAND,
+        );
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(copied.is_empty());
+        assert_eq!(harness.clipboard.standard.as_deref(), Some("edge"));
+
+        let (pressed, status) = harness.press(&mut element, left, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(
+            matches!(
+                pressed.as_slice(),
+                [Message::KeepPointerRegion(PointerRegionKind::SearchInput)]
+            ),
+            "unexpected messages: {pressed:?}"
+        );
+        let (released, status) = harness.release(&mut element, left, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(released.is_empty());
+
+        drop(element);
+        for message in pressed {
+            assert_eq!(update(&mut state, message).units(), 0);
+        }
+
+        let mut element = search_field(&state, false);
+        harness.diff(&mut element);
+        let (typed, status) = harness.send_character(
+            &mut element,
+            "z",
+            keyboard::key::Code::KeyZ,
+            keyboard::Modifiers::empty(),
+        );
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(matches!(
+            typed.as_slice(),
+            [Message::SearchChanged(query)] if query == "zedge"
+        ));
+
+        let padding = Point::new(2.0, harness.bounds.height / 2.0);
+        let (pressed, status) = harness.press(&mut element, padding, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(matches!(
+            pressed.as_slice(),
+            [Message::KeepPointerRegion(PointerRegionKind::Search)]
+        ));
+        drop(element);
+        let padding_task = update(&mut state, pressed.into_iter().next().unwrap());
+        assert_eq!(padding_task.units(), 1);
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn zoom_and_empty_overlays_block_pointer_leaks_and_preserve_base_release() {
+        let state = loaded_app_state();
+
+        let mut zoom = OverlayHarness::new(zoom_controls(&state));
+        let zoom_bounds = zoom.overlay_bounds();
+        let zoom_padding = Point::new(zoom_bounds.x + 0.5, zoom_bounds.y + 0.5);
+        assert_overlay_pointer_blocked(&mut zoom, zoom_padding);
+
+        zoom.clear_probe_events();
+        let percent = zoom.overlay_descendant_bounds(&[0, 1]).center();
+        for button in [mouse::Button::Right, mouse::Button::Middle] {
+            let (pressed, status) = zoom.press(percent, button);
+            assert_eq!(status, iced::event::Status::Captured);
+            assert!(pressed.is_empty());
+            let (released, status) = zoom.release(percent, button);
+            assert_eq!(status, iced::event::Status::Captured);
+            assert!(released.is_empty());
+            assert!(zoom.probe_events().is_empty());
+        }
+        let (wheel, status) = zoom.wheel(percent);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(wheel.is_empty());
+        assert!(zoom.probe_events().is_empty());
+
+        let (pressed, status) = zoom.press(percent, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(pressed.is_empty());
+        let (released, status) = zoom.release(percent, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(matches!(released.as_slice(), [Message::Zoom100]));
+        assert!(zoom.probe_events().is_empty());
+
+        let mut empty = OverlayHarness::new(empty_view_card(&state, ViewMode::L3));
+        let empty_bounds = empty.overlay_bounds();
+        let empty_padding = Point::new(empty_bounds.x + 1.0, empty_bounds.y + 1.0);
+        let empty_title = empty.overlay_descendant_bounds(&[0, 1]).center();
+        assert_overlay_pointer_blocked(&mut empty, empty_padding);
+        assert_overlay_pointer_blocked(&mut empty, empty_title);
+
+        empty.clear_probe_events();
+        let return_button = empty.overlay_descendant_bounds(&[0, 4]).center();
+        let (pressed, status) = empty.press(return_button, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(pressed.is_empty());
+        let (released, status) = empty.release(return_button, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(matches!(
+            released.as_slice(),
+            [Message::SetView(ViewMode::Comprehensive)]
+        ));
+        assert!(empty.probe_events().is_empty());
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn narrow_top_bar_fits_720_by_480_and_keeps_open_action() {
+        let mut state = loaded_app_state();
+        state.content_logical_size = Size::new(720.0, 480.0);
+        assert_eq!(search_field_width(720.0), 180.0);
+
+        let mut bar = top_bar(&state);
+        let renderer = iced::Renderer::new(ui::ui_font(), 16.0.into());
+        let mut tree = tree::Tree::new(&bar);
+        let node = bar.as_widget_mut().layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, state.content_logical_size),
+        );
+        assert_eq!(node.size(), Size::new(720.0, TOP_BAR_HEIGHT));
+
+        let row = layout::Layout::new(&node)
+            .children()
+            .next()
+            .expect("top bar row");
+        let row_bounds = row.bounds();
+        assert_eq!(row.children().count(), 5);
+        for child in row.children() {
+            let bounds = child.bounds();
+            assert!(bounds.x >= row_bounds.x);
+            assert!(
+                bounds.x + bounds.width <= row_bounds.x + row_bounds.width + 0.01,
+                "top bar child overflow: {bounds:?} in {row_bounds:?}"
+            );
+        }
+
+        let mut actions = OverlayHarness::new(top_actions(&state, true, true));
+        let bounds = actions.overlay_bounds();
+        assert!((bounds.width - compact::NARROW_ACTIONS_WIDTH).abs() < 0.5);
+        let open_center = Point::new(bounds.x + 17.0, bounds.center().y);
+        let (pressed, _) = actions.press(open_center, mouse::Button::Left);
+        assert!(pressed.is_empty());
+        let (released, status) = actions.release(open_center, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(
+            matches!(released.as_slice(), [Message::OpenFile]),
+            "unexpected messages: {released:?}"
+        );
+    }
+
+    #[test]
+    fn compact_view_and_diagnostics_layers_block_outside_pointer_events() {
+        let mut state = loaded_app_state();
+        state.content_logical_size = Size::new(720.0, 480.0);
+
+        let mut picker = OverlayHarness::new(compact::view_picker(&state));
+        let picker_center = picker.overlay_bounds().center();
+        let (pressed, status) = picker.press(picker_center, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(matches!(
+            pressed.as_slice(),
+            [Message::KeepPointerRegion(PointerRegionKind::ViewMenu)]
+        ));
+        let (released, status) = picker.release(picker_center, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(
+            matches!(released.as_slice(), [Message::ToggleViewMenu]),
+            "unexpected messages: {released:?}"
+        );
+        for message in pressed {
+            let _ = update(&mut state, message);
+        }
+        let _ = update(&mut state, Message::WorkbenchPointerPressed);
+        assert!(!state.workbench.view_menu_open);
+        let _ = update(&mut state, released[0].clone());
+        assert!(state.workbench.view_menu_open);
+
+        let menu = compact::view_menu_layer(&state).expect("open view menu layer");
+        let mut menu = OverlayHarness::new(menu);
+        assert_eq!(menu.overlay_bounds().size(), Size::new(600.0, 400.0));
+        let menu_panel_bounds = menu.overlay_descendant_bounds(&[0]);
+        assert!((menu_panel_bounds.width - 260.0).abs() < 0.5);
+        let menu_padding = Point::new(menu_panel_bounds.x + 2.0, menu_panel_bounds.center().y);
+        let (inside_press, status) = menu.press(menu_padding, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(matches!(
+            inside_press.as_slice(),
+            [Message::KeepPointerRegion(PointerRegionKind::ViewMenu)]
+        ));
+        assert!(menu.probe_events().is_empty());
+        for message in inside_press {
+            let _ = update(&mut state, message);
+        }
+        let _ = update(&mut state, Message::WorkbenchPointerPressed);
+        assert!(
+            state.workbench.view_menu_open,
+            "a press inside the menu must retain it"
+        );
+        let (inside_release, status) = menu.release(menu_padding, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(inside_release.is_empty());
+        assert!(menu.probe_events().is_empty());
+
+        let option_bounds = menu.overlay_descendant_bounds(&[0, 0, 2]);
+        let option_center = option_bounds.center();
+        let (option_press, status) = menu.press(option_center, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(matches!(
+            option_press.as_slice(),
+            [Message::KeepPointerRegion(PointerRegionKind::ViewMenu)]
+        ));
+        let (option_release, status) = menu.release(option_center, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(
+            matches!(
+                option_release.as_slice(),
+                [Message::SetView(view)] if *view == ViewMode::ALL[0]
+            ),
+            "nested pointer regions swallowed the menu option: {option_release:?}"
+        );
+        assert!(menu.probe_events().is_empty());
+
+        menu.clear_probe_events();
+        let released_over_layer = menu.release(menu.base_point, mouse::Button::Left);
+        assert_eq!(released_over_layer.1, iced::event::Status::Ignored);
+        assert!(released_over_layer.0.is_empty());
+        assert_eq!(
+            menu.probe_events(),
+            [ProbeEvent::MouseReleased(mouse::Button::Left)]
+        );
+
+        menu.clear_probe_events();
+        let (wheel, status) = menu.wheel(menu.base_point);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(wheel.is_empty());
+        assert!(menu.probe_events().is_empty());
+
+        for button in [mouse::Button::Right, mouse::Button::Middle] {
+            menu.clear_probe_events();
+            let (pressed, status) = menu.press(menu.base_point, button);
+            assert_eq!(status, iced::event::Status::Captured);
+            assert!(pressed.is_empty());
+            let (released, status) = menu.release(menu.base_point, button);
+            assert_eq!(status, iced::event::Status::Captured);
+            assert!(released.is_empty());
+            assert!(menu.probe_events().is_empty());
+        }
+        menu.clear_probe_events();
+        let (outside_press, status) = menu.press(menu.base_point, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(outside_press.is_empty());
+        assert!(menu.probe_events().is_empty());
+        let _ = update(&mut state, Message::WorkbenchPointerPressed);
+        assert!(
+            !state.workbench.view_menu_open,
+            "the workspace-level press handler must dismiss an outside press"
+        );
+        let (outside_release, status) = menu.release(menu.base_point, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(outside_release.is_empty());
+        assert!(menu.probe_events().is_empty());
+
+        let mut diagnostics = OverlayHarness::new(compact::diagnostics_button(&state));
+        let diagnostics_center = diagnostics.overlay_bounds().center();
+        let (pressed, status) = diagnostics.press(diagnostics_center, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(matches!(
+            pressed.as_slice(),
+            [Message::KeepPointerRegion(PointerRegionKind::Diagnostics)]
+        ));
+        let (released, status) = diagnostics.release(diagnostics_center, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(matches!(released.as_slice(), [Message::ToggleDiagnostics]));
+        for message in pressed {
+            let _ = update(&mut state, message);
+        }
+        let _ = update(&mut state, Message::WorkbenchPointerPressed);
+        let _ = update(&mut state, released[0].clone());
+        assert!(state.workbench.diagnostics_open);
+
+        let panel_layer = compact::diagnostics_layer(&state).expect("open diagnostics layer");
+        let mut panel = OverlayHarness::new(panel_layer);
+        assert_eq!(panel.overlay_bounds().size(), Size::new(600.0, 400.0));
+        let panel_bounds = panel.overlay_descendant_bounds(&[0]);
+        assert!((panel_bounds.width - 400.0).abs() < 0.5);
+        assert!(
+            panel_bounds.height <= 480.0 - TOP_BAR_HEIGHT - 4.0,
+            "diagnostics panel exceeded the available window height: {panel_bounds:?}"
+        );
+        let padding = Point::new(panel_bounds.x + 2.0, panel_bounds.center().y);
+        for button in [
+            mouse::Button::Left,
+            mouse::Button::Right,
+            mouse::Button::Middle,
+        ] {
+            panel.clear_probe_events();
+            let (pressed, status) = panel.press(padding, button);
+            assert_eq!(status, iced::event::Status::Captured);
+            assert!(matches!(
+                pressed.as_slice(),
+                [Message::KeepPointerRegion(PointerRegionKind::Diagnostics)]
+            ));
+            assert!(panel.probe_events().is_empty());
+            let (released, status) = panel.release(padding, button);
+            assert_eq!(status, iced::event::Status::Captured);
+            assert!(released.is_empty());
+            assert!(panel.probe_events().is_empty());
+        }
+        panel.clear_probe_events();
+        let (wheel, status) = panel.wheel(padding);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(wheel.is_empty());
+        assert!(panel.probe_events().is_empty());
+
+        panel.clear_probe_events();
+        let (released_over_layer, status) = panel.release(panel.base_point, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Ignored);
+        assert!(released_over_layer.is_empty());
+        assert_eq!(
+            panel.probe_events(),
+            [ProbeEvent::MouseReleased(mouse::Button::Left)]
+        );
+
+        panel.clear_probe_events();
+        let (pressed, status) = panel.press(panel.base_point, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(pressed.is_empty());
+        assert!(panel.probe_events().is_empty());
+        let _ = update(&mut state, Message::WorkbenchPointerPressed);
+        assert!(!state.workbench.diagnostics_open);
+        let (released, status) = panel.release(panel.base_point, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(released.is_empty());
+        assert!(panel.probe_events().is_empty());
+    }
+
+    #[test]
+    fn search_pager_previous_and_next_controls_send_opposite_directions() {
+        assert_eq!(SEARCH_PREVIOUS_GLYPH, "‹");
+
+        for (direction, expected_delta) in [(-1, -1), (1, 1)] {
+            let mut control = OverlayHarness::new(search_page_button(direction, true));
+            let center = control.overlay_bounds().center();
+            let _ = control.press(center, mouse::Button::Left);
+            let (released, status) = control.release(center, mouse::Button::Left);
+            assert_eq!(status, iced::event::Status::Captured);
+            assert!(
+                matches!(
+                    released.as_slice(),
+                    [Message::SearchPage(delta)] if *delta == expected_delta
+                ),
+                "unexpected search pager messages: {released:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn narrow_left_panel_fits_short_group_tree_and_bounds_long_pages() {
+        let mut state = loaded_app_state();
+        state.content_logical_size = Size::new(720.0, 480.0);
+        state.workbench.evidence_expanded = true;
+        state.workbench.drawer = Some(DrawerSide::Left);
+        let short_rows = state.workbench.group_tree_visible_indices().len();
+        let short_height = short_rows as f32 * GROUP_TREE_ROW_PITCH;
+        assert_eq!(sidebar_group_tree_height(&state), short_height);
+        assert!(short_height < 180.0);
+
+        let mut panel = left_panel(&state, true);
+        let renderer = iced::Renderer::new(ui::ui_font(), 16.0.into());
+        let mut tree = tree::Tree::new(&panel);
+        let node = panel.as_widget_mut().layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, state.content_logical_size),
+        );
+        assert_eq!(node.size(), Size::new(LEFT_PANEL_WIDTH, 480.0));
+        assert!(
+            layout_contains_height(&node, short_height),
+            "short group page did not shrink to its row count"
+        );
+
+        let mut long_tree = vec![group_entry("root", Vec::new(), 0, 40)];
+        long_tree.extend(
+            (1..=40).map(|index| {
+                group_entry(&format!("child{index:03}"), vec!["root".to_owned()], 1, 0)
+            }),
+        );
+        state.summary.as_mut().unwrap().group_tree = long_tree.clone();
+        state
+            .workbench
+            .rebuild_group_tree_index(&long_tree, &HashSet::new());
+        assert_eq!(sidebar_group_tree_height(&state), 180.0);
+
+        let mut panel = left_panel(&state, true);
+        let mut tree = tree::Tree::new(&panel);
+        let node = panel.as_widget_mut().layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, state.content_logical_size),
+        );
+        let outer_scroll = layout::Layout::new(&node)
+            .children()
+            .next()
+            .expect("whole-sidebar scrollable");
+        assert!((outer_scroll.bounds().height - 480.0).abs() < 0.5);
+        let content = outer_scroll
+            .children()
+            .next()
+            .expect("scrollable panel content");
+        assert!(
+            content.bounds().height > 480.0,
+            "sidebar content was compressed into the viewport: {:?}",
+            content.bounds()
+        );
+        assert!(
+            layout_contains_height(&node, 180.0),
+            "group tree lost its bounded viewport height"
+        );
+    }
+}

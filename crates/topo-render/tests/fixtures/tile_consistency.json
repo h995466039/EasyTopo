@@ -1,0 +1,52 @@
+{
+  "schema_version": "1.0",
+  "network_id": "tile-consistency",
+  "name": "Tile Consistency",
+  "groups": [
+    {"id": "g-boundary", "name": "Boundary Group"}
+  ],
+  "nodes": [
+    {"id": "n-left", "name": "Left", "tier": "core", "status": "up", "layers": ["physical", "l2", "l3"], "position": {"x": -700.25, "y": -9.0}},
+    {"id": "n-center", "name": "Center", "tier": "aggregation", "status": "degraded", "layers": ["physical", "l2", "l3"], "group_id": "g-boundary", "position": {"x": -129.25, "y": -9.0}},
+    {"id": "n-right", "name": "Right", "tier": "access", "status": "down", "layers": ["physical", "l2"], "position": {"x": 127.25, "y": -9.0}},
+    {"id": "n-far-left", "name": "Far Left", "tier": "access", "status": "up", "layers": ["physical"], "position": {"x": -1100.0, "y": 100.25}},
+    {"id": "n-far-right", "name": "Far Right", "tier": "core", "status": "up", "layers": ["physical", "l2", "l3"], "position": {"x": 1100.0, "y": 100.25}},
+    {"id": "n-loop", "name": "Loop", "tier": "access", "status": "up", "layers": ["physical"], "position": {"x": -129.25, "y": 247.0}},
+    {"id": "n-diag-a", "name": "Diag A", "tier": "aggregation", "status": "up", "layers": ["physical", "l2", "l3"], "position": {"x": -500.5, "y": -230.75}},
+    {"id": "n-diag-b", "name": "Diag B", "tier": "aggregation", "status": "degraded", "layers": ["physical", "l2", "l3"], "position": {"x": 500.75, "y": 230.25}},
+    {"id": "n-tail", "name": "Tail", "tier": "unknown", "status": "unknown", "layers": ["physical", "l2", "l3"], "position": {"x": 330.25, "y": 220.75}},
+    {"id": "n-top", "name": "Top", "tier": "access", "status": "up", "layers": ["physical"], "position": {"x": 383.0, "y": -265.25}}
+  ],
+  "ports": [
+    {"id": "lp1", "node_id": "n-left", "name": "LP1", "status": "up"},
+    {"id": "lp2", "node_id": "n-left", "name": "LP2", "status": "up"},
+    {"id": "lp3", "node_id": "n-left", "name": "LP3", "status": "up"},
+    {"id": "fl1", "node_id": "n-left", "name": "FL1", "status": "up"},
+    {"id": "cp1", "node_id": "n-center", "name": "CP1", "status": "up"},
+    {"id": "cp2", "node_id": "n-center", "name": "CP2", "status": "up"},
+    {"id": "cp3", "node_id": "n-center", "name": "CP3", "status": "up"},
+    {"id": "cp4", "node_id": "n-center", "name": "CP4", "status": "up"},
+    {"id": "rp1", "node_id": "n-right", "name": "RP1", "status": "up"},
+    {"id": "rp2", "node_id": "n-right", "name": "RP2", "status": "up"},
+    {"id": "rp3", "node_id": "n-right", "name": "RP3", "status": "up"},
+    {"id": "fr1", "node_id": "n-far-right", "name": "FR1", "status": "up"},
+    {"id": "ll1", "node_id": "n-loop", "name": "LL1", "status": "up"},
+    {"id": "ll2", "node_id": "n-loop", "name": "LL2", "status": "up"},
+    {"id": "da1", "node_id": "n-diag-a", "name": "DA1", "status": "up"},
+    {"id": "db1", "node_id": "n-diag-b", "name": "DB1", "status": "up"},
+    {"id": "nt1", "node_id": "n-tail", "name": "NT1", "status": "up"},
+    {"id": "et1", "node_id": "n-top", "name": "ET1", "status": "up"}
+  ],
+  "links": [
+    {"id": "p-l1", "name": "Parallel 1", "layer": "physical", "source_port": "lp1", "target_port": "cp1", "direction": "both", "status": "up"},
+    {"id": "p-l2", "name": "Parallel 2", "layer": "l2", "source_port": "lp2", "target_port": "cp2", "direction": "forward", "status": "degraded"},
+    {"id": "p-l3", "name": "Parallel 3", "layer": "l3", "source_port": "lp3", "target_port": "cp3", "direction": "both", "status": "down"},
+    {"id": "long-edge", "name": "Long Edge", "layer": "physical", "source_port": "fl1", "target_port": "fr1", "direction": "both", "status": "degraded"},
+    {"id": "diag-edge", "name": "Diagonal Edge", "layer": "l3", "source_port": "da1", "target_port": "db1", "direction": "forward", "status": "up"},
+    {"id": "loop-1", "name": "Loop 1", "layer": "physical", "source_port": "ll1", "target_port": "ll2", "direction": "both", "status": "up"},
+    {"id": "loop-2", "name": "Loop 2", "layer": "physical", "source_port": "ll2", "target_port": "ll1", "direction": "forward", "status": "down"},
+    {"id": "center-right", "name": "Center Right", "layer": "physical", "source_port": "cp4", "target_port": "rp1", "direction": "both", "status": "up"},
+    {"id": "tail-link", "name": "Tail Link", "layer": "l2", "source_port": "rp2", "target_port": "nt1", "direction": "both", "status": "degraded"},
+    {"id": "top-link", "name": "Top Link", "layer": "physical", "source_port": "et1", "target_port": "rp3", "direction": "forward", "status": "up"}
+  ]
+}

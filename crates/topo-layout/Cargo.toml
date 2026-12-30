@@ -1,0 +1,11 @@
+[package]
+name = "topo-layout"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+topo-core = { path = "../topo-core" }
+

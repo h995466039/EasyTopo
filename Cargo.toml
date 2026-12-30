@@ -1,0 +1,26 @@
+[workspace]
+members = [
+    "apps/desktop",
+    "apps/topo-bench",
+    "crates/topo-core",
+    "crates/topo-layout",
+    "crates/topo-fixtures",
+    "crates/topo-render",
+]
+exclude = ["vendor/iced_tiny_skia"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = "1.0"
+sha2 = "0.10"
+
+[patch.crates-io]
+iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
+

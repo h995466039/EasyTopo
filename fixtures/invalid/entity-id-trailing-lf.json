@@ -1,0 +1,11 @@
+{
+  "schema_version": "1.0",
+  "network_id": "entity-id-trailing-lf",
+  "name": "Entity ID trailing LF",
+  "groups": [
+    {"id": "g1\n", "name": "Invalid group ID"}
+  ],
+  "nodes": [],
+  "ports": [],
+  "links": []
+}

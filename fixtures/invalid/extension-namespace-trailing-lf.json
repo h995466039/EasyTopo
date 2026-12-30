@@ -1,0 +1,11 @@
+{
+  "schema_version": "1.0",
+  "network_id": "extension-namespace-trailing-lf",
+  "name": "Extension namespace trailing LF",
+  "nodes": [],
+  "ports": [],
+  "links": [],
+  "extensions": {
+    "com.example\n": {"value": true}
+  }
+}

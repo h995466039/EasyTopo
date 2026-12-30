@@ -1,0 +1,38 @@
+{
+  "generator_version": "1.0.0",
+  "seed": 42,
+  "sets": {
+    "D10": {
+      "file": "D10.topo.json",
+      "generator_version": "1.0.0",
+      "seed": 42,
+      "set": "D10",
+      "nodes": 10000,
+      "ports": 60000,
+      "links": 30000,
+      "groups": 600,
+      "parent_groups": 100,
+      "child_groups": 500,
+      "physical_links": 20000,
+      "l3_links": 10000,
+      "byte_len": 9457735,
+      "sha256": "6e507647bfeb00a8aa5b84ebb1de1ca9368b61a3594f0d67f3b1169e1a63f35f"
+    },
+    "D3": {
+      "file": "D3.topo.json",
+      "generator_version": "1.0.0",
+      "seed": 42,
+      "set": "D3",
+      "nodes": 3000,
+      "ports": 18000,
+      "links": 9000,
+      "groups": 180,
+      "parent_groups": 30,
+      "child_groups": 150,
+      "physical_links": 6000,
+      "l3_links": 3000,
+      "byte_len": 2837413,
+      "sha256": "e85400b49964f240f8feacde5f028fc788fe7656a99a774d689332ed450c8eba"
+    }
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "schema_version": "1.0",
+  "network_id": "campus-north",
+  "name": "北区园区网",
+  "groups": [
+    {"id": "north", "name": "北区"},
+    {"id": "room-a", "name": "A 机房", "parent_id": "north"}
+  ],
+  "nodes": [
+    {"id": "pe-01", "name": "PE-01", "tier": "core", "status": "up", "layers": ["physical", "l3"], "group_id": "north", "position": {"x": 0, "y": 0}, "extensions": {"com.example.vendor": {"model": "R8"}}},
+    {"id": "ag-01", "name": "AG-01", "tier": "aggregation", "status": "degraded", "layers": ["physical", "l3"], "group_id": "room-a", "position": {"x": 0, "y": 180}},
+    {"id": "as-07", "name": "AS-07", "tier": "access", "status": "up", "layers": ["physical"], "group_id": "room-a"}
+  ],
+  "ports": [
+    {"id": "pe-01:p1", "node_id": "pe-01", "name": "GE0/0/1", "status": "up"},
+    {"id": "pe-01:p2", "node_id": "pe-01", "name": "GE0/0/2", "status": "down"},
+    {"id": "pe-01:v100", "node_id": "pe-01", "name": "Eth-Trunk10.100", "status": "degraded"},
+    {"id": "ag-01:p1", "node_id": "ag-01", "name": "GE0/0/1", "status": "up"},
+    {"id": "ag-01:p2", "node_id": "ag-01", "name": "GE0/0/2", "status": "down"},
+    {"id": "ag-01:v100", "node_id": "ag-01", "name": "Eth-Trunk10.100", "status": "degraded"},
+    {"id": "ag-01:p3", "node_id": "ag-01", "name": "GE0/0/3", "status": "up"},
+    {"id": "as-07:p1", "node_id": "as-07", "name": "GE0/0/1", "status": "up"}
+  ],
+  "links": [
+    {"id": "phy-1", "name": "成员 1", "layer": "physical", "source_port": "pe-01:p1", "target_port": "ag-01:p1", "direction": "both", "status": "up"},
+    {"id": "phy-2", "name": "成员 2", "layer": "physical", "source_port": "pe-01:p2", "target_port": "ag-01:p2", "direction": "both", "status": "down"},
+    {"id": "phy-3", "name": "接入上联", "layer": "physical", "source_port": "ag-01:p3", "target_port": "as-07:p1", "direction": "both", "status": "up"},
+    {"id": "vpn-100", "name": "VPN 100", "layer": "l3", "source_port": "pe-01:v100", "target_port": "ag-01:v100", "direction": "forward", "status": "degraded", "supports": ["phy-1", "phy-2"]}
+  ]
+}

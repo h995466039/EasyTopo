@@ -1,0 +1,3052 @@
+use std::collections::HashSet;
+
+use iced::widget::canvas;
+use iced::{Color, Point, Size};
+use topo_core::datacom::{
+    canonical_control_role, canonical_link_kind, canonical_plane, canonical_protection,
+    canonical_protocol, canonical_redundancy_mode, canonical_redundancy_state, link_kind_label,
+    plane_label, protection_label, protocol_label, redundancy_mode_label, redundancy_state_label,
+    role_label, Datacom, LinkFacts, Membership,
+};
+use topo_core::{LinkIndex, NodeIndex, Point as WorldPoint};
+use topo_render::{DetailLevel, Projection, Scene};
+
+use super::datacom::{DATACOM_NAVY, DATACOM_NODE_BORDER};
+use super::drag_overlay::PreparedDragLinks;
+use super::{
+    clipped_logical_segments, group_screen_rect, incident_source_badge_rect, link_draw_visible,
+    text, DragOverlay, GroupTitlePlacement, Hover, NodeLabelPlacement, ScreenRect, Selection,
+    ViewTransform, HOVERED, INK, SECONDARY_INK, SELECTED,
+};
+use crate::analysis::IncidentAnalysis;
+use crate::pipeline::GroupBox;
+
+const FOCUS_ANNOTATION_MIN_ZOOM: f64 = 0.50;
+const CORPUS_ANNOTATION_MIN_ZOOM: f64 = 0.65;
+const SMALL_GRAPH_MAX_NODES: usize = 32;
+const SMALL_GRAPH_MAX_LINKS: usize = 64;
+const MAX_CORPUS_NODE_ANNOTATIONS: usize = 24;
+const MAX_CORPUS_ROLE_ANNOTATIONS: usize = 16;
+const MAX_FOCUS_NODE_ANNOTATIONS: usize = 6;
+const MAX_LINK_ANNOTATIONS: usize = 24;
+const MAX_REDUNDANCY_ROWS_PER_NODE: usize = 2;
+const MAX_ROLE_CHARS: usize = 24;
+const MAX_SCOPE_CHARS: usize = 24;
+const NODE_ANNOTATION_FONT_SIZE: f32 = 10.5;
+const LINK_ANNOTATION_FONT_SIZE: f32 = 10.0;
+const NODE_ROW_HEIGHT: f64 = 17.0;
+const LINK_HEIGHT: f64 = 18.0;
+const ROW_GAP: f64 = 2.0;
+const HORIZONTAL_PADDING: f64 = 8.0;
+const CANVAS_MARGIN: f64 = 4.0;
+const COLLISION_PADDING: f64 = 3.0;
+const NODE_ANNOTATION_GAP: f64 = 4.0;
+const NODE_LABEL_GAP: f64 = 4.0;
+const ASCII_WIDTH_FACTOR: f64 = 0.64;
+const NARROW_ASCII_WIDTH_FACTOR: f64 = 0.36;
+const WIDE_ASCII_WIDTH_FACTOR: f64 = 0.90;
+const SPACE_WIDTH_FACTOR: f64 = 0.32;
+const SYMBOL_WIDTH_FACTOR: f64 = 0.52;
+const PARALLEL_LINK_LANE_SPACING: f64 = 18.0;
+const LINK_ARROW_FRACTION: f64 = 0.58;
+const LINK_ARROW_CLEARANCE: f64 = 7.0;
+const FOCUS_OCCUPANCY_RADIUS: f64 = 260.0;
+const LARGE_GRAPH_NODE_OCCUPANCY_BUDGET: usize = 96;
+const LINK_ANCHOR_FRACTIONS: [f64; 11] = [
+    0.28, 0.72, 0.20, 0.80, 0.34, 0.66, 0.42, 0.58, 0.46, 0.54, 0.50,
+];
+
+pub(super) struct AnnotationContext<'a> {
+    pub frame: &'a mut canvas::Frame<iced::Renderer>,
+    pub scene: &'a Scene,
+    pub projection: &'a Projection,
+    pub transform: ViewTransform,
+    pub groups: &'a [GroupBox],
+    pub title_placements: &'a [GroupTitlePlacement],
+    pub label_placements: &'a [NodeLabelPlacement],
+    pub visible_nodes: &'a [NodeIndex],
+    pub selection: &'a Selection,
+    pub hover: &'a Hover,
+    pub drag: Option<&'a DragOverlay>,
+    pub prepared_drag_links: Option<&'a PreparedDragLinks>,
+    pub incident: Option<&'a IncidentAnalysis>,
+    pub simplify_gesture: bool,
+    pub aggregate_view_active: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AnnotationTone {
+    Role,
+    Redundancy,
+    Ambiguous,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AnnotationRow {
+    text: String,
+    tone: AnnotationTone,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LinkAnnotationSpec {
+    text: String,
+    priority: u8,
+}
+
+#[derive(Clone, Debug)]
+struct LinkCandidate {
+    link_index: LinkIndex,
+    selected: bool,
+    hovered: bool,
+    spec: LinkAnnotationSpec,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ParallelLinkLane {
+    ordinal: usize,
+    count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct PlacedNodeAnnotation {
+    node_index: NodeIndex,
+    texts: Vec<String>,
+    rect: ScreenRect,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct PlacedLinkAnnotation {
+    link_index: LinkIndex,
+    text: String,
+    rect: ScreenRect,
+}
+
+#[derive(Default)]
+struct AnnotationReport {
+    nodes: Vec<PlacedNodeAnnotation>,
+    links: Vec<PlacedLinkAnnotation>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NodeAnnotationPhase {
+    Redundancy,
+    Role,
+}
+
+#[derive(Default)]
+struct OccupiedRects {
+    rects: Vec<ScreenRect>,
+}
+
+impl OccupiedRects {
+    fn insert(&mut self, rect: ScreenRect) {
+        self.rects.push(rect);
+    }
+
+    fn intersects(&self, rect: ScreenRect, padding: f64) -> bool {
+        self.rects
+            .iter()
+            .any(|existing| existing.intersects_padded(rect, padding))
+    }
+}
+
+pub(super) fn draw_annotations(context: AnnotationContext<'_>) {
+    let _ = draw_annotations_report(context);
+}
+
+fn draw_annotations_report(mut context: AnnotationContext<'_>) -> AnnotationReport {
+    let mut report = AnnotationReport::default();
+    if !context.scene.datacom().has_data()
+        || context.aggregate_view_active
+        || !context.frame.width().is_finite()
+        || !context.frame.height().is_finite()
+        || context.frame.width() <= 0.0
+        || context.frame.height() <= 0.0
+    {
+        return report;
+    }
+    let zoom = context.transform.camera.zoom;
+    if zoom < FOCUS_ANNOTATION_MIN_ZOOM {
+        return report;
+    }
+
+    let snapshot = context.scene.snapshot();
+    let small_graph = snapshot.nodes.len() <= SMALL_GRAPH_MAX_NODES
+        && snapshot.links.len() <= SMALL_GRAPH_MAX_LINKS;
+    let corpus_enabled =
+        small_graph && zoom >= CORPUS_ANNOTATION_MIN_ZOOM && !context.simplify_gesture;
+    let focus_nodes = focused_node_indices(&context);
+    let focus_links = focused_link_indices(&context);
+    if !annotations_need_occupied_rects(corpus_enabled, &focus_nodes, &focus_links) {
+        return report;
+    }
+    let mut occupied = base_occupied_rects(&context, small_graph, &focus_nodes, &focus_links);
+
+    if context.drag.is_none() {
+        draw_node_annotations(
+            &mut context,
+            corpus_enabled,
+            NodeAnnotationPhase::Redundancy,
+            &focus_nodes,
+            &mut occupied,
+            &mut report.nodes,
+        );
+    }
+    report.links = draw_link_annotations(&mut context, corpus_enabled, &mut occupied);
+    if context.drag.is_none() {
+        draw_node_annotations(
+            &mut context,
+            corpus_enabled,
+            NodeAnnotationPhase::Role,
+            &focus_nodes,
+            &mut occupied,
+            &mut report.nodes,
+        );
+    }
+    report
+}
+
+fn annotations_need_occupied_rects(
+    corpus_enabled: bool,
+    focus_nodes: &[NodeIndex],
+    focus_links: &[LinkIndex],
+) -> bool {
+    corpus_enabled || !focus_nodes.is_empty() || !focus_links.is_empty()
+}
+
+fn base_occupied_rects(
+    context: &AnnotationContext<'_>,
+    small_graph: bool,
+    focus_nodes: &[NodeIndex],
+    focus_links: &[LinkIndex],
+) -> OccupiedRects {
+    let mut occupied = OccupiedRects::default();
+    for placement in context.label_placements {
+        occupied.insert(placement.rect);
+    }
+    for placement in context.title_placements {
+        occupied.insert(placement.rect);
+    }
+    if let Some(incident) = context.incident {
+        if let Some(rect) = incident_source_badge_rect(
+            context.scene,
+            context.projection,
+            context.transform,
+            incident,
+            context.frame.width(),
+            context.frame.height(),
+            context.drag,
+        ) {
+            occupied.insert(rect);
+        }
+    }
+
+    let style = super::NodeRenderStyle::from_zoom(context.transform.camera.zoom);
+    let port_clearance = if context.projection.detail_level() == DetailLevel::Inspection {
+        12.0
+    } else {
+        8.0
+    };
+    let node_reserve = f64::from(style.radius) + port_clearance;
+    let focus_anchors = if small_graph {
+        Vec::new()
+    } else {
+        annotation_focus_anchors(context, focus_nodes, focus_links)
+    };
+    let mut local_node_obstacles = 0_usize;
+    for &node_index in context.visible_nodes {
+        if !small_graph && local_node_obstacles >= LARGE_GRAPH_NODE_OCCUPANCY_BUDGET {
+            break;
+        }
+        let Some(position) = context.scene.node_position(node_index) else {
+            continue;
+        };
+        let center = context.transform.world_to_logical(position);
+        if !center.x.is_finite() || !center.y.is_finite() {
+            continue;
+        }
+        if !small_graph
+            && !focus_anchors
+                .iter()
+                .any(|&anchor| point_within_radius(center, anchor, FOCUS_OCCUPANCY_RADIUS))
+        {
+            continue;
+        }
+        occupied.insert(ScreenRect {
+            min_x: center.x - node_reserve,
+            min_y: center.y - node_reserve,
+            max_x: center.x + node_reserve,
+            max_y: center.y + node_reserve,
+        });
+        if !small_graph {
+            local_node_obstacles += 1;
+        }
+    }
+    if let Some(drag) = context.drag {
+        for &node_index in &drag.moving_nodes {
+            let Some(node) = context.scene.snapshot().nodes.get(node_index as usize) else {
+                continue;
+            };
+            if !super::layer_view_allows_node(node.layers, context.projection.config().layers) {
+                continue;
+            }
+            let Some(position) = context.scene.node_position(node_index) else {
+                continue;
+            };
+            let moved = WorldPoint::new(
+                position.x + drag.delta_world.x,
+                position.y + drag.delta_world.y,
+            );
+            let center = context.transform.world_to_logical(moved);
+            if !center.x.is_finite() || !center.y.is_finite() {
+                continue;
+            }
+            occupied.insert(ScreenRect {
+                min_x: center.x - node_reserve,
+                min_y: center.y - node_reserve,
+                max_x: center.x + node_reserve,
+                max_y: center.y + node_reserve,
+            });
+        }
+    }
+    let snapshot = context.scene.snapshot();
+    let arrow_links = if small_graph {
+        (0..snapshot.links.len() as LinkIndex).collect::<Vec<_>>()
+    } else {
+        focus_links.to_vec()
+    };
+    for link_index in arrow_links {
+        let Some(link) = snapshot.links.get(link_index as usize) else {
+            continue;
+        };
+        if link.direction != topo_core::Direction::Forward {
+            continue;
+        }
+        let Some(geometry) = context.scene.link_geometry(link_index) else {
+            continue;
+        };
+        let segments = if let Some(runs) = context
+            .prepared_drag_links
+            .and_then(|prepared| prepared.runs_for(link_index))
+        {
+            segments_from_runs(runs)
+        } else {
+            if !link_draw_visible(context.scene, context.projection, link_index) {
+                continue;
+            }
+            clipped_logical_segments(
+                &geometry.points,
+                context.transform,
+                context.frame.width(),
+                context.frame.height(),
+                false,
+            )
+        };
+        let Some(anchor) = point_along_segments(&segments, LINK_ARROW_FRACTION) else {
+            continue;
+        };
+        occupied.insert(ScreenRect {
+            min_x: f64::from(anchor.x) - LINK_ARROW_CLEARANCE,
+            min_y: f64::from(anchor.y) - LINK_ARROW_CLEARANCE,
+            max_x: f64::from(anchor.x) + LINK_ARROW_CLEARANCE,
+            max_y: f64::from(anchor.y) + LINK_ARROW_CLEARANCE,
+        });
+    }
+    occupied
+}
+
+fn annotation_focus_anchors(
+    context: &AnnotationContext<'_>,
+    focus_nodes: &[NodeIndex],
+    focus_links: &[LinkIndex],
+) -> Vec<Point> {
+    let mut anchors = Vec::new();
+    for &node_index in focus_nodes {
+        let Some(position) = context.scene.node_position(node_index) else {
+            continue;
+        };
+        let center = context.transform.world_to_logical(position);
+        if center.x.is_finite() && center.y.is_finite() {
+            anchors.push(Point::new(center.x as f32, center.y as f32));
+        }
+    }
+    for &link_index in focus_links {
+        let Some(geometry) = context.scene.link_geometry(link_index) else {
+            continue;
+        };
+        let segments = if let Some(runs) = context
+            .prepared_drag_links
+            .and_then(|prepared| prepared.runs_for(link_index))
+        {
+            segments_from_runs(runs)
+        } else {
+            if !link_draw_visible(context.scene, context.projection, link_index) {
+                continue;
+            }
+            clipped_logical_segments(
+                &geometry.points,
+                context.transform,
+                context.frame.width(),
+                context.frame.height(),
+                false,
+            )
+        };
+        for fraction in [0.28, 0.5, 0.72] {
+            if let Some(anchor) = segment_anchor_along(&segments, fraction) {
+                anchors.push(anchor.point);
+            }
+        }
+    }
+    anchors
+}
+
+fn point_within_radius(left: topo_render::LogicalPoint, right: Point, radius: f64) -> bool {
+    let delta_x = left.x - f64::from(right.x);
+    let delta_y = left.y - f64::from(right.y);
+    delta_x * delta_x + delta_y * delta_y <= radius * radius
+}
+
+fn draw_node_annotations(
+    context: &mut AnnotationContext<'_>,
+    corpus_enabled: bool,
+    phase: NodeAnnotationPhase,
+    focus: &[NodeIndex],
+    occupied: &mut OccupiedRects,
+    placed: &mut Vec<PlacedNodeAnnotation>,
+) {
+    let datacom = context.scene.datacom();
+    let mut candidates = Vec::<(NodeIndex, Vec<AnnotationRow>)>::new();
+
+    for &node_index in focus {
+        if !node_annotation_allowed(context, node_index, true) {
+            continue;
+        }
+        let Some(rows) = node_annotation_rows_for_phase(datacom, node_index, phase) else {
+            continue;
+        };
+        candidates.push((node_index, rows));
+    }
+
+    if corpus_enabled && context.incident.is_none() {
+        let focus_set = focus.iter().copied().collect::<HashSet<_>>();
+        let mut corpus_candidates = Vec::new();
+        for &node_index in context.visible_nodes {
+            if focus_set.contains(&node_index)
+                || !node_annotation_allowed(context, node_index, false)
+            {
+                continue;
+            }
+            let Some(rows) = node_annotation_rows_for_phase(datacom, node_index, phase) else {
+                continue;
+            };
+            corpus_candidates.push((node_index, rows));
+        }
+        let snapshot = context.scene.snapshot();
+        corpus_candidates.sort_by(|left, right| {
+            snapshot.nodes[left.0 as usize]
+                .id
+                .cmp(&snapshot.nodes[right.0 as usize].id)
+        });
+        candidates.extend(corpus_candidates);
+    }
+
+    let limit = if corpus_enabled {
+        match phase {
+            NodeAnnotationPhase::Redundancy => MAX_CORPUS_NODE_ANNOTATIONS,
+            NodeAnnotationPhase::Role => MAX_CORPUS_ROLE_ANNOTATIONS,
+        }
+    } else {
+        MAX_FOCUS_NODE_ANNOTATIONS
+    };
+    for (node_index, rows) in candidates.into_iter().take(limit) {
+        if let Some(annotation) = draw_node_annotation(context, node_index, &rows, occupied) {
+            placed.push(annotation);
+        }
+    }
+}
+
+fn node_annotation_rows_for_phase(
+    datacom: &Datacom,
+    node_index: NodeIndex,
+    phase: NodeAnnotationPhase,
+) -> Option<Vec<AnnotationRow>> {
+    let rows = node_annotation_rows(datacom, node_index)?;
+    let filtered = rows
+        .into_iter()
+        .filter(|row| match phase {
+            NodeAnnotationPhase::Redundancy => row.tone != AnnotationTone::Role,
+            NodeAnnotationPhase::Role => row.tone == AnnotationTone::Role,
+        })
+        .collect::<Vec<_>>();
+    (!filtered.is_empty()).then_some(filtered)
+}
+
+fn focused_node_indices(context: &AnnotationContext<'_>) -> Vec<NodeIndex> {
+    let mut indices = Vec::with_capacity(MAX_FOCUS_NODE_ANNOTATIONS);
+    let mut seen = HashSet::with_capacity(MAX_FOCUS_NODE_ANNOTATIONS);
+    if let Hover::Node { id } = context.hover {
+        push_focused_node_index(context.scene, id, &mut indices, &mut seen);
+    }
+    let selection_scan_limit = MAX_FOCUS_NODE_ANNOTATIONS + 1;
+    match context.selection {
+        Selection::Node { id } => {
+            push_focused_node_index(context.scene, id, &mut indices, &mut seen);
+        }
+        Selection::Nodes { ids: selected } => {
+            for id in selected.iter().take(selection_scan_limit) {
+                if indices.len() >= MAX_FOCUS_NODE_ANNOTATIONS {
+                    break;
+                }
+                push_focused_node_index(context.scene, id, &mut indices, &mut seen);
+            }
+        }
+        Selection::Group { member_ids, .. } => {
+            for id in member_ids.iter().take(selection_scan_limit) {
+                if indices.len() >= MAX_FOCUS_NODE_ANNOTATIONS {
+                    break;
+                }
+                push_focused_node_index(context.scene, id, &mut indices, &mut seen);
+            }
+        }
+        Selection::Aggregate { member_ids, .. } => {
+            for id in member_ids.iter().take(selection_scan_limit) {
+                if indices.len() >= MAX_FOCUS_NODE_ANNOTATIONS {
+                    break;
+                }
+                push_focused_node_index(context.scene, id, &mut indices, &mut seen);
+            }
+        }
+        Selection::None | Selection::Link { .. } | Selection::Port { .. } => {}
+    }
+    indices
+}
+
+fn push_focused_node_index(
+    scene: &Scene,
+    id: &str,
+    indices: &mut Vec<NodeIndex>,
+    seen: &mut HashSet<NodeIndex>,
+) {
+    if indices.len() >= MAX_FOCUS_NODE_ANNOTATIONS {
+        return;
+    }
+    let Some(index) = scene.node_index(id) else {
+        return;
+    };
+    if seen.insert(index) {
+        indices.push(index);
+    }
+}
+
+fn focused_link_indices(context: &AnnotationContext<'_>) -> Vec<LinkIndex> {
+    let mut indices = Vec::with_capacity(2);
+    for id in [
+        match context.selection {
+            Selection::Link { id } => Some(id.as_str()),
+            _ => None,
+        },
+        match context.hover {
+            Hover::Link { id } => Some(id.as_str()),
+            _ => None,
+        },
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let Some(index) = context.scene.link_index(id) else {
+            continue;
+        };
+        if !indices.contains(&index) {
+            indices.push(index);
+        }
+    }
+    indices
+}
+
+fn node_annotation_allowed(
+    context: &AnnotationContext<'_>,
+    node_index: NodeIndex,
+    focused: bool,
+) -> bool {
+    if context.drag.is_some()
+        || !context.projection.node_draw_visible(node_index)
+        || !focused && context.simplify_gesture
+    {
+        return false;
+    }
+    let Some(incident) = context.incident else {
+        return true;
+    };
+    let Some(node) = context.scene.snapshot().nodes.get(node_index as usize) else {
+        return false;
+    };
+    node.layers.bits() & incident.layers.bits() != 0
+        && incident.affected_nodes.contains(&node_index)
+}
+
+fn draw_node_annotation(
+    context: &mut AnnotationContext<'_>,
+    node_index: NodeIndex,
+    rows: &[AnnotationRow],
+    occupied: &mut OccupiedRects,
+) -> Option<PlacedNodeAnnotation> {
+    if rows.is_empty() {
+        return None;
+    }
+    let position = context.scene.node_position(node_index)?;
+    let anchor = context.transform.world_to_logical(position);
+    let anchor = Point::new(anchor.x as f32, anchor.y as f32);
+    let style = super::NodeRenderStyle::from_zoom(context.transform.camera.zoom);
+    let node_reserve = match context.projection.detail_level() {
+        DetailLevel::Inspection => style.radius + 12.0,
+        _ => style.radius + 8.0,
+    };
+    let row_widths = rows
+        .iter()
+        .map(|row| annotation_badge_width(&row.text, NODE_ANNOTATION_FONT_SIZE))
+        .collect::<Vec<_>>();
+    let width = row_widths.iter().copied().fold(0.0_f64, f64::max);
+    let height =
+        rows.len() as f64 * NODE_ROW_HEIGHT + rows.len().saturating_sub(1) as f64 * ROW_GAP;
+    let canvas_bounds = canvas_bounds(context.frame);
+    let preferred =
+        preferred_group_bounds(context.groups, context.transform, anchor, canvas_bounds);
+    let label_rect = context
+        .label_placements
+        .iter()
+        .find(|placement| placement.node_index == node_index)
+        .map(|placement| placement.rect);
+    let rect = choose_node_annotation_rect(
+        anchor,
+        width,
+        height,
+        f64::from(node_reserve),
+        label_rect,
+        preferred,
+        canvas_bounds,
+        occupied,
+    )?;
+
+    let node_id = context.scene.snapshot().nodes[node_index as usize]
+        .id
+        .as_str();
+    let selected = matches!(
+        context.selection,
+        Selection::Node { id } if id.as_str() == node_id
+    ) || matches!(
+        context.selection,
+        Selection::Nodes { ids } if ids.iter().any(|id| id == node_id)
+    );
+    let hovered = matches!(
+        context.hover,
+        Hover::Node { id } if id.as_str() == node_id
+    );
+
+    for (row_index, (row, row_width)) in rows.iter().zip(row_widths).enumerate() {
+        let row_rect = node_annotation_row_rect(rect, row_width, row_index);
+        let (fill, border, text_color) = annotation_palette(row.tone, selected, hovered);
+        draw_badge(
+            &mut *context.frame,
+            row_rect,
+            &row.text,
+            NODE_ANNOTATION_FONT_SIZE,
+            fill,
+            border,
+            text_color,
+            if selected { 1.2 } else { 0.85 },
+        );
+    }
+    occupied.insert(rect);
+    Some(PlacedNodeAnnotation {
+        node_index,
+        texts: rows.iter().map(|row| row.text.clone()).collect(),
+        rect,
+    })
+}
+
+fn node_annotation_row_rect(rect: ScreenRect, row_width: f64, row_index: usize) -> ScreenRect {
+    let row_min_x = (rect.min_x + rect.max_x - row_width) * 0.5;
+    let row_min_y = rect.min_y + row_index as f64 * (NODE_ROW_HEIGHT + ROW_GAP);
+    ScreenRect {
+        min_x: row_min_x,
+        min_y: row_min_y,
+        max_x: row_min_x + row_width,
+        max_y: row_min_y + NODE_ROW_HEIGHT,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn choose_node_annotation_rect(
+    anchor: Point,
+    width: f64,
+    height: f64,
+    node_reserve: f64,
+    label_rect: Option<ScreenRect>,
+    preferred_bounds: Option<ScreenRect>,
+    canvas_bounds: ScreenRect,
+    occupied: &OccupiedRects,
+) -> Option<ScreenRect> {
+    if let Some(label) = label_rect {
+        let centered_x = (label.min_x + label.max_x) * 0.5 - width * 0.5;
+        let centered_y = (label.min_y + label.max_y) * 0.5 - height * 0.5;
+        let candidates = [
+            ScreenRect {
+                min_x: centered_x,
+                min_y: label.min_y - NODE_LABEL_GAP - height,
+                max_x: centered_x + width,
+                max_y: label.min_y - NODE_LABEL_GAP,
+            },
+            ScreenRect {
+                min_x: centered_x,
+                min_y: label.max_y + NODE_LABEL_GAP,
+                max_x: centered_x + width,
+                max_y: label.max_y + NODE_LABEL_GAP + height,
+            },
+            ScreenRect {
+                min_x: label.min_x,
+                min_y: label.min_y - NODE_LABEL_GAP - height,
+                max_x: label.min_x + width,
+                max_y: label.min_y - NODE_LABEL_GAP,
+            },
+            ScreenRect {
+                min_x: label.min_x,
+                min_y: label.max_y + NODE_LABEL_GAP,
+                max_x: label.min_x + width,
+                max_y: label.max_y + NODE_LABEL_GAP + height,
+            },
+            ScreenRect {
+                min_x: label.min_x - NODE_LABEL_GAP - width,
+                min_y: centered_y,
+                max_x: label.min_x - NODE_LABEL_GAP,
+                max_y: centered_y + height,
+            },
+            ScreenRect {
+                min_x: label.max_x + NODE_LABEL_GAP,
+                min_y: centered_y,
+                max_x: label.max_x + NODE_LABEL_GAP + width,
+                max_y: centered_y + height,
+            },
+        ];
+        let mut allowed_scopes = Vec::new();
+        if let Some(preferred) = preferred_bounds {
+            allowed_scopes.push(preferred);
+        }
+        allowed_scopes.push(canvas_bounds);
+        for allowed in allowed_scopes {
+            for candidate in candidates {
+                if allowed.contains_rect(candidate)
+                    && !occupied.intersects(candidate, COLLISION_PADDING)
+                {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    choose_annotation_rect(
+        anchor,
+        width,
+        height,
+        node_reserve,
+        preferred_bounds,
+        canvas_bounds,
+        occupied,
+    )
+}
+
+fn preferred_group_bounds(
+    groups: &[GroupBox],
+    transform: ViewTransform,
+    anchor: Point,
+    canvas_bounds: ScreenRect,
+) -> Option<ScreenRect> {
+    groups
+        .iter()
+        .filter(|group| !group.member_ids.is_empty())
+        .filter_map(|group| group_screen_rect(group, transform, topo_core::Point::new(0.0, 0.0)))
+        .filter(|rect| rect.contains(anchor))
+        .filter_map(|rect| rect.inset(5.0))
+        .filter_map(|rect| rect.intersection(canvas_bounds))
+        .min_by(|left, right| {
+            let left_area = (left.max_x - left.min_x) * (left.max_y - left.min_y);
+            let right_area = (right.max_x - right.min_x) * (right.max_y - right.min_y);
+            left_area.total_cmp(&right_area)
+        })
+}
+
+fn choose_annotation_rect(
+    anchor: Point,
+    width: f64,
+    height: f64,
+    node_reserve: f64,
+    preferred_bounds: Option<ScreenRect>,
+    canvas_bounds: ScreenRect,
+    occupied: &OccupiedRects,
+) -> Option<ScreenRect> {
+    let distance = node_reserve + NODE_ANNOTATION_GAP;
+    let anchor_x = f64::from(anchor.x);
+    let anchor_y = f64::from(anchor.y);
+    let candidates = [
+        centered_rect(anchor_x + distance, anchor_y - height * 0.5, width, height),
+        centered_rect(
+            anchor_x - distance - width,
+            anchor_y - height * 0.5,
+            width,
+            height,
+        ),
+        centered_rect(anchor_x - width * 0.5, anchor_y + distance, width, height),
+        centered_rect(
+            anchor_x - width * 0.5,
+            anchor_y - distance - height,
+            width,
+            height,
+        ),
+        centered_rect(anchor_x + distance, anchor_y + distance, width, height),
+        centered_rect(
+            anchor_x - distance - width,
+            anchor_y + distance,
+            width,
+            height,
+        ),
+        centered_rect(
+            anchor_x + distance,
+            anchor_y - distance - height,
+            width,
+            height,
+        ),
+        centered_rect(
+            anchor_x - distance - width,
+            anchor_y - distance - height,
+            width,
+            height,
+        ),
+    ];
+    let mut allowed_scopes = Vec::new();
+    if let Some(preferred) = preferred_bounds {
+        allowed_scopes.push(preferred);
+    }
+    allowed_scopes.push(canvas_bounds);
+    for allowed in allowed_scopes {
+        for candidate in candidates {
+            if allowed.contains_rect(candidate)
+                && !occupied.intersects(candidate, COLLISION_PADDING)
+            {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn centered_rect(min_x: f64, min_y: f64, width: f64, height: f64) -> ScreenRect {
+    ScreenRect {
+        min_x,
+        min_y,
+        max_x: min_x + width,
+        max_y: min_y + height,
+    }
+}
+
+fn draw_link_annotations(
+    context: &mut AnnotationContext<'_>,
+    corpus_enabled: bool,
+    occupied: &mut OccupiedRects,
+) -> Vec<PlacedLinkAnnotation> {
+    let candidates = link_candidates(context, corpus_enabled);
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let lanes = parallel_link_lanes(context.scene, &candidates);
+    let canvas_bounds = canvas_bounds(context.frame);
+    let mut drawn = 0;
+    let mut drawn_summaries = Vec::<(String, Point)>::new();
+    let mut seen_pairs = HashSet::<(NodeIndex, NodeIndex, String)>::new();
+    let mut placed_annotations = Vec::new();
+
+    for (candidate, lane) in candidates.into_iter().zip(lanes) {
+        if drawn >= MAX_LINK_ANNOTATIONS {
+            break;
+        }
+        let Some(geometry) = context.scene.link_geometry(candidate.link_index) else {
+            continue;
+        };
+        let Some(link) = context
+            .scene
+            .snapshot()
+            .links
+            .get(candidate.link_index as usize)
+        else {
+            continue;
+        };
+        if let Some(incident) = context.incident {
+            if !incident.layers.contains(link.layer)
+                || !incident.affected_links.contains(&candidate.link_index)
+            {
+                continue;
+            }
+        }
+
+        let moving_runs = context
+            .prepared_drag_links
+            .and_then(|prepared| prepared.runs_for(candidate.link_index));
+        let segments = if let Some(runs) = moving_runs {
+            segments_from_runs(runs)
+        } else {
+            if !link_draw_visible(context.scene, context.projection, candidate.link_index) {
+                continue;
+            }
+            clipped_logical_segments(
+                &geometry.points,
+                context.transform,
+                context.frame.width(),
+                context.frame.height(),
+                false,
+            )
+        };
+        if segments.is_empty() {
+            continue;
+        }
+
+        let pair = (
+            geometry.source_node.min(geometry.target_node),
+            geometry.source_node.max(geometry.target_node),
+            candidate.spec.text.clone(),
+        );
+        if !candidate.selected && seen_pairs.contains(&pair) {
+            continue;
+        }
+        seen_pairs.insert(pair);
+
+        let width = annotation_badge_width(&candidate.spec.text, LINK_ANNOTATION_FONT_SIZE);
+        let mut placed = None;
+        let orientation = segment_path_orientation(&segments);
+        for offset in link_annotation_offsets(lane) {
+            for fraction in LINK_ANCHOR_FRACTIONS {
+                let Some(segment_anchor) = segment_anchor_along(&segments, fraction) else {
+                    continue;
+                };
+                let normal_offset = offset * orientation;
+                let anchor = Point::new(
+                    (f64::from(segment_anchor.point.x) + segment_anchor.normal_x * normal_offset)
+                        as f32,
+                    (f64::from(segment_anchor.point.y) + segment_anchor.normal_y * normal_offset)
+                        as f32,
+                );
+                let rect = centered_rect(
+                    f64::from(anchor.x) - width * 0.5,
+                    f64::from(anchor.y) - LINK_HEIGHT * 0.5,
+                    width,
+                    LINK_HEIGHT,
+                );
+                if !canvas_bounds.contains_rect(rect)
+                    || occupied.intersects(rect, COLLISION_PADDING)
+                    || drawn_summaries.iter().any(|(existing, existing_anchor)| {
+                        existing == &candidate.spec.text
+                            && f64::from(existing_anchor.x - anchor.x)
+                                .hypot(f64::from(existing_anchor.y - anchor.y))
+                                < 64.0
+                    })
+                {
+                    continue;
+                }
+                placed = Some((anchor, rect));
+                break;
+            }
+            if placed.is_some() {
+                break;
+            }
+        }
+        let Some((anchor, rect)) = placed else {
+            continue;
+        };
+        let (fill, border, text_color) = link_badge_palette(candidate.selected, candidate.hovered);
+        draw_badge(
+            &mut *context.frame,
+            rect,
+            &candidate.spec.text,
+            LINK_ANNOTATION_FONT_SIZE,
+            fill,
+            border,
+            text_color,
+            if candidate.selected { 1.2 } else { 0.85 },
+        );
+        occupied.insert(rect);
+        drawn_summaries.push((candidate.spec.text.clone(), anchor));
+        placed_annotations.push(PlacedLinkAnnotation {
+            link_index: candidate.link_index,
+            text: candidate.spec.text.clone(),
+            rect,
+        });
+        drawn += 1;
+    }
+    placed_annotations
+}
+
+fn parallel_link_lanes(scene: &Scene, candidates: &[LinkCandidate]) -> Vec<ParallelLinkLane> {
+    let endpoint_pairs = candidates
+        .iter()
+        .map(|candidate| link_endpoint_pair(scene, candidate.link_index))
+        .collect::<Vec<_>>();
+    candidates
+        .iter()
+        .enumerate()
+        .map(|(candidate_index, _)| {
+            let Some(pair) = endpoint_pairs[candidate_index] else {
+                return ParallelLinkLane {
+                    ordinal: 0,
+                    count: 1,
+                };
+            };
+            let mut peers = endpoint_pairs
+                .iter()
+                .enumerate()
+                .filter_map(|(peer_index, peer_pair)| {
+                    (*peer_pair == Some(pair)).then_some(peer_index)
+                })
+                .collect::<Vec<_>>();
+            peers.sort_by(|&left, &right| {
+                let left_link = &scene.snapshot().links[candidates[left].link_index as usize];
+                let right_link = &scene.snapshot().links[candidates[right].link_index as usize];
+                left_link.id.cmp(&right_link.id).then_with(|| {
+                    candidates[left]
+                        .link_index
+                        .cmp(&candidates[right].link_index)
+                })
+            });
+            let ordinal = peers
+                .iter()
+                .position(|&peer_index| peer_index == candidate_index)
+                .unwrap_or(0);
+            ParallelLinkLane {
+                ordinal,
+                count: peers.len(),
+            }
+        })
+        .collect()
+}
+
+fn link_endpoint_pair(scene: &Scene, link_index: LinkIndex) -> Option<(NodeIndex, NodeIndex)> {
+    let geometry = scene.link_geometry(link_index)?;
+    Some((
+        geometry.source_node.min(geometry.target_node),
+        geometry.source_node.max(geometry.target_node),
+    ))
+}
+
+fn segment_path_orientation(segments: &[[Point; 2]]) -> f64 {
+    let Some(first) = segments.first() else {
+        return 1.0;
+    };
+    let Some(last) = segments.last() else {
+        return 1.0;
+    };
+    let start = first[0];
+    let end = last[1];
+    if end.x < start.x || (end.x == start.x && end.y < start.y) {
+        -1.0
+    } else {
+        1.0
+    }
+}
+
+fn link_annotation_offsets(lane: ParallelLinkLane) -> [f64; 5] {
+    if lane.count <= 1 {
+        return [0.0, -12.0, 12.0, -24.0, 24.0];
+    }
+    let centered = (lane.ordinal as f64 - (lane.count.saturating_sub(1) as f64) * 0.5)
+        * PARALLEL_LINK_LANE_SPACING;
+    let outward = if centered < 0.0 { -1.0 } else { 1.0 };
+    [
+        centered,
+        0.0,
+        centered + outward * PARALLEL_LINK_LANE_SPACING,
+        centered + outward * PARALLEL_LINK_LANE_SPACING * 2.0,
+        centered + outward * PARALLEL_LINK_LANE_SPACING * 3.0,
+    ]
+}
+
+fn link_candidates(context: &AnnotationContext<'_>, corpus_enabled: bool) -> Vec<LinkCandidate> {
+    let datacom = context.scene.datacom();
+    let selected_id = match context.selection {
+        Selection::Link { id } => Some(id.as_str()),
+        _ => None,
+    };
+    let hovered_id = match context.hover {
+        Hover::Link { id } => Some(id.as_str()),
+        _ => None,
+    };
+    let focus_ids = [selected_id, hovered_id];
+    let mut seen = HashSet::new();
+    let mut candidates = Vec::new();
+
+    for id in focus_ids.into_iter().flatten() {
+        let Some(link_index) = context.scene.link_index(id) else {
+            continue;
+        };
+        if !seen.insert(link_index) {
+            continue;
+        }
+        let selected = selected_id == Some(id);
+        let hovered = hovered_id == Some(id);
+        let Some(spec) = link_annotation_spec(datacom.link(link_index), selected) else {
+            continue;
+        };
+        candidates.push(LinkCandidate {
+            link_index,
+            selected,
+            hovered,
+            spec,
+        });
+    }
+
+    if corpus_enabled && context.transform.camera.zoom >= CORPUS_ANNOTATION_MIN_ZOOM {
+        if let Some(incident) = context.incident {
+            for &link_index in incident.affected_links.iter().take(64) {
+                if !seen.insert(link_index) {
+                    continue;
+                }
+                let Some(spec) = link_annotation_spec(datacom.link(link_index), false) else {
+                    continue;
+                };
+                candidates.push(LinkCandidate {
+                    link_index,
+                    selected: false,
+                    hovered: false,
+                    spec,
+                });
+            }
+        } else {
+            let snapshot = context.scene.snapshot();
+            if snapshot.links.len() <= SMALL_GRAPH_MAX_LINKS {
+                for link_index in 0..snapshot.links.len() as LinkIndex {
+                    if !seen.insert(link_index) {
+                        continue;
+                    }
+                    let Some(spec) = link_annotation_spec(datacom.link(link_index), false) else {
+                        continue;
+                    };
+                    candidates.push(LinkCandidate {
+                        link_index,
+                        selected: false,
+                        hovered: false,
+                        spec,
+                    });
+                }
+            }
+        }
+    }
+
+    let snapshot = context.scene.snapshot();
+    candidates.sort_by(|left, right| {
+        right
+            .selected
+            .cmp(&left.selected)
+            .then_with(|| right.hovered.cmp(&left.hovered))
+            .then_with(|| left.spec.priority.cmp(&right.spec.priority))
+            .then_with(|| {
+                snapshot.links[left.link_index as usize]
+                    .id
+                    .cmp(&snapshot.links[right.link_index as usize].id)
+            })
+    });
+    candidates
+}
+
+fn node_annotation_rows(datacom: &Datacom, node_index: NodeIndex) -> Option<Vec<AnnotationRow>> {
+    let facts = datacom.node(node_index)?;
+    let mut rows = Vec::new();
+    if let Some(role) = facts
+        .role
+        .as_deref()
+        .or_else(|| facts.roles.first().map(String::as_str))
+    {
+        let label = shorten_chars(&role_label(role), MAX_ROLE_CHARS);
+        if !label.is_empty() {
+            rows.push(AnnotationRow {
+                text: label,
+                tone: AnnotationTone::Role,
+            });
+        }
+    }
+
+    let vrrp_memberships = facts
+        .redundancy
+        .iter()
+        .filter(|membership| {
+            canonical_protocol(membership.protocol.as_deref().unwrap_or("")) == Some("vrrp")
+        })
+        .collect::<Vec<_>>();
+    let vrrp_contexts = vrrp_memberships
+        .iter()
+        .map(|membership| (membership.group_id.as_str(), membership.scope.as_deref()))
+        .collect::<HashSet<_>>();
+    let vrrp_conflict = vrrp_memberships
+        .iter()
+        .any(|membership| membership_group_ambiguous(datacom, membership));
+    let vrrp_multi_instance = !vrrp_conflict && vrrp_contexts.len() > 1;
+    let mut added_redundancy = 0;
+
+    if vrrp_conflict {
+        let text = if vrrp_contexts.len() == 1 {
+            format!(
+                "VRRP 待核 · {}",
+                vrrp_scope_label(
+                    vrrp_memberships
+                        .first()
+                        .expect("a VRRP conflict has at least one membership")
+                )
+            )
+        } else {
+            "VRRP 待核".to_owned()
+        };
+        rows.push(AnnotationRow {
+            text,
+            tone: AnnotationTone::Ambiguous,
+        });
+        added_redundancy += 1;
+    } else if vrrp_multi_instance {
+        rows.push(AnnotationRow {
+            text: "VRRP 多实例".to_owned(),
+            tone: AnnotationTone::Redundancy,
+        });
+        added_redundancy += 1;
+    }
+
+    for membership in &facts.redundancy {
+        if added_redundancy >= MAX_REDUNDANCY_ROWS_PER_NODE {
+            break;
+        }
+        let protocol = canonical_protocol(membership.protocol.as_deref().unwrap_or(""));
+        if protocol == Some("vrrp") && (vrrp_conflict || vrrp_multi_instance) {
+            continue;
+        }
+        let ambiguous = membership_group_ambiguous(datacom, membership);
+        let Some(text) = redundancy_annotation(protocol, membership, ambiguous) else {
+            continue;
+        };
+        if rows.iter().any(|existing| existing.text == text) {
+            continue;
+        }
+        rows.push(AnnotationRow {
+            tone: if ambiguous {
+                AnnotationTone::Ambiguous
+            } else {
+                AnnotationTone::Redundancy
+            },
+            text,
+        });
+        added_redundancy += 1;
+    }
+
+    (!rows.is_empty()).then_some(rows)
+}
+
+fn membership_group_ambiguous(datacom: &Datacom, membership: &Membership) -> bool {
+    datacom
+        .redundancy_group(&membership.group_id, membership.scope.as_deref())
+        .is_some_and(|group| group.ambiguous)
+}
+
+fn redundancy_annotation(
+    protocol: Option<&'static str>,
+    membership: &Membership,
+    ambiguous: bool,
+) -> Option<String> {
+    let mode = canonical_redundancy_mode(&membership.mode);
+    let state = canonical_redundancy_state(membership.state.as_deref().unwrap_or(""));
+    let control = canonical_control_role(membership.control_role.as_deref().unwrap_or(""));
+    let prefix = membership_protocol_prefix(protocol, membership);
+
+    if ambiguous {
+        return Some(match prefix {
+            Some(_) if protocol == Some("vrrp") => {
+                format!("VRRP 待核 · {}", vrrp_scope_label(membership))
+            }
+            Some(prefix) => format!("{prefix} 待核"),
+            None => "待核".to_owned(),
+        });
+    }
+
+    match protocol {
+        Some("hrp") => Some(hrp_annotation(mode, state, control)),
+        Some("vrrp") => Some(vrrp_annotation(mode, state, control, membership)),
+        Some("mlag") => Some(mlag_annotation(mode, control)),
+        _ => generic_redundancy_annotation(prefix, mode, state, control),
+    }
+}
+
+fn membership_protocol_prefix(
+    protocol: Option<&'static str>,
+    membership: &Membership,
+) -> Option<String> {
+    match protocol {
+        Some("hrp") => Some("HRP".to_owned()),
+        Some("vrrp") => Some("VRRP".to_owned()),
+        Some("mlag") => Some("M-LAG".to_owned()),
+        Some(value) => Some(protocol_label(value)),
+        None => membership
+            .protocol
+            .as_deref()
+            .map(protocol_label)
+            .filter(|value| !value.trim().is_empty()),
+    }
+}
+
+fn hrp_annotation(
+    mode: Option<&'static str>,
+    state: Option<&'static str>,
+    control: Option<&'static str>,
+) -> String {
+    if mode == Some("active_active") {
+        return "HRP 双活".to_owned();
+    }
+    match state {
+        Some("active") => "HRP 主".to_owned(),
+        Some("standby") => "HRP 备".to_owned(),
+        _ => match control {
+            Some("primary") => "HRP 主控".to_owned(),
+            Some("secondary") => "HRP 备控".to_owned(),
+            _ => match mode {
+                Some("active_standby") => "HRP 主备".to_owned(),
+                Some(value) if value != "unknown" => {
+                    format!("HRP {}", redundancy_mode_label(value))
+                }
+                _ => "HRP".to_owned(),
+            },
+        },
+    }
+}
+
+fn vrrp_annotation(
+    mode: Option<&'static str>,
+    state: Option<&'static str>,
+    control: Option<&'static str>,
+    membership: &Membership,
+) -> String {
+    let scope = vrrp_scope_label(membership);
+    if mode == Some("active_active") {
+        return format!("VRRP 双活 · {scope}");
+    }
+    match state {
+        Some("active") => format!("VRRP 主 · {scope}"),
+        Some("standby") => format!("VRRP 备 · {scope}"),
+        _ => match control {
+            Some("primary") => format!("VRRP 主控 · {scope}"),
+            Some("secondary") => format!("VRRP 备控 · {scope}"),
+            _ => match mode {
+                Some("active_standby") => format!("VRRP 主备 · {scope}"),
+                Some(value) if value != "unknown" => {
+                    format!("VRRP {} · {scope}", redundancy_mode_label(value))
+                }
+                _ => format!("VRRP · {scope}"),
+            },
+        },
+    }
+}
+
+fn mlag_annotation(mode: Option<&'static str>, control: Option<&'static str>) -> String {
+    match mode {
+        Some("active_active") => "M-LAG 双活".to_owned(),
+        Some(value) if value != "unknown" => {
+            format!("M-LAG {}", redundancy_mode_label(value))
+        }
+        _ => match control {
+            Some("primary") => "M-LAG 主控".to_owned(),
+            Some("secondary") => "M-LAG 备控".to_owned(),
+            _ => "M-LAG".to_owned(),
+        },
+    }
+}
+
+fn generic_redundancy_annotation(
+    prefix: Option<String>,
+    mode: Option<&'static str>,
+    state: Option<&'static str>,
+    control: Option<&'static str>,
+) -> Option<String> {
+    let suffix = if mode == Some("active_active") {
+        Some("双活".to_owned())
+    } else {
+        match (state, control, mode) {
+            (Some("active"), _, _) => Some("主".to_owned()),
+            (Some("standby"), _, _) => Some("备".to_owned()),
+            (_, Some("primary"), _) => Some("主控".to_owned()),
+            (_, Some("secondary"), _) => Some("备控".to_owned()),
+            (_, _, Some(mode @ ("active_standby" | "cluster" | "stack"))) => {
+                Some(redundancy_mode_label(mode))
+            }
+            (Some(value), _, _) => Some(redundancy_state_label(value)),
+            _ => None,
+        }
+    };
+    match (prefix, suffix) {
+        (Some(prefix), Some(suffix)) => Some(format!("{prefix} {suffix}")),
+        (Some(prefix), None) => Some(prefix),
+        (None, Some(suffix)) => Some(suffix),
+        (None, None) => None,
+    }
+}
+
+fn vrrp_scope_label(membership: &Membership) -> String {
+    let raw_scope = membership
+        .scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|scope| !scope.is_empty())
+        .unwrap_or(membership.group_id.as_str());
+    let lowered = raw_scope.to_ascii_lowercase();
+    let scope = if let Some(index) = lowered.find("vrid") {
+        raw_scope[index..]
+            .split(['·', '/', '|'])
+            .next()
+            .unwrap_or(&raw_scope[index..])
+            .trim()
+    } else {
+        raw_scope.rsplit('·').next().unwrap_or(raw_scope).trim()
+    };
+    shorten_chars(scope, MAX_SCOPE_CHARS)
+}
+
+fn link_annotation_spec(facts: Option<&LinkFacts>, selected: bool) -> Option<LinkAnnotationSpec> {
+    let facts = facts?;
+    let kind = canonical_link_kind(facts.kind.as_deref().unwrap_or(""));
+    let protocol = canonical_protocol(facts.protocol.as_deref().unwrap_or(""));
+    let plane = canonical_plane(facts.plane.as_deref().unwrap_or(""));
+    let protection = canonical_protection(facts.protection.as_deref().unwrap_or(""));
+
+    if kind == Some("heartbeat") {
+        return Some(LinkAnnotationSpec {
+            text: if protocol == Some("hrp") {
+                "HRP 心跳".to_owned()
+            } else {
+                "心跳".to_owned()
+            },
+            priority: 0,
+        });
+    }
+    if kind == Some("peer_link") {
+        return Some(LinkAnnotationSpec {
+            text: "Peer-Link".to_owned(),
+            priority: 1,
+        });
+    }
+    if kind == Some("keepalive") {
+        return Some(LinkAnnotationSpec {
+            text: "Keepalive".to_owned(),
+            priority: 2,
+        });
+    }
+    if let Some(vni) = facts.vni {
+        return Some(LinkAnnotationSpec {
+            text: if plane == Some("overlay") {
+                format!("Overlay · VNI {vni}")
+            } else {
+                format!("VNI {vni}")
+            },
+            priority: 3,
+        });
+    }
+    if kind == Some("stack") {
+        return Some(LinkAnnotationSpec {
+            text: "堆叠".to_owned(),
+            priority: 3,
+        });
+    }
+    if selected
+        && (facts.bundle_id.is_some()
+            || kind == Some("lag")
+            || protocol == Some("lacp")
+            || kind == Some("member") && protocol == Some("lacp"))
+    {
+        return Some(LinkAnnotationSpec {
+            text: "聚合".to_owned(),
+            priority: 4,
+        });
+    }
+    if selected {
+        if let Some(protection) = protection {
+            match protection {
+                "primary" => {
+                    return Some(LinkAnnotationSpec {
+                        text: "主用".to_owned(),
+                        priority: 5,
+                    });
+                }
+                "backup" => {
+                    return Some(LinkAnnotationSpec {
+                        text: "备用".to_owned(),
+                        priority: 5,
+                    });
+                }
+                _ => {}
+            }
+        }
+        if let Some(kind) = kind {
+            match kind {
+                "primary" => {
+                    return Some(LinkAnnotationSpec {
+                        text: "主用".to_owned(),
+                        priority: 5,
+                    });
+                }
+                "backup" => {
+                    return Some(LinkAnnotationSpec {
+                        text: "备用".to_owned(),
+                        priority: 5,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    if plane == Some("overlay") {
+        let explicit_protocol = facts
+            .protocol
+            .as_deref()
+            .map(protocol_label)
+            .filter(|value| !value.trim().is_empty());
+        return Some(LinkAnnotationSpec {
+            text: explicit_protocol.unwrap_or_else(|| "Overlay".to_owned()),
+            priority: 6,
+        });
+    }
+    if matches!(kind, Some("evpn" | "vxlan" | "vpn")) {
+        return Some(LinkAnnotationSpec {
+            text: match kind {
+                Some("evpn") => "EVPN".to_owned(),
+                Some("vxlan") => "VXLAN".to_owned(),
+                Some("vpn") => "VPN".to_owned(),
+                _ => unreachable!(),
+            },
+            priority: 6,
+        });
+    }
+    if kind == Some("tunnel") {
+        let protocol_label = facts
+            .protocol
+            .as_deref()
+            .map(protocol_label)
+            .filter(|value| !value.trim().is_empty());
+        if protocol_label.as_deref() == Some("CAPWAP") {
+            return Some(LinkAnnotationSpec {
+                text: "CAPWAP".to_owned(),
+                priority: 7,
+            });
+        }
+    }
+
+    if !selected {
+        return None;
+    }
+    let fallback = facts
+        .protocol
+        .as_deref()
+        .map(protocol_label)
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| facts.kind.as_deref().map(link_kind_label))
+        .or_else(|| facts.plane.as_deref().map(plane_label))
+        .or_else(|| facts.protection.as_deref().map(protection_label));
+    let fallback = shorten_chars(&fallback?, 18);
+    Some(LinkAnnotationSpec {
+        text: fallback,
+        priority: 8,
+    })
+}
+
+fn segments_from_runs(runs: &[Vec<Point>]) -> Vec<[Point; 2]> {
+    let mut segments = Vec::new();
+    for run in runs {
+        segments.extend(run.windows(2).map(|pair| [pair[0], pair[1]]));
+    }
+    segments
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SegmentAnchor {
+    point: Point,
+    normal_x: f64,
+    normal_y: f64,
+}
+
+fn segment_anchor_along(segments: &[[Point; 2]], fraction: f64) -> Option<SegmentAnchor> {
+    if segments.is_empty() || !fraction.is_finite() {
+        return None;
+    }
+    let total = segments
+        .iter()
+        .map(|[start, end]| f64::from(end.x - start.x).hypot(f64::from(end.y - start.y)))
+        .sum::<f64>();
+    if total <= 1.0e-6 {
+        return None;
+    }
+    let target = total * fraction.clamp(0.0, 1.0);
+    let mut travelled = 0.0;
+    let mut last_segment = None;
+    for [start, end] in segments {
+        let delta_x = f64::from(end.x - start.x);
+        let delta_y = f64::from(end.y - start.y);
+        let length = delta_x.hypot(delta_y);
+        if length <= f64::EPSILON {
+            continue;
+        }
+        last_segment = Some((*start, *end, delta_x, delta_y, length));
+        if travelled + length >= target {
+            let local = ((target - travelled) / length).clamp(0.0, 1.0);
+            return Some(segment_anchor(
+                Point::new(
+                    (f64::from(start.x) + delta_x * local) as f32,
+                    (f64::from(start.y) + delta_y * local) as f32,
+                ),
+                delta_x,
+                delta_y,
+                length,
+            ));
+        }
+        travelled += length;
+    }
+    last_segment
+        .map(|(_, end, delta_x, delta_y, length)| segment_anchor(end, delta_x, delta_y, length))
+}
+
+fn segment_anchor(point: Point, delta_x: f64, delta_y: f64, length: f64) -> SegmentAnchor {
+    SegmentAnchor {
+        point,
+        normal_x: -delta_y / length,
+        normal_y: delta_x / length,
+    }
+}
+
+fn point_along_segments(segments: &[[Point; 2]], fraction: f64) -> Option<Point> {
+    segment_anchor_along(segments, fraction).map(|anchor| anchor.point)
+}
+
+fn annotation_badge_width(text: &str, font_size: f32) -> f64 {
+    (annotation_text_width(text, font_size) + HORIZONTAL_PADDING * 2.0)
+        .ceil()
+        .max(24.0)
+}
+
+fn annotation_text_width(text: &str, font_size: f32) -> f64 {
+    text.chars()
+        .map(|character| annotation_character_width(character) * f64::from(font_size))
+        .sum()
+}
+
+fn annotation_character_width(character: char) -> f64 {
+    match character {
+        ' ' => SPACE_WIDTH_FACTOR,
+        '·' | '•' | '・' => SYMBOL_WIDTH_FACTOR,
+        'i' | 'I' | 'l' | '-' => NARROW_ASCII_WIDTH_FACTOR,
+        'm' | 'M' | 'w' | 'W' => WIDE_ASCII_WIDTH_FACTOR,
+        character if character.is_ascii() => ASCII_WIDTH_FACTOR,
+        _ => 1.0,
+    }
+}
+
+fn canvas_bounds(frame: &canvas::Frame<iced::Renderer>) -> ScreenRect {
+    ScreenRect {
+        min_x: CANVAS_MARGIN,
+        min_y: CANVAS_MARGIN,
+        max_x: f64::from(frame.width()) - CANVAS_MARGIN,
+        max_y: f64::from(frame.height()) - CANVAS_MARGIN,
+    }
+}
+
+fn annotation_palette(
+    tone: AnnotationTone,
+    selected: bool,
+    hovered: bool,
+) -> (Color, Color, Color) {
+    let (fill, border, text_color) = match tone {
+        AnnotationTone::Role => (
+            Color::from_rgba8(232, 242, 253, 247.0 / 255.0),
+            Color::from_rgba8(143, 180, 216, 230.0 / 255.0),
+            DATACOM_NAVY,
+        ),
+        AnnotationTone::Redundancy => (
+            Color::from_rgba8(255, 255, 255, 246.0 / 255.0),
+            Color::from_rgba8(166, 190, 215, 235.0 / 255.0),
+            Color::from_rgb8(31, 72, 111),
+        ),
+        AnnotationTone::Ambiguous => (
+            Color::from_rgba8(244, 246, 249, 248.0 / 255.0),
+            Color::from_rgba8(161, 173, 188, 235.0 / 255.0),
+            SECONDARY_INK,
+        ),
+    };
+    if selected {
+        (fill, SELECTED, SELECTED)
+    } else if hovered {
+        (fill, HOVERED, INK)
+    } else {
+        (fill, border, text_color)
+    }
+}
+
+fn link_badge_palette(selected: bool, hovered: bool) -> (Color, Color, Color) {
+    if selected {
+        (
+            Color::from_rgba8(232, 241, 255, 250.0 / 255.0),
+            SELECTED,
+            SELECTED,
+        )
+    } else if hovered {
+        (
+            Color::from_rgba8(248, 252, 255, 248.0 / 255.0),
+            HOVERED,
+            DATACOM_NAVY,
+        )
+    } else {
+        (
+            Color::from_rgba8(250, 252, 255, 246.0 / 255.0),
+            DATACOM_NODE_BORDER,
+            DATACOM_NAVY,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_badge(
+    frame: &mut canvas::Frame<iced::Renderer>,
+    rect: ScreenRect,
+    content: &str,
+    font_size: f32,
+    fill: Color,
+    border: Color,
+    text_color: Color,
+    border_width: f32,
+) {
+    let path = canvas::Path::rounded_rectangle(
+        Point::new(rect.min_x as f32, rect.min_y as f32),
+        Size::new(
+            (rect.max_x - rect.min_x) as f32,
+            (rect.max_y - rect.min_y) as f32,
+        ),
+        4.0.into(),
+    );
+    frame.fill(&path, fill);
+    frame.stroke(
+        &path,
+        canvas::Stroke::default()
+            .with_color(border)
+            .with_width(border_width),
+    );
+    let mut label = text(content, font_size, text_color);
+    label.position = badge_text_position(rect, content, font_size);
+    frame.fill_text(label);
+}
+
+fn badge_text_position(rect: ScreenRect, content: &str, font_size: f32) -> Point {
+    let content_width = annotation_text_width(content, font_size);
+    Point::new(
+        ((rect.min_x + rect.max_x - content_width) * 0.5) as f32,
+        (rect.min_y + 2.0) as f32,
+    )
+}
+
+fn shorten_chars(value: &str, limit: usize) -> String {
+    let trimmed = value.trim();
+    if trimmed.chars().count() <= limit {
+        return trimmed.to_owned();
+    }
+    if limit <= 1 {
+        return "…".to_owned();
+    }
+    let mut output = trimmed.chars().take(limit - 1).collect::<String>();
+    output.push('…');
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analysis::{IncidentDirection, IncidentSource};
+    use serde_json::json;
+    use topo_core::{LayerMask, Limits, Point as WorldPoint};
+    use topo_render::{Camera, ProjectionConfig, Viewport};
+
+    fn scene_from_json(value: serde_json::Value, positions: &[WorldPoint]) -> Scene {
+        let bytes = serde_json::to_vec(&value).expect("test graph serializes");
+        let package = topo_core::validate_bytes(&bytes, &Limits::default(), &|| false)
+            .expect("graph validates");
+        Scene::from_validated(&package, positions, &|| false).expect("scene builds")
+    }
+
+    fn row_texts(datacom: &Datacom, node_index: NodeIndex) -> Vec<String> {
+        node_annotation_rows(datacom, node_index)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| row.text)
+            .collect()
+    }
+
+    #[test]
+    fn node_annotations_distinguish_hrp_vrrp_and_mlag() {
+        let scene = scene_from_json(
+            json!({
+                "schema_version": "1.0",
+                "network_id": "datacom-node-annotations",
+                "name": "Datacom node annotations",
+                "nodes": [
+                    {
+                        "id": "hrp-primary",
+                        "name": "FW-1",
+                        "tier": "unknown",
+                        "status": "up",
+                        "layers": ["physical"],
+                        "extensions": {
+                            "cn.easytopo.datacom": {
+                                "device_type": "firewall",
+                                "role": "firewall",
+                                "redundancy": {
+                                    "group_id": "hrp-pair",
+                                    "scope": "branch-gateway",
+                                    "protocol": "HRP",
+                                    "mode": "active_standby",
+                                    "state": "active",
+                                    "control_role": "primary"
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "id": "hrp-standby",
+                        "name": "FW-2",
+                        "tier": "unknown",
+                        "status": "up",
+                        "layers": ["physical"],
+                        "extensions": {
+                            "cn.easytopo.datacom": {
+                                "device_type": "firewall",
+                                "role": "firewall",
+                                "redundancy": {
+                                    "group_id": "hrp-pair",
+                                    "scope": "branch-gateway",
+                                    "protocol": "HRP",
+                                    "mode": "active_standby",
+                                    "state": "standby",
+                                    "control_role": "secondary"
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "id": "vrrp-primary",
+                        "name": "R-1",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical"],
+                        "extensions": {
+                            "cn.easytopo.datacom": {
+                                "device_type": "router",
+                                "role": "core",
+                                "redundancy": {
+                                    "group_id": "vrrp-10",
+                                    "scope": "核心互联 IPv4 · VRID 10",
+                                    "protocol": "VRRP",
+                                    "mode": "active_standby",
+                                    "state": "active"
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "id": "vrrp-standby",
+                        "name": "R-2",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical"],
+                        "extensions": {
+                            "cn.easytopo.datacom": {
+                                "device_type": "router",
+                                "role": "core",
+                                "redundancy": {
+                                    "group_id": "vrrp-10",
+                                    "scope": "核心互联 IPv4 · VRID 10",
+                                    "protocol": "VRRP",
+                                    "mode": "active_standby",
+                                    "state": "standby"
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "id": "vrrp-multi",
+                        "name": "R-3",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical"],
+                        "extensions": {
+                            "cn.easytopo.datacom": {
+                                "device_type": "router",
+                                "role": "core",
+                                "redundancy": [
+                                    {
+                                        "group_id": "vrrp-10",
+                                        "scope": "办公 VLAN 10",
+                                        "protocol": "VRRP",
+                                        "mode": "active_standby",
+                                        "state": "active"
+                                    },
+                                    {
+                                        "group_id": "vrrp-20",
+                                        "scope": "办公 VLAN 20",
+                                        "protocol": "VRRP",
+                                        "mode": "active_standby",
+                                        "state": "standby"
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "id": "mlag-a",
+                        "name": "Leaf-1",
+                        "tier": "unknown",
+                        "status": "up",
+                        "layers": ["physical"],
+                        "extensions": {
+                            "cn.easytopo.datacom": {
+                                "device_type": "ce_switch",
+                                "role": "leaf",
+                                "redundancy": {
+                                    "group_id": "mlag-pair",
+                                    "scope": "server-leaf",
+                                    "protocol": "M-LAG",
+                                    "mode": "active_active",
+                                    "state": "active",
+                                    "control_role": "primary"
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "id": "mlag-b",
+                        "name": "Leaf-2",
+                        "tier": "unknown",
+                        "status": "up",
+                        "layers": ["physical"],
+                        "extensions": {
+                            "cn.easytopo.datacom": {
+                                "device_type": "ce_switch",
+                                "role": "leaf",
+                                "redundancy": {
+                                    "group_id": "mlag-pair",
+                                    "scope": "server-leaf",
+                                    "protocol": "M-LAG",
+                                    "mode": "active_active",
+                                    "state": "active",
+                                    "control_role": "secondary"
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "id": "vrrp-10-peer",
+                        "name": "R-4",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical"],
+                        "extensions": {
+                            "cn.easytopo.datacom": {
+                                "device_type": "router",
+                                "role": "core",
+                                "redundancy": {
+                                    "group_id": "vrrp-10",
+                                    "scope": "办公 VLAN 10",
+                                    "protocol": "VRRP",
+                                    "mode": "active_standby",
+                                    "state": "standby"
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "id": "vrrp-20-peer",
+                        "name": "R-5",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical"],
+                        "extensions": {
+                            "cn.easytopo.datacom": {
+                                "device_type": "router",
+                                "role": "core",
+                                "redundancy": {
+                                    "group_id": "vrrp-20",
+                                    "scope": "办公 VLAN 20",
+                                    "protocol": "VRRP",
+                                    "mode": "active_standby",
+                                    "state": "active"
+                                }
+                            }
+                        }
+                    }
+                ],
+                "ports": [],
+                "links": []
+            }),
+            &[
+                WorldPoint::new(0.0, 0.0),
+                WorldPoint::new(20.0, 0.0),
+                WorldPoint::new(40.0, 0.0),
+                WorldPoint::new(60.0, 0.0),
+                WorldPoint::new(80.0, 0.0),
+                WorldPoint::new(100.0, 0.0),
+                WorldPoint::new(120.0, 0.0),
+                WorldPoint::new(140.0, 0.0),
+                WorldPoint::new(160.0, 0.0),
+            ],
+        );
+        let datacom = scene.datacom();
+
+        assert!(row_texts(datacom, 0).contains(&"HRP 主".to_owned()));
+        assert!(row_texts(datacom, 1).contains(&"HRP 备".to_owned()));
+        assert!(row_texts(datacom, 2).contains(&"VRRP 主 · VRID 10".to_owned()));
+        assert!(row_texts(datacom, 3).contains(&"VRRP 备 · VRID 10".to_owned()));
+        let multi = row_texts(datacom, 4);
+        assert!(
+            multi.contains(&"VRRP 多实例".to_owned()),
+            "multi-instance VRRP rows: {multi:?}"
+        );
+        assert!(!multi
+            .iter()
+            .any(|row| row.contains("主 ·") || row.contains("备 ·")));
+        assert!(row_texts(datacom, 5).contains(&"M-LAG 双活".to_owned()));
+        assert!(row_texts(datacom, 6).contains(&"M-LAG 双活".to_owned()));
+    }
+
+    #[test]
+    fn active_active_precedes_forwarding_state_and_vrrp_scope_uses_vrid() {
+        assert_eq!(
+            hrp_annotation(Some("active_active"), Some("active"), Some("primary")),
+            "HRP 双活"
+        );
+        assert_eq!(
+            generic_redundancy_annotation(
+                Some("STP".to_owned()),
+                Some("active_active"),
+                Some("active"),
+                Some("primary"),
+            ),
+            Some("STP 双活".to_owned())
+        );
+
+        let mut membership = Membership {
+            group_id: "vrrp-10".to_owned(),
+            scope: Some("核心互联 IPv4 · VRID 10".to_owned()),
+            protocol: Some("VRRP".to_owned()),
+            mode: "active_standby".to_owned(),
+            state: Some("active".to_owned()),
+            control_role: None,
+        };
+        assert_eq!(vrrp_scope_label(&membership), "VRID 10");
+        assert_eq!(
+            vrrp_annotation(Some("active_standby"), Some("active"), None, &membership,),
+            "VRRP 主 · VRID 10"
+        );
+
+        membership.mode = "active_active".to_owned();
+        membership.state = Some("active".to_owned());
+        membership.control_role = Some("primary".to_owned());
+        assert_eq!(
+            vrrp_annotation(
+                Some("active_active"),
+                Some("active"),
+                Some("primary"),
+                &membership,
+            ),
+            "VRRP 双活 · VRID 10"
+        );
+    }
+
+    #[test]
+    fn ambiguous_and_undeclared_redundancy_never_invent_forwarding_roles() {
+        let scene = scene_from_json(
+            json!({
+                "schema_version": "1.0",
+                "network_id": "datacom-ambiguous",
+                "name": "Datacom ambiguous",
+                "nodes": [
+                    {
+                        "id": "a",
+                        "name": "A",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical"],
+                        "extensions": {
+                            "cn.easytopo.datacom": {
+                                "device_type": "router",
+                                "role": "core",
+                                "redundancy": {
+                                    "group_id": "ambiguous-vrrp",
+                                    "scope": "VLAN 10",
+                                    "protocol": "VRRP",
+                                    "mode": "active_standby",
+                                    "state": "active"
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "id": "b",
+                        "name": "B",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical"],
+                        "extensions": {
+                            "cn.easytopo.datacom": {
+                                "device_type": "router",
+                                "role": "core",
+                                "redundancy": {
+                                    "group_id": "ambiguous-vrrp",
+                                    "scope": "VLAN 10",
+                                    "protocol": "VRRP",
+                                    "mode": "active_standby",
+                                    "state": "active"
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "id": "c",
+                        "name": "C",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical"],
+                        "extensions": {
+                            "cn.easytopo.datacom": {
+                                "device_type": "router",
+                                "role": "core",
+                                "redundancy": {
+                                    "group_id": "no-state-vrrp",
+                                    "scope": "VLAN 20",
+                                    "protocol": "VRRP",
+                                    "mode": "active_standby"
+                                }
+                            }
+                        }
+                    }
+                ],
+                "ports": [],
+                "links": []
+            }),
+            &[
+                WorldPoint::new(0.0, 0.0),
+                WorldPoint::new(20.0, 0.0),
+                WorldPoint::new(40.0, 0.0),
+            ],
+        );
+
+        let ambiguous = row_texts(scene.datacom(), 0);
+        assert!(ambiguous.iter().any(|row| row.contains("待核")));
+        assert!(!ambiguous.iter().any(|row| row == "VRRP 主 · VLAN 10"));
+        let no_state = row_texts(scene.datacom(), 2);
+        assert!(no_state
+            .iter()
+            .any(|row| row.contains("待核") || row == "VRRP · VLAN 20"));
+        assert!(!no_state
+            .iter()
+            .any(|row| row == "VRRP 主 · VLAN 20" || row == "VRRP 备 · VLAN 20"));
+    }
+
+    #[test]
+    fn conflicting_vrrp_contexts_are_not_reported_as_multi_instance() {
+        let scene = scene_from_json(
+            json!({
+                "schema_version": "1.0",
+                "network_id": "datacom-vrrp-conflict-contexts",
+                "name": "Datacom VRRP conflict contexts",
+                "nodes": [
+                    {
+                        "id": "a",
+                        "name": "A",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical"],
+                        "extensions": {
+                            "cn.easytopo.datacom": {
+                                "role": "core",
+                                "redundancy": [
+                                    {
+                                        "group_id": "vrrp-10",
+                                        "scope": "VLAN 10",
+                                        "protocol": "VRRP",
+                                        "mode": "active_standby",
+                                        "state": "active"
+                                    },
+                                    {
+                                        "group_id": "vrrp-20",
+                                        "scope": "VLAN 20",
+                                        "protocol": "VRRP",
+                                        "mode": "active_standby",
+                                        "state": "active"
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "id": "b",
+                        "name": "B",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical"],
+                        "extensions": {
+                            "cn.easytopo.datacom": {
+                                "role": "core",
+                                "redundancy": {
+                                    "group_id": "vrrp-10",
+                                    "scope": "VLAN 10",
+                                    "protocol": "VRRP",
+                                    "mode": "active_standby",
+                                    "state": "active"
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "id": "c",
+                        "name": "C",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical"],
+                        "extensions": {
+                            "cn.easytopo.datacom": {
+                                "role": "core",
+                                "redundancy": {
+                                    "group_id": "vrrp-20",
+                                    "scope": "VLAN 20",
+                                    "protocol": "VRRP",
+                                    "mode": "active_standby",
+                                    "state": "active"
+                                }
+                            }
+                        }
+                    }
+                ],
+                "ports": [],
+                "links": []
+            }),
+            &[
+                WorldPoint::new(0.0, 0.0),
+                WorldPoint::new(30.0, 0.0),
+                WorldPoint::new(60.0, 0.0),
+            ],
+        );
+
+        let rows = row_texts(scene.datacom(), 0);
+        assert!(rows.contains(&"VRRP 待核".to_owned()), "rows: {rows:?}");
+        assert!(!rows.contains(&"VRRP 多实例".to_owned()), "rows: {rows:?}");
+        assert!(!rows
+            .iter()
+            .any(|row| row.contains("主 ·") || row.contains("备 ·")));
+    }
+
+    #[test]
+    fn link_annotations_cover_key_fabric_semantics() {
+        assert_eq!(
+            link_annotation_spec(
+                Some(&LinkFacts {
+                    kind: Some("heartbeat".to_owned()),
+                    protocol: Some("hrp".to_owned()),
+                    ..Default::default()
+                }),
+                false,
+            )
+            .map(|spec| spec.text),
+            Some("HRP 心跳".to_owned())
+        );
+        assert_eq!(
+            link_annotation_spec(
+                Some(&LinkFacts {
+                    kind: Some("peer_link".to_owned()),
+                    ..Default::default()
+                }),
+                false,
+            )
+            .map(|spec| spec.text),
+            Some("Peer-Link".to_owned())
+        );
+        assert_eq!(
+            link_annotation_spec(
+                Some(&LinkFacts {
+                    kind: Some("keepalive".to_owned()),
+                    ..Default::default()
+                }),
+                false,
+            )
+            .map(|spec| spec.text),
+            Some("Keepalive".to_owned())
+        );
+        assert_eq!(
+            link_annotation_spec(
+                Some(&LinkFacts {
+                    kind: Some("member".to_owned()),
+                    protocol: Some("lacp".to_owned()),
+                    bundle_id: Some("bundle-1".to_owned()),
+                    ..Default::default()
+                }),
+                false,
+            )
+            .map(|spec| spec.text),
+            None
+        );
+        assert_eq!(
+            link_annotation_spec(
+                Some(&LinkFacts {
+                    kind: Some("member".to_owned()),
+                    protocol: Some("lacp".to_owned()),
+                    bundle_id: Some("bundle-1".to_owned()),
+                    ..Default::default()
+                }),
+                true,
+            )
+            .map(|spec| spec.text),
+            Some("聚合".to_owned())
+        );
+        assert_eq!(
+            link_annotation_spec(
+                Some(&LinkFacts {
+                    kind: Some("vxlan".to_owned()),
+                    plane: Some("overlay".to_owned()),
+                    protocol: Some("BGP EVPN".to_owned()),
+                    vni: Some(10010),
+                    ..Default::default()
+                }),
+                false,
+            )
+            .map(|spec| spec.text),
+            Some("Overlay · VNI 10010".to_owned())
+        );
+        assert_eq!(
+            link_annotation_spec(
+                Some(&LinkFacts {
+                    protection: Some("backup".to_owned()),
+                    ..Default::default()
+                }),
+                false,
+            )
+            .map(|spec| spec.text),
+            None
+        );
+        assert_eq!(
+            link_annotation_spec(
+                Some(&LinkFacts {
+                    protection: Some("backup".to_owned()),
+                    ..Default::default()
+                }),
+                true,
+            )
+            .map(|spec| spec.text),
+            Some("备用".to_owned())
+        );
+    }
+
+    #[test]
+    fn link_anchor_follows_actual_polyline_segments() {
+        let segments = [
+            [Point::new(0.0, 0.0), Point::new(100.0, 0.0)],
+            [Point::new(100.0, 0.0), Point::new(100.0, 100.0)],
+        ];
+        let quarter = point_along_segments(&segments, 0.25).expect("quarter point");
+        let three_quarters = point_along_segments(&segments, 0.75).expect("three-quarter point");
+
+        assert!((quarter.x - 50.0).abs() < 1.0e-4);
+        assert!(quarter.y.abs() < 1.0e-4);
+        assert!((three_quarters.x - 100.0).abs() < 1.0e-4);
+        assert!((three_quarters.y - 50.0).abs() < 1.0e-4);
+    }
+
+    #[test]
+    fn annotation_placement_avoids_occupied_rect_and_clamps_inside_group() {
+        let anchor = Point::new(200.0, 150.0);
+        let canvas = ScreenRect {
+            min_x: 4.0,
+            min_y: 4.0,
+            max_x: 796.0,
+            max_y: 596.0,
+        };
+        let preferred = ScreenRect {
+            min_x: 60.0,
+            min_y: 60.0,
+            max_x: 560.0,
+            max_y: 400.0,
+        };
+        let mut occupied = OccupiedRects::default();
+        occupied.insert(ScreenRect {
+            min_x: 222.0,
+            min_y: 139.0,
+            max_x: 320.0,
+            max_y: 161.0,
+        });
+
+        let placed =
+            choose_annotation_rect(anchor, 96.0, 36.0, 18.0, Some(preferred), canvas, &occupied)
+                .expect("an unoccupied candidate exists");
+
+        assert!(preferred.contains_rect(placed));
+        assert!(!placed.intersects_padded(
+            ScreenRect {
+                min_x: 222.0,
+                min_y: 139.0,
+                max_x: 320.0,
+                max_y: 161.0,
+            },
+            COLLISION_PADDING,
+        ));
+    }
+
+    #[test]
+    fn large_selection_focus_is_bounded_hover_first_and_occupancy_is_local() {
+        let nodes = (0..40)
+            .map(|index| {
+                json!({
+                    "id": format!("n{index}"),
+                    "name": format!("N{index}"),
+                    "tier": "core",
+                    "status": "up",
+                    "layers": ["physical"]
+                })
+            })
+            .collect::<Vec<_>>();
+        let positions = (0..40)
+            .map(|index| {
+                if index == 0 {
+                    WorldPoint::new(0.0, 0.0)
+                } else if index <= 4 {
+                    WorldPoint::new(f64::from(index) * 80.0, 0.0)
+                } else {
+                    WorldPoint::new(2_000.0 + f64::from(index) * 10.0, 2_000.0)
+                }
+            })
+            .collect::<Vec<_>>();
+        let links = (0..65)
+            .map(|index| {
+                json!({
+                    "id": format!("l{index}"),
+                    "name": format!("L{index}"),
+                    "layer": "physical",
+                    "source_port": "p0",
+                    "target_port": "p1",
+                    "direction": "forward",
+                    "status": "up"
+                })
+            })
+            .collect::<Vec<_>>();
+        let scene = scene_from_json(
+            json!({
+                "schema_version": "1.0",
+                "network_id": "large-focus-occupancy",
+                "name": "Large focus occupancy",
+                "nodes": nodes,
+                "ports": [
+                    {"id": "p0", "node_id": "n0", "name": "P0", "status": "up"},
+                    {"id": "p1", "node_id": "n1", "name": "P1", "status": "up"}
+                ],
+                "links": links
+            }),
+            &positions,
+        );
+        let projection = Projection::new(
+            &scene,
+            Camera::new(WorldPoint::new(0.0, 0.0), 1.0).expect("camera builds"),
+            Viewport::new(800.0, 600.0, 1.0).expect("viewport builds"),
+            ProjectionConfig::default(),
+            &|| false,
+        )
+        .expect("projection builds");
+        let transform = ViewTransform::from_projection(&projection);
+        let visible_nodes = (0..scene.snapshot().nodes.len() as NodeIndex).collect::<Vec<_>>();
+        let selected_ids = (0..40).map(|index| format!("n{index}")).collect::<Vec<_>>();
+        let selection = Selection::Nodes {
+            ids: selected_ids.into(),
+        };
+        let hover = Hover::Node {
+            id: "n39".to_owned(),
+        };
+        let incident = IncidentAnalysis::compute(
+            &scene,
+            IncidentSource::Link("l0".to_owned()),
+            2,
+            IncidentDirection::Both,
+            LayerMask::from_bits(0b111),
+        )
+        .expect("incident analysis builds");
+        let renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.0.into());
+        let mut frame = canvas::Frame::new(&renderer, Size::new(800.0, 600.0));
+        let context = AnnotationContext {
+            frame: &mut frame,
+            scene: &scene,
+            projection: &projection,
+            transform,
+            groups: &[],
+            title_placements: &[],
+            label_placements: &[],
+            visible_nodes: &visible_nodes,
+            selection: &selection,
+            hover: &hover,
+            drag: None,
+            prepared_drag_links: None,
+            incident: Some(&incident),
+            simplify_gesture: false,
+            aggregate_view_active: false,
+        };
+        let focus = focused_node_indices(&context);
+        assert_eq!(focus.len(), MAX_FOCUS_NODE_ANNOTATIONS);
+        assert_eq!(
+            focus[0],
+            scene.node_index("n39").expect("hovered node exists")
+        );
+        let expected_selected = ["n0", "n1", "n2", "n3", "n4"]
+            .into_iter()
+            .map(|id| scene.node_index(id).expect("selected node exists"))
+            .collect::<Vec<_>>();
+        assert_eq!(&focus[1..], expected_selected.as_slice());
+        assert!(!annotations_need_occupied_rects(false, &[], &[]));
+        assert!(annotations_need_occupied_rects(false, &focus, &[]));
+
+        let focus_node = scene.node_index("n0").expect("focus node exists");
+        let occupied = base_occupied_rects(&context, false, &[focus_node], &[]);
+        let far_center = transform.world_to_logical(positions[39]);
+        assert!(!occupied
+            .rects
+            .iter()
+            .any(|rect| rect.contains(Point::new(far_center.x as f32, far_center.y as f32,))));
+        assert!(occupied.rects.len() < 12);
+        drop(context);
+
+        let focused_link = scene.link_index("l0").expect("focus link exists");
+        let link_selection = Selection::Link {
+            id: "l0".to_owned(),
+        };
+        let link_context = AnnotationContext {
+            frame: &mut frame,
+            scene: &scene,
+            projection: &projection,
+            transform,
+            groups: &[],
+            title_placements: &[],
+            label_placements: &[],
+            visible_nodes: &visible_nodes,
+            selection: &link_selection,
+            hover: &Hover::None,
+            drag: None,
+            prepared_drag_links: None,
+            incident: Some(&incident),
+            simplify_gesture: false,
+            aggregate_view_active: false,
+        };
+        let arrow_occupied = base_occupied_rects(&link_context, false, &[], &[focused_link]);
+        let arrow_rects = arrow_occupied
+            .rects
+            .iter()
+            .filter(|rect| {
+                ((rect.max_x - rect.min_x) - LINK_ARROW_CLEARANCE * 2.0).abs() < 1.0e-6
+                    && ((rect.max_y - rect.min_y) - LINK_ARROW_CLEARANCE * 2.0).abs() < 1.0e-6
+            })
+            .count();
+        assert_eq!(arrow_rects, 1);
+    }
+
+    #[test]
+    fn moving_incident_source_badge_reservation_tracks_excluded_member_delta() {
+        let scene = scene_from_json(
+            json!({
+                "schema_version": "1.0",
+                "network_id": "moving-incident-reservation",
+                "name": "Moving incident reservation",
+                "nodes": [
+                    {
+                        "id": "n0",
+                        "name": "N0",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical"]
+                    },
+                    {
+                        "id": "n1",
+                        "name": "N1",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical"]
+                    }
+                ],
+                "ports": [
+                    {"id": "p0", "node_id": "n0", "name": "P0", "status": "up"},
+                    {"id": "p1", "node_id": "n1", "name": "P1", "status": "up"}
+                ],
+                "links": [{
+                    "id": "l0",
+                    "name": "L0",
+                    "layer": "physical",
+                    "source_port": "p0",
+                    "target_port": "p1",
+                    "direction": "both",
+                    "status": "up"
+                }]
+            }),
+            &[WorldPoint::new(300.0, 300.0), WorldPoint::new(500.0, 300.0)],
+        );
+        let projection = Projection::new(
+            &scene,
+            Camera::new(WorldPoint::new(400.0, 300.0), 1.0).expect("camera builds"),
+            Viewport::new(800.0, 600.0, 1.0).expect("viewport builds"),
+            ProjectionConfig {
+                drag_excluded_nodes: vec!["n0".to_owned()],
+                ..ProjectionConfig::default()
+            },
+            &|| false,
+        )
+        .expect("projection builds");
+        let transform = ViewTransform::from_projection(&projection);
+        let incident = IncidentAnalysis::compute(
+            &scene,
+            IncidentSource::Node("n0".to_owned()),
+            2,
+            IncidentDirection::Both,
+            LayerMask::from_bits(0b111),
+        )
+        .expect("incident analysis builds");
+        let drag = DragOverlay {
+            group_id: None,
+            moving_nodes: vec![0],
+            moving_links: vec![0],
+            delta_world: WorldPoint::new(80.0, 20.0),
+        };
+        let renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.0.into());
+        let mut frame = canvas::Frame::new(&renderer, Size::new(800.0, 600.0));
+        let context = AnnotationContext {
+            frame: &mut frame,
+            scene: &scene,
+            projection: &projection,
+            transform,
+            groups: &[],
+            title_placements: &[],
+            label_placements: &[],
+            visible_nodes: &[],
+            selection: &Selection::None,
+            hover: &Hover::None,
+            drag: Some(&drag),
+            prepared_drag_links: None,
+            incident: Some(&incident),
+            simplify_gesture: false,
+            aggregate_view_active: false,
+        };
+        let occupied = base_occupied_rects(&context, true, &[], &[]);
+        let static_projection = Projection::new(
+            &scene,
+            projection.camera(),
+            projection.viewport(),
+            ProjectionConfig::default(),
+            &|| false,
+        )
+        .expect("static projection builds");
+        let static_source = incident_source_badge_rect(
+            &scene,
+            &static_projection,
+            ViewTransform::from_projection(&static_projection),
+            &incident,
+            800.0,
+            600.0,
+            None,
+        )
+        .expect("static source reservation exists");
+        let moved_source = incident_source_badge_rect(
+            &scene,
+            &projection,
+            transform,
+            &incident,
+            800.0,
+            600.0,
+            Some(&drag),
+        )
+        .expect("moving source reservation exists");
+        assert!(occupied.rects.contains(&moved_source));
+        assert!(!occupied.rects.contains(&static_source));
+        assert!((moved_source.min_x - static_source.min_x - 80.0).abs() < 1.0e-3);
+        assert!((moved_source.min_y - static_source.min_y - 20.0).abs() < 1.0e-3);
+    }
+
+    #[test]
+    fn annotation_badges_and_node_labels_leave_horizontal_text_padding() {
+        let badge_width = annotation_badge_width("CAPWAP", LINK_ANNOTATION_FONT_SIZE);
+        let badge_text_width = annotation_text_width("CAPWAP", LINK_ANNOTATION_FONT_SIZE);
+        assert!(badge_width - badge_text_width >= HORIZONTAL_PADDING * 2.0 - f64::EPSILON);
+        assert!(HORIZONTAL_PADDING >= 8.0);
+
+        let vni_text = "Overlay · VNI 10010";
+        let compact_vni_width = annotation_badge_width(vni_text, LINK_ANNOTATION_FONT_SIZE);
+        let legacy_vni_width = (vni_text
+            .chars()
+            .map(|character| {
+                if character.is_ascii() {
+                    f64::from(LINK_ANNOTATION_FONT_SIZE) * 0.68
+                } else {
+                    f64::from(LINK_ANNOTATION_FONT_SIZE)
+                }
+            })
+            .sum::<f64>()
+            + HORIZONTAL_PADDING * 2.0)
+            .ceil();
+        assert!(compact_vni_width + 24.0 <= legacy_vni_width);
+
+        let badge_rect = ScreenRect {
+            min_x: 120.0,
+            min_y: 80.0,
+            max_x: 120.0 + compact_vni_width,
+            max_y: 98.0,
+        };
+        let text_position = badge_text_position(badge_rect, vni_text, LINK_ANNOTATION_FONT_SIZE);
+        let rendered_center = f64::from(text_position.x)
+            + annotation_text_width(vni_text, LINK_ANNOTATION_FONT_SIZE) * 0.5;
+        let badge_center = (badge_rect.min_x + badge_rect.max_x) * 0.5;
+        assert!(f64::from(text_position.x) >= badge_rect.min_x + HORIZONTAL_PADDING);
+        assert!((rendered_center - badge_center).abs() < 1.0e-4);
+
+        let label_text_width = super::super::label_text_width("接入 S-01", 12.0);
+        let label_text_estimate =
+            2.0 * 12.0 + 5.0 * 12.0 * f64::from(super::super::LABEL_ASCII_WIDTH_FACTOR);
+        assert!(
+            f64::from(label_text_width) - label_text_estimate
+                >= f64::from(super::super::LABEL_HORIZONTAL_PADDING) * 2.0 - 1.0e-4
+        );
+    }
+
+    #[test]
+    fn node_annotations_center_on_the_name_axis_and_keep_role_pills_compact() {
+        let canvas = ScreenRect {
+            min_x: 4.0,
+            min_y: 4.0,
+            max_x: 796.0,
+            max_y: 596.0,
+        };
+        let label = ScreenRect {
+            min_x: 240.0,
+            min_y: 260.0,
+            max_x: 326.8,
+            max_y: 279.0,
+        };
+        let anchor = Point::new(280.0, 360.0);
+        let mut occupied = OccupiedRects::default();
+        occupied.insert(label);
+
+        let redundancy_width =
+            annotation_badge_width("VRRP 主 · VRID 10", NODE_ANNOTATION_FONT_SIZE);
+        let role_width = annotation_badge_width("P", NODE_ANNOTATION_FONT_SIZE);
+        assert!(role_width < redundancy_width);
+        let redundancy = choose_node_annotation_rect(
+            anchor,
+            redundancy_width,
+            NODE_ROW_HEIGHT,
+            22.0,
+            Some(label),
+            None,
+            canvas,
+            &occupied,
+        )
+        .expect("redundancy annotation fits directly above the name");
+        let label_center = (label.min_x + label.max_x) * 0.5;
+        assert!(((redundancy.min_x + redundancy.max_x) * 0.5 - label_center).abs() < 1.0e-6);
+        assert_eq!(redundancy.max_y, label.min_y - NODE_LABEL_GAP);
+        occupied.insert(redundancy);
+
+        let role = choose_node_annotation_rect(
+            anchor,
+            role_width,
+            NODE_ROW_HEIGHT,
+            22.0,
+            Some(label),
+            None,
+            canvas,
+            &occupied,
+        )
+        .expect("role annotation moves below the name when the upper slot is used");
+        let role_row = node_annotation_row_rect(role, role_width, 0);
+        assert!(((role_row.min_x + role_row.max_x) * 0.5 - label_center).abs() < 1.0e-6);
+        assert_eq!(role.min_y, label.max_y + NODE_LABEL_GAP);
+        assert!((role_row.max_x - role_row.min_x - role_width).abs() < 1.0e-6);
+    }
+
+    struct FixtureAnnotations {
+        scene: Scene,
+        transform: ViewTransform,
+        label_placements: Vec<NodeLabelPlacement>,
+        report: AnnotationReport,
+    }
+
+    fn fixture_annotations(entry: crate::pipeline::BuiltinNetwork) -> FixtureAnnotations {
+        use crate::pipeline::{compute_group_boxes, load_builtin};
+        use topo_render::{layout_labels, LABEL_BUDGET_180};
+
+        let loaded = load_builtin(entry).expect("builtin fixture loads");
+        let scene = loaded.scene;
+        let positions = scene.positions();
+        let canvas_size = topo_render::LogicalSize::new(904.0, 820.0);
+        let camera = topo_render::Camera::fit_all(scene.bounds(), canvas_size, 72.0)
+            .expect("fixture camera fits");
+        let projection = Projection::new(
+            &scene,
+            camera,
+            topo_render::Viewport::new(canvas_size.width, canvas_size.height, 1.0)
+                .expect("fixture viewport builds"),
+            topo_render::ProjectionConfig::default(),
+            &|| false,
+        )
+        .expect("fixture projection builds");
+        let groups = compute_group_boxes(scene.snapshot(), positions, false);
+        let labels = layout_labels(&scene, &projection, None, LABEL_BUDGET_180);
+        let transform = ViewTransform::from_projection(&projection);
+        let title_placements = super::super::group_title_placements(
+            &scene,
+            &projection,
+            &groups,
+            transform,
+            1.0,
+            &Selection::None,
+            None,
+            canvas_size.width as f32,
+            canvas_size.height as f32,
+        );
+        let renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.0.into());
+        let mut frame = canvas::Frame::new(
+            &renderer,
+            Size::new(canvas_size.width as f32, canvas_size.height as f32),
+        );
+        let label_placements = super::super::draw_labels(
+            &mut frame,
+            Some(&labels),
+            &scene,
+            &projection,
+            &groups,
+            transform,
+            None,
+            None,
+            &title_placements,
+            None,
+        );
+        let visible_nodes = (0..scene.snapshot().nodes.len() as NodeIndex)
+            .filter(|&node_index| projection.node_draw_visible(node_index))
+            .collect::<Vec<_>>();
+        let report = draw_annotations_report(AnnotationContext {
+            frame: &mut frame,
+            scene: &scene,
+            projection: &projection,
+            transform,
+            groups: &groups,
+            title_placements: &title_placements,
+            label_placements: &label_placements,
+            visible_nodes: &visible_nodes,
+            selection: &Selection::None,
+            hover: &Hover::None,
+            drag: None,
+            prepared_drag_links: None,
+            incident: None,
+            simplify_gesture: false,
+            aggregate_view_active: false,
+        });
+        FixtureAnnotations {
+            scene,
+            transform,
+            label_placements,
+            report,
+        }
+    }
+
+    fn assert_annotation_layout_is_disjoint(fixture: &FixtureAnnotations) {
+        let style = super::super::NodeRenderStyle::from_zoom(fixture.transform.camera.zoom);
+        let port_clearance = if topo_render::DetailLevel::from_zoom(fixture.transform.camera.zoom)
+            == topo_render::DetailLevel::Inspection
+        {
+            12.0
+        } else {
+            8.0
+        };
+        let node_reserve = f64::from(style.radius) + port_clearance;
+        let node_obstacles = (0..fixture.scene.snapshot().nodes.len() as NodeIndex)
+            .filter_map(|node_index| {
+                let position = fixture.scene.node_position(node_index)?;
+                let center = fixture.transform.world_to_logical(position);
+                Some(ScreenRect {
+                    min_x: center.x - node_reserve,
+                    min_y: center.y - node_reserve,
+                    max_x: center.x + node_reserve,
+                    max_y: center.y + node_reserve,
+                })
+            })
+            .collect::<Vec<_>>();
+        let arrow_obstacles = fixture
+            .scene
+            .snapshot()
+            .links
+            .iter()
+            .enumerate()
+            .filter(|(_, link)| link.direction == topo_core::Direction::Forward)
+            .filter_map(|(link_index, _)| {
+                let geometry = fixture.scene.link_geometry(link_index as LinkIndex)?;
+                let segments = clipped_logical_segments(
+                    &geometry.points,
+                    fixture.transform,
+                    904.0,
+                    820.0,
+                    false,
+                );
+                let arrow = point_along_segments(&segments, LINK_ARROW_FRACTION)?;
+                Some(centered_rect(
+                    f64::from(arrow.x) - LINK_ARROW_CLEARANCE,
+                    f64::from(arrow.y) - LINK_ARROW_CLEARANCE,
+                    LINK_ARROW_CLEARANCE * 2.0,
+                    LINK_ARROW_CLEARANCE * 2.0,
+                ))
+            })
+            .collect::<Vec<_>>();
+        for (left_index, left) in fixture.report.nodes.iter().enumerate() {
+            assert!(!fixture
+                .label_placements
+                .iter()
+                .any(|placement| placement.rect.intersects_padded(left.rect, 0.0)));
+            assert!(!node_obstacles
+                .iter()
+                .any(|obstacle| obstacle.intersects_padded(left.rect, 0.0)));
+            assert!(!arrow_obstacles
+                .iter()
+                .any(|obstacle| obstacle.intersects_padded(left.rect, 0.0)));
+            for right in fixture.report.nodes.iter().skip(left_index + 1) {
+                assert!(
+                    !left.rect.intersects_padded(right.rect, 0.0),
+                    "node annotations overlap: {left:?} vs {right:?}"
+                );
+            }
+            for link in &fixture.report.links {
+                assert!(
+                    !left.rect.intersects_padded(link.rect, 0.0),
+                    "node and link annotations overlap: {left:?} vs {link:?}"
+                );
+            }
+        }
+        for (left_index, left) in fixture.report.links.iter().enumerate() {
+            assert!(!fixture
+                .label_placements
+                .iter()
+                .any(|placement| placement.rect.intersects_padded(left.rect, 0.0)));
+            assert!(!node_obstacles
+                .iter()
+                .any(|obstacle| obstacle.intersects_padded(left.rect, 0.0)));
+            assert!(!arrow_obstacles
+                .iter()
+                .any(|obstacle| obstacle.intersects_padded(left.rect, 0.0)));
+            for right in fixture.report.links.iter().skip(left_index + 1) {
+                assert!(
+                    !left.rect.intersects_padded(right.rect, 0.0),
+                    "link annotations overlap: {left:?} vs {right:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn branch_ha_fixture_places_requested_names_heartbeat_and_padded_capwap() {
+        let fixture = fixture_annotations(crate::pipeline::BuiltinNetwork::BranchHa);
+        assert_annotation_layout_is_disjoint(&fixture);
+        let access_switch = fixture
+            .scene
+            .node_index("n06")
+            .expect("branch-ha access switch exists");
+        let name = fixture
+            .label_placements
+            .iter()
+            .find(|placement| placement.node_index == access_switch)
+            .expect("接入 S-01 must receive a visible name placement");
+        assert!(name.rect.max_x > name.rect.min_x);
+        assert!(name.rect.max_y > name.rect.min_y);
+
+        assert!(
+            fixture
+                .report
+                .links
+                .iter()
+                .any(|annotation| annotation.text == "HRP 心跳"),
+            "link annotations: {:?}",
+            fixture.report.links
+        );
+        let capwap = fixture
+            .report
+            .links
+            .iter()
+            .find(|annotation| annotation.text == "CAPWAP")
+            .expect("CAPWAP annotation is visible");
+        let capwap_width = capwap.rect.max_x - capwap.rect.min_x;
+        assert!(capwap_width >= 6.0 * 10.0 * ASCII_WIDTH_FACTOR + HORIZONTAL_PADDING * 2.0);
+        assert!(fixture
+            .report
+            .nodes
+            .iter()
+            .flat_map(|annotation| annotation.texts.iter())
+            .any(|text| text == "HRP 主"));
+        assert!(fixture
+            .report
+            .nodes
+            .iter()
+            .flat_map(|annotation| annotation.texts.iter())
+            .any(|text| text == "HRP 备"));
+        assert!(
+            !fixture
+                .report
+                .links
+                .iter()
+                .any(|annotation| matches!(annotation.text.as_str(), "主用" | "备用" | "聚合")),
+            "unfocused generic primary/backup labels must not drift onto crossing links: {:?}",
+            fixture.report.links
+        );
+    }
+
+    #[test]
+    fn evpn_fixture_separates_parallel_links_and_keeps_vni_visible() {
+        let fixture = fixture_annotations(crate::pipeline::BuiltinNetwork::EvpnFabric);
+        assert_annotation_layout_is_disjoint(&fixture);
+        let peer = fixture
+            .report
+            .links
+            .iter()
+            .find(|annotation| annotation.text == "Peer-Link")
+            .expect("Peer-Link annotation is visible");
+        let keepalive = fixture
+            .report
+            .links
+            .iter()
+            .find(|annotation| annotation.text == "Keepalive")
+            .unwrap_or_else(|| {
+                panic!(
+                    "Keepalive annotation is visible; placed links: {:?}",
+                    fixture.report.links
+                )
+            });
+        assert!(
+            !peer.rect.intersects_padded(keepalive.rect, 0.0),
+            "parallel link labels overlap: Peer-Link={:?}, Keepalive={:?}",
+            peer.rect,
+            keepalive.rect
+        );
+
+        let vni = fixture
+            .report
+            .links
+            .iter()
+            .find(|annotation| annotation.text == "Overlay · VNI 10010")
+            .expect("overlay VNI annotation is visible");
+        let vni_width = vni.rect.max_x - vni.rect.min_x;
+        assert_eq!(
+            vni_width,
+            annotation_badge_width("Overlay · VNI 10010", LINK_ANNOTATION_FONT_SIZE)
+        );
+        assert!(vni_width <= 122.0);
+        assert!(!fixture
+            .label_placements
+            .iter()
+            .any(|placement| placement.rect.intersects_padded(vni.rect, 0.0)));
+        assert!(fixture
+            .report
+            .nodes
+            .iter()
+            .flat_map(|annotation| annotation.texts.iter())
+            .any(|text| text == "M-LAG 双活"));
+    }
+}

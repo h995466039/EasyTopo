@@ -1,0 +1,1049 @@
+{
+  "schema_version": "1.0",
+  "network_id": "evpn-fabric-datacom-demo",
+  "name": "星槎 EVPN 双活机房",
+  "groups": [
+    {
+      "id": "grp-spine",
+      "name": "脊层"
+    },
+    {
+      "id": "grp-leaf",
+      "name": "服务器叶层"
+    },
+    {
+      "id": "grp-border",
+      "name": "边界叶层"
+    },
+    {
+      "id": "grp-server",
+      "name": "双归服务器"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "e08",
+      "name": "服务器 B",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "grp-server",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "server",
+          "domain": "data_center",
+          "role": "server",
+          "site": "虚拟机房-A02",
+          "model": "EasySRV-25G"
+        }
+      }
+    },
+    {
+      "id": "e03",
+      "name": "脊 S-01",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "grp-spine",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "ce_switch",
+          "domain": "data_center",
+          "role": "spine",
+          "site": "虚拟机房-01",
+          "model": "EasyCE-100"
+        }
+      }
+    },
+    {
+      "id": "e06",
+      "name": "叶 L-02",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "grp-leaf",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "ce_switch",
+          "domain": "data_center",
+          "role": "leaf",
+          "roles": [
+            "service_leaf",
+            "vtep"
+          ],
+          "site": "虚拟机房-01",
+          "model": "EasyCE-100",
+          "redundancy": [
+            {
+              "group_id": "mlag-leaf-pair",
+              "scope": "server-leaf",
+              "protocol": "M-LAG",
+              "mode": "active_active",
+              "state": "active",
+              "control_role": "secondary"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "e01",
+      "name": "边界 B-01",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "grp-border",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "ce_switch",
+          "domain": "data_center",
+          "role": "border_leaf",
+          "roles": [
+            "vtep"
+          ],
+          "site": "虚拟机房-01",
+          "model": "EasyCE-100"
+        }
+      }
+    },
+    {
+      "id": "e05",
+      "name": "叶 L-01",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "grp-leaf",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "ce_switch",
+          "domain": "data_center",
+          "role": "leaf",
+          "roles": [
+            "service_leaf",
+            "vtep"
+          ],
+          "site": "虚拟机房-01",
+          "model": "EasyCE-100",
+          "redundancy": [
+            {
+              "group_id": "mlag-leaf-pair",
+              "scope": "server-leaf",
+              "protocol": "M-LAG",
+              "mode": "active_active",
+              "state": "active",
+              "control_role": "primary"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "e02",
+      "name": "服务器 A",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "grp-server",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "server",
+          "domain": "data_center",
+          "role": "server",
+          "site": "虚拟机房-A01",
+          "model": "EasySRV-25G"
+        }
+      }
+    },
+    {
+      "id": "e07",
+      "name": "脊 S-02",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "grp-spine",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "ce_switch",
+          "domain": "data_center",
+          "role": "spine",
+          "site": "虚拟机房-01",
+          "model": "EasyCE-100"
+        }
+      }
+    },
+    {
+      "id": "e04",
+      "name": "边界 B-02",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "grp-border",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "ce_switch",
+          "domain": "data_center",
+          "role": "border_leaf",
+          "roles": [
+            "vtep"
+          ],
+          "site": "虚拟机房-01",
+          "model": "EasyCE-100"
+        }
+      }
+    }
+  ],
+  "ports": [
+    {
+      "id": "e03:100ge1",
+      "node_id": "e03",
+      "name": "100GE1/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "e03:100ge2",
+      "node_id": "e03",
+      "name": "100GE1/0/2",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "e03:100ge3",
+      "node_id": "e03",
+      "name": "100GE1/0/3",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "e03:100ge4",
+      "node_id": "e03",
+      "name": "100GE1/0/4",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "e07:100ge1",
+      "node_id": "e07",
+      "name": "100GE1/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "e07:100ge2",
+      "node_id": "e07",
+      "name": "100GE1/0/2",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "e07:100ge3",
+      "node_id": "e07",
+      "name": "100GE1/0/3",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "e07:100ge4",
+      "node_id": "e07",
+      "name": "100GE1/0/4",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "e05:100ge1",
+      "node_id": "e05",
+      "name": "100GE1/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "e05:100ge2",
+      "node_id": "e05",
+      "name": "100GE1/0/2",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "e05:25ge1",
+      "node_id": "e05",
+      "name": "25GE1/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 25000,
+          "description": "服务器 A 双归成员 1"
+        }
+      }
+    },
+    {
+      "id": "e05:25ge2",
+      "node_id": "e05",
+      "name": "25GE1/0/2",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 25000,
+          "description": "服务器 B 双归成员 1"
+        }
+      }
+    },
+    {
+      "id": "e05:peer0",
+      "node_id": "e05",
+      "name": "Eth-Trunk-Peer",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "aggregate",
+          "mode": "trunk",
+          "speed_mbps": 100000,
+          "description": "M-LAG Peer Link"
+        }
+      }
+    },
+    {
+      "id": "e05:keepalive0",
+      "node_id": "e05",
+      "name": "MEth0/0/0",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "management",
+          "mode": "management",
+          "speed_mbps": 1000,
+          "description": "M-LAG Keepalive 独立管理口"
+        }
+      }
+    },
+    {
+      "id": "e05:nve0",
+      "node_id": "e05",
+      "name": "Nve0",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "tunnel",
+          "mode": "overlay",
+          "description": "VTEP"
+        }
+      }
+    },
+    {
+      "id": "e06:100ge1",
+      "node_id": "e06",
+      "name": "100GE1/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "e06:100ge2",
+      "node_id": "e06",
+      "name": "100GE1/0/2",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "e06:25ge1",
+      "node_id": "e06",
+      "name": "25GE1/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 25000,
+          "description": "服务器 A 双归成员 2"
+        }
+      }
+    },
+    {
+      "id": "e06:25ge2",
+      "node_id": "e06",
+      "name": "25GE1/0/2",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 25000,
+          "description": "服务器 B 双归成员 2"
+        }
+      }
+    },
+    {
+      "id": "e06:peer0",
+      "node_id": "e06",
+      "name": "Eth-Trunk-Peer",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "aggregate",
+          "mode": "trunk",
+          "speed_mbps": 100000,
+          "description": "M-LAG Peer Link"
+        }
+      }
+    },
+    {
+      "id": "e06:keepalive0",
+      "node_id": "e06",
+      "name": "MEth0/0/0",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "management",
+          "mode": "management",
+          "speed_mbps": 1000,
+          "description": "M-LAG Keepalive 独立管理口"
+        }
+      }
+    },
+    {
+      "id": "e06:nve0",
+      "node_id": "e06",
+      "name": "Nve0",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "tunnel",
+          "mode": "overlay",
+          "description": "VTEP"
+        }
+      }
+    },
+    {
+      "id": "e01:100ge1",
+      "node_id": "e01",
+      "name": "100GE1/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "e01:100ge2",
+      "node_id": "e01",
+      "name": "100GE1/0/2",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "e01:nve0",
+      "node_id": "e01",
+      "name": "Nve0",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "tunnel",
+          "mode": "overlay",
+          "description": "VTEP"
+        }
+      }
+    },
+    {
+      "id": "e04:100ge1",
+      "node_id": "e04",
+      "name": "100GE1/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "e04:100ge2",
+      "node_id": "e04",
+      "name": "100GE1/0/2",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "e04:nve0",
+      "node_id": "e04",
+      "name": "Nve0",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "tunnel",
+          "mode": "overlay",
+          "description": "VTEP"
+        }
+      }
+    },
+    {
+      "id": "e02:eth0",
+      "node_id": "e02",
+      "name": "Eth0",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 25000,
+          "description": "M-LAG 双归成员 1"
+        }
+      }
+    },
+    {
+      "id": "e02:eth1",
+      "node_id": "e02",
+      "name": "Eth1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 25000,
+          "description": "M-LAG 双归成员 2"
+        }
+      }
+    },
+    {
+      "id": "e08:eth0",
+      "node_id": "e08",
+      "name": "Eth0",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 25000,
+          "description": "M-LAG 双归成员 1"
+        }
+      }
+    },
+    {
+      "id": "e08:eth1",
+      "node_id": "e08",
+      "name": "Eth1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 25000,
+          "description": "M-LAG 双归成员 2"
+        }
+      }
+    },
+    {
+      "id": "e05:peer-phy",
+      "node_id": "e05",
+      "name": "100GE1/0/5",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 100000,
+          "description": "M-LAG Peer-Link 独立物理承载"
+        }
+      }
+    },
+    {
+      "id": "e06:peer-phy",
+      "node_id": "e06",
+      "name": "100GE1/0/5",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 100000,
+          "description": "M-LAG Peer-Link 独立物理承载"
+        }
+      }
+    }
+  ],
+  "links": [
+    {
+      "id": "dc-spine-a-leaf-a",
+      "name": "脊 S-01 至 叶 L-01",
+      "layer": "physical",
+      "source_port": "e03:100ge1",
+      "target_port": "e05:100ge1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "uplink",
+          "plane": "underlay",
+          "protocol": "OSPF",
+          "protection": "ecmp",
+          "bandwidth_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "dc-spine-a-leaf-b",
+      "name": "脊 S-01 至 叶 L-02",
+      "layer": "physical",
+      "source_port": "e03:100ge2",
+      "target_port": "e06:100ge1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "uplink",
+          "plane": "underlay",
+          "protocol": "OSPF",
+          "protection": "ecmp",
+          "bandwidth_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "dc-spine-a-border-a",
+      "name": "脊 S-01 至 边界 B-01",
+      "layer": "physical",
+      "source_port": "e03:100ge3",
+      "target_port": "e01:100ge1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "uplink",
+          "plane": "underlay",
+          "protocol": "OSPF",
+          "protection": "ecmp",
+          "bandwidth_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "dc-spine-a-border-b",
+      "name": "脊 S-01 至 边界 B-02",
+      "layer": "physical",
+      "source_port": "e03:100ge4",
+      "target_port": "e04:100ge1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "uplink",
+          "plane": "underlay",
+          "protocol": "OSPF",
+          "protection": "ecmp",
+          "bandwidth_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "dc-spine-b-leaf-a",
+      "name": "脊 S-02 至 叶 L-01",
+      "layer": "physical",
+      "source_port": "e07:100ge1",
+      "target_port": "e05:100ge2",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "uplink",
+          "plane": "underlay",
+          "protocol": "OSPF",
+          "protection": "ecmp",
+          "bandwidth_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "dc-spine-b-leaf-b",
+      "name": "脊 S-02 至 叶 L-02",
+      "layer": "physical",
+      "source_port": "e07:100ge2",
+      "target_port": "e06:100ge2",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "uplink",
+          "plane": "underlay",
+          "protocol": "OSPF",
+          "protection": "ecmp",
+          "bandwidth_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "dc-spine-b-border-a",
+      "name": "脊 S-02 至 边界 B-01",
+      "layer": "physical",
+      "source_port": "e07:100ge3",
+      "target_port": "e01:100ge2",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "uplink",
+          "plane": "underlay",
+          "protocol": "OSPF",
+          "protection": "ecmp",
+          "bandwidth_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "dc-spine-b-border-b",
+      "name": "脊 S-02 至 边界 B-02",
+      "layer": "physical",
+      "source_port": "e07:100ge4",
+      "target_port": "e04:100ge2",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "uplink",
+          "plane": "underlay",
+          "protocol": "OSPF",
+          "protection": "ecmp",
+          "bandwidth_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "dc-peer-link-phy",
+      "name": "叶 L-01 / L-02 M-LAG Peer-Link 物理成员",
+      "layer": "physical",
+      "source_port": "e05:peer-phy",
+      "target_port": "e06:peer-phy",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "member",
+          "plane": "underlay",
+          "bundle_id": "mlag-peer",
+          "bandwidth_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "dc-peer-link",
+      "name": "叶 L-01 / L-02 M-LAG Peer Link",
+      "layer": "l2",
+      "source_port": "e05:peer0",
+      "target_port": "e06:peer0",
+      "direction": "both",
+      "status": "up",
+      "supports": [
+        "dc-peer-link-phy"
+      ],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "peer_link",
+          "plane": "underlay",
+          "protocol": "M-LAG",
+          "bandwidth_mbps": 100000,
+          "bundle_id": "mlag-peer"
+        }
+      }
+    },
+    {
+      "id": "dc-keepalive-phy",
+      "name": "叶 L-01 / L-02 M-LAG Keepalive 独立物理管理链路",
+      "layer": "physical",
+      "source_port": "e05:keepalive0",
+      "target_port": "e06:keepalive0",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "interconnect",
+          "plane": "management",
+          "protocol": "M-LAG",
+          "bandwidth_mbps": 1000,
+          "vrf": "mgmt"
+        }
+      }
+    },
+    {
+      "id": "dc-keepalive",
+      "name": "叶 L-01 / L-02 M-LAG Keepalive",
+      "layer": "l3",
+      "source_port": "e05:keepalive0",
+      "target_port": "e06:keepalive0",
+      "direction": "both",
+      "status": "up",
+      "supports": [
+        "dc-keepalive-phy"
+      ],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "keepalive",
+          "plane": "management",
+          "protocol": "M-LAG",
+          "bandwidth_mbps": 1000,
+          "vrf": "mgmt"
+        }
+      }
+    },
+    {
+      "id": "dc-member-sa-leaf-a",
+      "name": "服务器 A M-LAG 成员 1",
+      "layer": "physical",
+      "source_port": "e05:25ge1",
+      "target_port": "e02:eth0",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "member",
+          "plane": "underlay",
+          "protocol": "LACP",
+          "protection": "ecmp",
+          "bundle_id": "bundle-server-a",
+          "bandwidth_mbps": 25000,
+          "vlan_id": 110
+        }
+      }
+    },
+    {
+      "id": "dc-member-sa-leaf-b",
+      "name": "服务器 A M-LAG 成员 2",
+      "layer": "physical",
+      "source_port": "e06:25ge1",
+      "target_port": "e02:eth1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "member",
+          "plane": "underlay",
+          "protocol": "LACP",
+          "protection": "ecmp",
+          "bundle_id": "bundle-server-a",
+          "bandwidth_mbps": 25000,
+          "vlan_id": 110
+        }
+      }
+    },
+    {
+      "id": "dc-member-sb-leaf-a",
+      "name": "服务器 B M-LAG 成员 1",
+      "layer": "physical",
+      "source_port": "e05:25ge2",
+      "target_port": "e08:eth0",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "member",
+          "plane": "underlay",
+          "protocol": "LACP",
+          "protection": "ecmp",
+          "bundle_id": "bundle-server-b",
+          "bandwidth_mbps": 25000,
+          "vlan_id": 110
+        }
+      }
+    },
+    {
+      "id": "dc-member-sb-leaf-b",
+      "name": "服务器 B M-LAG 成员 2",
+      "layer": "physical",
+      "source_port": "e06:25ge2",
+      "target_port": "e08:eth1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "member",
+          "plane": "underlay",
+          "protocol": "LACP",
+          "protection": "ecmp",
+          "bundle_id": "bundle-server-b",
+          "bandwidth_mbps": 25000,
+          "vlan_id": 110
+        }
+      }
+    },
+    {
+      "id": "dc-overlay-vtep-a",
+      "name": "南北 Overlay 1 · 服务器叶至边界叶",
+      "layer": "l3",
+      "source_port": "e05:nve0",
+      "target_port": "e01:nve0",
+      "direction": "both",
+      "status": "up",
+      "supports": [
+        "dc-spine-a-leaf-a",
+        "dc-spine-a-border-a"
+      ],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "vxlan",
+          "plane": "overlay",
+          "protocol": "BGP EVPN",
+          "bandwidth_mbps": 100000,
+          "vlan_id": 110,
+          "vni": 10010,
+          "vrf": "tenant-prod"
+        }
+      }
+    },
+    {
+      "id": "dc-overlay-vtep-b",
+      "name": "南北 Overlay 2 · 服务器叶至边界叶",
+      "layer": "l3",
+      "source_port": "e06:nve0",
+      "target_port": "e04:nve0",
+      "direction": "both",
+      "status": "up",
+      "supports": [
+        "dc-spine-b-leaf-b",
+        "dc-spine-b-border-b"
+      ],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "vxlan",
+          "plane": "overlay",
+          "protocol": "BGP EVPN",
+          "bandwidth_mbps": 100000,
+          "vlan_id": 110,
+          "vni": 10010,
+          "vrf": "tenant-prod"
+        }
+      }
+    }
+  ],
+  "extensions": {
+    "cn.easytopo.datacom": {
+      "solution": "evpn_vxlan",
+      "topology": "clos",
+      "domain": "data_center"
+    }
+  }
+}

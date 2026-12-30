@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0",
+  "network_id": "duplicate-id",
+  "name": "Duplicate port ID",
+  "nodes": [
+    {"id": "n1", "name": "Node 1", "layers": ["physical"]},
+    {"id": "n2", "name": "Node 2", "layers": ["physical"]}
+  ],
+  "ports": [
+    {"id": "p1", "node_id": "n1", "name": "GE0/0/1"},
+    {"id": "p1", "node_id": "n2", "name": "GE0/0/1"},
+    {"id": "p2", "node_id": "n2", "name": "GE0/0/2"}
+  ],
+  "links": [
+    {"id": "l1", "layer": "physical", "source_port": "p1", "target_port": "p2", "direction": "both"}
+  ]
+}

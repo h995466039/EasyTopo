@@ -1,0 +1,989 @@
+use std::cell::RefCell;
+
+use iced::widget::text::Wrapping;
+use iced::widget::{button, container, row, space, text, Column, Row};
+use iced::{Alignment, Element, Length};
+use topo_core::{LinkIndex, NodeIndex, Snapshot, Status};
+use topo_render::Scene;
+
+use super::{
+    layer_label_cn, link_endpoints, link_target_button, muted_note, page_bounds, pager_row,
+    section_line, status_text, AppState, Message, PanelPage,
+};
+use crate::analysis::{AnomalyRef, FocusTarget, IncidentDirection, IncidentSource, NetworkSummary};
+use crate::icons::Icon;
+use crate::ui;
+
+const QUICK_SOURCE_PAGE_SIZE: usize = 3;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct QuickSource {
+    pub(super) target: FocusTarget,
+    pub(super) title: String,
+    pub(super) detail: String,
+    pub(super) status: Status,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CacheKey {
+    scene: usize,
+    snapshot_digest: u64,
+}
+
+#[derive(Default)]
+pub(super) struct QuickSourceCache {
+    inner: RefCell<QuickSourceCacheInner>,
+}
+
+#[derive(Default)]
+struct QuickSourceCacheInner {
+    key: Option<CacheKey>,
+    sources: Vec<QuickSource>,
+}
+
+impl QuickSourceCache {
+    pub(super) fn clear(&self) {
+        let mut inner = self.inner.borrow_mut();
+        inner.key = None;
+        inner.sources.clear();
+    }
+
+    fn ensure(&self, scene: &Scene, summary: Option<&NetworkSummary>) {
+        let Some(summary) = summary else {
+            self.clear();
+            return;
+        };
+        let key = CacheKey {
+            scene: scene as *const Scene as usize,
+            snapshot_digest: scene.snapshot_digest(),
+        };
+        let mut inner = self.inner.borrow_mut();
+        if inner.key == Some(key) {
+            return;
+        }
+        inner.sources = build_quick_sources(scene, summary);
+        inner.key = Some(key);
+    }
+
+    fn len(&self) -> usize {
+        self.inner.borrow().sources.len()
+    }
+
+    fn page(&self, page: usize, page_size: usize) -> Vec<QuickSource> {
+        if page_size == 0 {
+            return Vec::new();
+        }
+        let inner = self.inner.borrow();
+        let start = page.saturating_mul(page_size);
+        if start >= inner.sources.len() {
+            return Vec::new();
+        }
+        let end = start.saturating_add(page_size).min(inner.sources.len());
+        inner.sources[start..end].to_vec()
+    }
+
+    #[cfg(test)]
+    fn all(&self) -> Vec<QuickSource> {
+        self.inner.borrow().sources.clone()
+    }
+}
+
+fn build_quick_sources(scene: &Scene, summary: &NetworkSummary) -> Vec<QuickSource> {
+    let snapshot = scene.snapshot();
+    summary
+        .anomalies
+        .iter()
+        .filter_map(|anomaly| match anomaly {
+            AnomalyRef::Node(node_index) => {
+                let node = snapshot.nodes.get(*node_index as usize)?;
+                Some(QuickSource {
+                    target: FocusTarget::Node(node.id.clone()),
+                    title: node.name.clone(),
+                    detail: format!("网元 · {}", status_text(node.status)),
+                    status: node.status,
+                })
+            }
+            AnomalyRef::Link(link_index) => {
+                let link = snapshot.links.get(*link_index as usize)?;
+                let (source, target) = link_endpoints(scene, *link_index as LinkIndex);
+                Some(QuickSource {
+                    target: FocusTarget::Link(link.id.clone()),
+                    title: if link.name.is_empty() {
+                        link.id.clone()
+                    } else {
+                        link.name.clone()
+                    },
+                    detail: format!(
+                        "{} · {} → {} · {}",
+                        layer_label_cn(link.layer),
+                        source.node_name,
+                        target.node_name,
+                        status_text(link.status)
+                    ),
+                    status: link.status,
+                })
+            }
+            AnomalyRef::Port(_) => None,
+        })
+        .collect()
+}
+
+pub(super) fn panel(state: &AppState) -> Element<'static, Message> {
+    let Some(scene) = state.scene.as_deref() else {
+        return super::empty_details_card(Some("尚未打开拓扑"));
+    };
+    let Some(incident) = state.incident.as_ref() else {
+        return empty_panel(state, scene, scene.snapshot());
+    };
+    let source_target = match &incident.source {
+        IncidentSource::Node(id) => FocusTarget::Node(id.clone()),
+        IncidentSource::Link(id) => FocusTarget::Link(id.clone()),
+    };
+    let source_name = source_title(scene, &incident.source);
+    let mut children = vec![container(
+        Column::with_children(vec![
+            row![
+                container(ui::icon(Icon::Siren, 17.0, ui::DANGER))
+                    .width(Length::Fixed(32.0))
+                    .height(Length::Fixed(32.0))
+                    .center_x(Length::Fixed(32.0))
+                    .center_y(Length::Fixed(32.0))
+                    .style(|_| ui::danger_icon_style()),
+                Column::with_children(vec![
+                    text(source_name)
+                        .size(14)
+                        .font(ui::semibold_font())
+                        .color(ui::TEXT)
+                        .wrapping(Wrapping::WordOrGlyph)
+                        .into(),
+                    text(match &incident.source {
+                        IncidentSource::Node(_) => "假设事故源 · 网元",
+                        IncidentSource::Link(_) => "假设事故源 · 链路",
+                    })
+                    .size(12)
+                    .color(ui::TEXT_SECONDARY)
+                    .into(),
+                ])
+                .spacing(1)
+                .width(Length::Fill),
+                button(
+                    row![
+                        ui::icon(Icon::X, 12.0, ui::DANGER),
+                        text("清除").size(12).color(ui::DANGER),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::ClearIncident)
+                .style(ui::danger_outline_button_style)
+                .padding([4, 7]),
+            ]
+            .spacing(7)
+            .align_y(Alignment::Center)
+            .into(),
+            row![
+                button(
+                    row![
+                        ui::icon(Icon::LocateFixed, 12.0, ui::PRIMARY),
+                        text("定位事故源").size(12).color(ui::PRIMARY),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::Locate(source_target))
+                .style(ui::ghost_button_style)
+                .padding([3, 2]),
+                button(
+                    row![
+                        ui::icon(Icon::Maximize2, 12.0, ui::PRIMARY),
+                        text("适应范围").size(12).color(ui::PRIMARY),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::FitIncident)
+                .style(ui::ghost_button_style)
+                .padding([3, 2]),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+        ])
+        .spacing(5)
+        .width(Length::Fill),
+    )
+    .padding(9)
+    .width(Length::Fill)
+    .style(|_| ui::soft_group_style())
+    .into()];
+
+    if incident.analysis.source_control_only {
+        children.push(
+            container(
+                Column::with_children(vec![
+                    row![
+                        ui::icon(Icon::ShieldAlert, 13.0, ui::DEGRADED),
+                        text("控制 / 管理链路影响提示")
+                            .size(12)
+                            .font(ui::semibold_font())
+                            .color(ui::TEXT),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                    .into(),
+                    text("仅提示源链路两端及心跳、保活、控制 / 管理面风险；不沿业务邻接扩散。潜在影响不代表实流量或已发生故障。")
+                        .size(12)
+                        .color(ui::TEXT_SECONDARY)
+                        .wrapping(Wrapping::WordOrGlyph)
+                        .into(),
+                ])
+                .spacing(5),
+            )
+            .padding([7, 8])
+            .width(Length::Fill)
+            .style(|_| ui::soft_note_style(false))
+            .into(),
+        );
+        children.extend(node_target_section(
+            state,
+            scene,
+            "源链路两端",
+            &incident.analysis.source_nodes,
+            &incident.analysis.node_distances,
+            PanelPage::IncidentReachable,
+            "未解析源链路端点",
+        ));
+        return Column::with_children(children).spacing(8).into();
+    }
+
+    children.push(incident_controls(incident));
+    children.push(
+        container(
+            row![
+                ui::icon(Icon::CircleAlert, 13.0, ui::DEGRADED),
+                text("潜在影响估算：依据结构关系与声明，不代表实流量、现网故障或已确认切换。")
+                    .size(12)
+                    .color(ui::TEXT_SECONDARY)
+                    .wrapping(Wrapping::WordOrGlyph),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Start),
+        )
+        .padding([6, 8])
+        .width(Length::Fill)
+        .style(|_| ui::soft_note_style(false))
+        .into(),
+    );
+    children.push(
+        Row::with_children(vec![
+            incident_stat(
+                "邻接范围网元",
+                incident.analysis.affected_nodes.len(),
+                "台",
+                ui::DANGER,
+            ),
+            incident_stat(
+                "邻接链路",
+                incident.analysis.neighborhood_links.len(),
+                "条",
+                ui::INCIDENT_ORANGE,
+            ),
+        ])
+        .spacing(6)
+        .into(),
+    );
+    children.push(
+        Row::with_children(vec![
+            incident_stat(
+                "跨层依赖",
+                incident.analysis.support_links.len(),
+                "条",
+                ui::INCIDENT_PURPLE,
+            ),
+            incident_stat(
+                "邻域外业务端点",
+                incident.analysis.support_only_nodes.len(),
+                "台",
+                ui::PRIMARY,
+            ),
+        ])
+        .spacing(6)
+        .into(),
+    );
+    children.push(
+        Row::with_children(vec![
+            incident_stat(
+                "关联逻辑链路",
+                incident.analysis.affected_business_links.len(),
+                "条",
+                ui::INCIDENT_PURPLE,
+            ),
+            incident_stat(
+                "相关分组",
+                incident.analysis.affected_groups.len(),
+                "个",
+                ui::PRIMARY,
+            ),
+        ])
+        .spacing(6)
+        .into(),
+    );
+    children.extend(node_target_section(
+        state,
+        scene,
+        "边界网元",
+        &incident.analysis.boundary_nodes,
+        &incident.analysis.node_distances,
+        PanelPage::IncidentBoundary,
+        "当前半径内没有边界网元",
+    ));
+    children.extend(link_target_section(
+        state,
+        scene,
+        "关联逻辑链路",
+        &incident.analysis.affected_business_links,
+        None,
+        PanelPage::IncidentBusiness,
+        "当前范围内没有关联逻辑链路",
+    ));
+    children.extend(node_target_section(
+        state,
+        scene,
+        "邻接范围内网元",
+        &incident.analysis.affected_nodes,
+        &incident.analysis.node_distances,
+        PanelPage::IncidentReachable,
+        "暂无邻接范围内网元",
+    ));
+    children.extend(link_target_section(
+        state,
+        scene,
+        "邻接链路",
+        &incident.analysis.neighborhood_links,
+        Some(&incident.analysis.link_distances),
+        PanelPage::IncidentLinks,
+        "当前半径内没有邻接链路",
+    ));
+    children.push(muted_note(
+        "跨层依赖依据包内支撑关系计算，深度单独统计，不计入邻接半径。",
+    ));
+    children.extend(link_target_section(
+        state,
+        scene,
+        "跨层依赖",
+        &incident.analysis.support_links,
+        Some(&incident.analysis.support_depths),
+        PanelPage::IncidentSupport,
+        "当前范围没有跨层依赖",
+    ));
+    children.extend(node_target_section(
+        state,
+        scene,
+        "邻域外业务端点",
+        &incident.analysis.support_only_nodes,
+        &[],
+        PanelPage::IncidentSupportNodes,
+        "没有邻域外业务端点",
+    ));
+    children.extend(group_target_section(
+        state,
+        scene,
+        "邻域外业务分组",
+        &incident.analysis.support_only_groups,
+        PanelPage::IncidentSupportGroups,
+        "没有邻域外业务分组",
+    ));
+    children.extend(link_target_section(
+        state,
+        scene,
+        "跨边界上游依赖",
+        &incident.analysis.upstream_dependencies,
+        None,
+        PanelPage::IncidentUpstream,
+        "没有跨边界上游依赖",
+    ));
+    children.extend(link_target_section(
+        state,
+        scene,
+        "跨边界下游依赖",
+        &incident.analysis.downstream_dependencies,
+        None,
+        PanelPage::IncidentDownstream,
+        "没有跨边界下游依赖",
+    ));
+    if !incident.analysis.bypass_candidates.is_empty() {
+        children.extend(link_target_section(
+            state,
+            scene,
+            "可验证备选链路",
+            &incident.analysis.bypass_candidates,
+            None,
+            PanelPage::IncidentBypass,
+            "未推断可切换路径",
+        ));
+    }
+    children.extend(group_target_section(
+        state,
+        scene,
+        "相关分组",
+        &incident.analysis.affected_groups,
+        PanelPage::IncidentGroups,
+        "当前范围内没有相关分组",
+    ));
+    Column::with_children(children).spacing(8).into()
+}
+
+fn empty_panel(state: &AppState, scene: &Scene, snapshot: &Snapshot) -> Element<'static, Message> {
+    let mut children = vec![
+        super::object_header(
+            Icon::ShieldAlert,
+            "事故潜在影响估算",
+            "假设源 · 结构依赖与邻接范围",
+            None,
+        ),
+        ui::hairline(),
+        text("选择网元或链路作为假设源，查看 1–4 层邻接；跨层依赖依据包内支撑关系计算，深度单独统计。结果仅表示潜在结构影响，不代表实流量、现网中断或已确认切换。")
+            .size(12)
+            .color(ui::TEXT_SECONDARY)
+            .wrapping(Wrapping::WordOrGlyph)
+            .into(),
+    ];
+    let selected = match &state.selection {
+        crate::canvas::Selection::Node { id } => scene
+            .node_index(id)
+            .and_then(|index| snapshot.nodes.get(index as usize))
+            .map(|node| (FocusTarget::Node(node.id.clone()), node.name.clone())),
+        crate::canvas::Selection::Link { id } => scene
+            .link_index(id)
+            .and_then(|index| snapshot.links.get(index as usize))
+            .map(|link| (FocusTarget::Link(link.id.clone()), link.name.clone())),
+        _ => None,
+    };
+    if let Some((target, name)) = selected {
+        children.push(
+            button(
+                row![
+                    ui::icon(Icon::Siren, 14.0, iced::Color::WHITE),
+                    text(format!("设为事故源：{}", super::truncate_chars(&name, 18)))
+                        .size(13)
+                        .color(iced::Color::WHITE)
+                        .wrapping(Wrapping::None),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::SetIncidentSource(target))
+            .style(ui::danger_button_style)
+            .padding([7, 11])
+            .width(Length::Fill)
+            .into(),
+        );
+    } else {
+        children.push(
+            container(
+                row![
+                    ui::icon(Icon::Crosshair, 14.0, ui::TEXT_SECONDARY),
+                    text("先在画布、搜索或异常列表中选中节点或链路")
+                        .size(12)
+                        .color(ui::TEXT_SECONDARY)
+                        .wrapping(Wrapping::WordOrGlyph),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding(9)
+            .width(Length::Fill)
+            .style(|_| ui::soft_note_style(false))
+            .into(),
+        );
+    }
+    state
+        .workbench
+        .quick_sources
+        .ensure(scene, state.summary.as_ref());
+    let total = state.workbench.quick_sources.len();
+    children.push(section_line(
+        "快速设为事故源",
+        format!("{total} 项节点 / 链路异常"),
+    ));
+    if total == 0 {
+        children.push(muted_note(
+            "当前网络没有记录的节点或链路异常，可从搜索选择任意对象。",
+        ));
+    } else {
+        let (_, _, page, pages) = page_bounds(
+            state,
+            PanelPage::IncidentQuick,
+            total,
+            QUICK_SOURCE_PAGE_SIZE,
+        );
+        for source in state
+            .workbench
+            .quick_sources
+            .page(page, QUICK_SOURCE_PAGE_SIZE)
+        {
+            children.push(
+                button(
+                    row![
+                        ui::icon(Icon::Siren, 13.0, ui::status_color(source.status)),
+                        Column::with_children(vec![
+                            text(source.title)
+                                .size(13)
+                                .font(ui::medium_font())
+                                .color(ui::TEXT)
+                                .wrapping(Wrapping::None)
+                                .into(),
+                            text(source.detail)
+                                .size(12)
+                                .color(ui::status_color(source.status))
+                                .wrapping(Wrapping::None)
+                                .into(),
+                        ])
+                        .spacing(1)
+                        .width(Length::Fill),
+                        text("设为源").size(12).color(ui::DANGER),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::SetIncidentSource(source.target))
+                .style(ui::list_button_style(false))
+                .padding([5, 6])
+                .width(Length::Fill)
+                .into(),
+            );
+        }
+        children.extend(pager_row(
+            state,
+            PanelPage::IncidentQuick,
+            total,
+            page,
+            pages,
+            QUICK_SOURCE_PAGE_SIZE,
+        ));
+    }
+    Column::with_children(children).spacing(8).into()
+}
+
+fn incident_controls(incident: &super::super::IncidentState) -> Element<'static, Message> {
+    let mut radii = Vec::new();
+    for radius in 1..=4 {
+        let active = incident.radius == radius;
+        radii.push(
+            button(text(format!("{radius} 层")).size(12).color(if active {
+                iced::Color::WHITE
+            } else {
+                ui::TEXT_SECONDARY
+            }))
+            .on_press(Message::SetIncidentRadius(radius))
+            .style(ui::segment_style(active))
+            .padding([5, 5])
+            .width(Length::Fill)
+            .into(),
+        );
+    }
+    let mut directions: Vec<Element<'static, Message>> = Vec::new();
+    for direction in IncidentDirection::ALL {
+        let active = incident.direction == direction;
+        directions.push(
+            button(text(direction.label()).size(12).color(if active {
+                iced::Color::WHITE
+            } else {
+                ui::TEXT_SECONDARY
+            }))
+            .on_press(Message::SetIncidentDirection(direction))
+            .style(ui::segment_style(active))
+            .padding([5, 4])
+            .width(Length::Fill)
+            .into(),
+        );
+    }
+    container(
+        Column::with_children(vec![
+            row![
+                text("邻接")
+                    .size(12)
+                    .font(ui::medium_font())
+                    .color(ui::TEXT_SECONDARY)
+                    .width(Length::Fixed(40.0)),
+                Row::with_children(radii).spacing(3).width(Length::Fill),
+            ]
+            .align_y(Alignment::Center)
+            .into(),
+            row![
+                text("方向")
+                    .size(12)
+                    .font(ui::medium_font())
+                    .color(ui::TEXT_SECONDARY)
+                    .width(Length::Fixed(40.0)),
+                Row::with_children(directions)
+                    .spacing(3)
+                    .width(Length::Fill),
+            ]
+            .align_y(Alignment::Center)
+            .into(),
+        ])
+        .spacing(6),
+    )
+    .padding(8)
+    .width(Length::Fill)
+    .style(|_| ui::soft_group_style())
+    .into()
+}
+
+fn incident_stat(
+    label: &'static str,
+    count: usize,
+    unit: &'static str,
+    color: iced::Color,
+) -> Element<'static, Message> {
+    container(
+        Column::with_children(vec![
+            row![
+                text(count.to_string())
+                    .size(17)
+                    .font(ui::semibold_font())
+                    .color(color),
+                text(unit).size(12).color(ui::TEXT_SECONDARY),
+            ]
+            .spacing(3)
+            .align_y(Alignment::End)
+            .into(),
+            text(label).size(12).color(ui::TEXT_SECONDARY).into(),
+        ])
+        .spacing(1),
+    )
+    .padding([7, 8])
+    .width(Length::Fill)
+    .style(|_| ui::stat_tile_style())
+    .into()
+}
+
+fn node_target_section(
+    state: &AppState,
+    scene: &Scene,
+    title: &'static str,
+    nodes: &[NodeIndex],
+    distances: &[Option<u8>],
+    key: PanelPage,
+    empty: &'static str,
+) -> Vec<Element<'static, Message>> {
+    let support_only = key == PanelPage::IncidentSupportNodes;
+    let mut children = vec![section_line(title, format!("{} 台", nodes.len()))];
+    if nodes.is_empty() {
+        children.push(muted_note(empty));
+        return children;
+    }
+    if support_only {
+        children.push(muted_note(
+            "邻域外业务端点由包内支撑关系推定，不占邻接半径。",
+        ));
+    }
+    let snapshot = scene.snapshot();
+    let (start, end, page, pages) = page_bounds(state, key, nodes.len(), super::PANEL_PAGE_SIZE);
+    for node_index in &nodes[start..end] {
+        let Some(node) = snapshot.nodes.get(*node_index as usize) else {
+            continue;
+        };
+        let suffix = if support_only {
+            " · 邻域外业务端点".to_owned()
+        } else {
+            distances
+                .get(*node_index as usize)
+                .and_then(|distance| *distance)
+                .map_or_else(String::new, |distance| {
+                    if distance == 0 {
+                        " · 源".to_owned()
+                    } else {
+                        format!(" · 邻接 {distance} 层")
+                    }
+                })
+        };
+        children.push(
+            button(
+                row![
+                    ui::icon(Icon::Monitor, 14.0, ui::status_color(node.status)),
+                    Column::with_children(vec![
+                        text(node.name.clone())
+                            .size(13)
+                            .font(ui::medium_font())
+                            .color(ui::TEXT)
+                            .wrapping(Wrapping::None)
+                            .into(),
+                        text(format!("{}{}", status_text(node.status), suffix))
+                            .size(12)
+                            .color(ui::status_color(node.status))
+                            .into(),
+                    ])
+                    .spacing(1)
+                    .width(Length::Fill),
+                    ui::icon(Icon::LocateFixed, 12.0, ui::TEXT_SECONDARY),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::Locate(FocusTarget::Node(node.id.clone())))
+            .style(ui::list_button_style(false))
+            .padding([5, 6])
+            .width(Length::Fill)
+            .into(),
+        );
+    }
+    children.extend(pager_row(
+        state,
+        key,
+        nodes.len(),
+        page,
+        pages,
+        super::PANEL_PAGE_SIZE,
+    ));
+    children
+}
+
+fn link_target_section(
+    state: &AppState,
+    scene: &Scene,
+    title: &'static str,
+    links: &[LinkIndex],
+    depths: Option<&[Option<u8>]>,
+    key: PanelPage,
+    empty: &'static str,
+) -> Vec<Element<'static, Message>> {
+    let mut children = vec![section_line(title, format!("{} 条", links.len()))];
+    if links.is_empty() {
+        children.push(muted_note(empty));
+        return children;
+    }
+    let snapshot = scene.snapshot();
+    let (start, end, page, pages) = page_bounds(state, key, links.len(), super::PANEL_PAGE_SIZE);
+    for link_index in &links[start..end] {
+        let Some(link) = snapshot.links.get(*link_index as usize) else {
+            continue;
+        };
+        let (source, target) = link_endpoints(scene, *link_index);
+        let depth = depths
+            .and_then(|depths| depths.get(*link_index as usize))
+            .and_then(|depth| *depth)
+            .map(|depth| {
+                if key == PanelPage::IncidentLinks && depth == 0 {
+                    "源链路".to_owned()
+                } else {
+                    format!("依赖深度 {depth}")
+                }
+            })
+            .unwrap_or_default();
+        let mut subtitle = format!(
+            "{} → {} · {} · {}",
+            source.node_name,
+            target.node_name,
+            layer_label_cn(link.layer),
+            status_text(link.status)
+        );
+        if !depth.is_empty() {
+            subtitle.push_str(" · ");
+            subtitle.push_str(&depth);
+        }
+        children.push(link_target_button(
+            link.name.clone(),
+            subtitle,
+            FocusTarget::Link(link.id.clone()),
+            link.status,
+        ));
+    }
+    children.extend(pager_row(
+        state,
+        key,
+        links.len(),
+        page,
+        pages,
+        super::PANEL_PAGE_SIZE,
+    ));
+    children
+}
+
+fn group_target_section(
+    state: &AppState,
+    scene: &Scene,
+    title: &'static str,
+    groups: &[String],
+    key: PanelPage,
+    empty: &'static str,
+) -> Vec<Element<'static, Message>> {
+    let mut children = vec![section_line(title, format!("{} 个", groups.len()))];
+    if groups.is_empty() {
+        children.push(muted_note(empty));
+        return children;
+    }
+    let snapshot = scene.snapshot();
+    let index = scene.network_index();
+    let (start, end, page, pages) = page_bounds(state, key, groups.len(), super::PANEL_PAGE_SIZE);
+    for id in &groups[start..end] {
+        let name = index
+            .group_index(id)
+            .and_then(|group| snapshot.groups.get(group as usize))
+            .map_or_else(|| "未命名分组".to_owned(), |group| group.name.clone());
+        children.push(
+            button(
+                row![
+                    ui::icon(Icon::ListTree, 14.0, ui::PRIMARY),
+                    text(name)
+                        .size(13)
+                        .font(ui::medium_font())
+                        .color(ui::TEXT)
+                        .wrapping(Wrapping::None),
+                    space::horizontal(),
+                    ui::icon(Icon::LocateFixed, 12.0, ui::TEXT_SECONDARY),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::Locate(FocusTarget::Group(id.clone())))
+            .style(ui::list_button_style(false))
+            .padding([5, 6])
+            .width(Length::Fill)
+            .into(),
+        );
+    }
+    children.extend(pager_row(
+        state,
+        key,
+        groups.len(),
+        page,
+        pages,
+        super::PANEL_PAGE_SIZE,
+    ));
+    children
+}
+
+fn source_title(scene: &Scene, source: &IncidentSource) -> String {
+    let snapshot = scene.snapshot();
+    let index = scene.network_index();
+    match source {
+        IncidentSource::Node(id) => index
+            .node_index(id)
+            .and_then(|node| snapshot.nodes.get(node as usize))
+            .map_or_else(|| "未知网元".to_owned(), |node| node.name.clone()),
+        IncidentSource::Link(id) => index
+            .link_index(id)
+            .and_then(|link| snapshot.links.get(link as usize))
+            .map_or_else(|| "未知链路".to_owned(), |link| link.name.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::QuickSourceCache;
+    use crate::analysis::{
+        FocusTarget, IncidentAnalysis, IncidentDirection, IncidentSource, NetworkSummary, ViewMode,
+    };
+    use crate::app::{boot, update, Message};
+    use crate::canvas::Selection;
+    use crate::cli::CliOptions;
+    use crate::pipeline::load_pipeline;
+    use iced::Size;
+    use std::path::PathBuf;
+
+    fn fixture_path(file: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/sample")
+            .join(file)
+    }
+
+    #[test]
+    fn quick_sources_cache_only_anomalous_nodes_and_links_and_paginate() {
+        let loaded = load_pipeline(&fixture_path("operations.topo.json")).unwrap();
+        let summary = NetworkSummary::from_scene(&loaded.scene);
+        let cache = QuickSourceCache::default();
+        cache.ensure(&loaded.scene, Some(&summary));
+        assert_eq!(cache.len(), 3);
+        let all = cache.all();
+        assert!(all
+            .iter()
+            .all(|source| !matches!(source.target, FocusTarget::Port(_))));
+        let first = cache.page(0, 2);
+        let second = cache.page(1, 2);
+        assert_eq!(first.len(), 2);
+        assert_eq!(second.len(), 1);
+        assert_ne!(first[0].target, second[0].target);
+    }
+
+    #[test]
+    fn provider_wan_radius_one_exposes_and_locates_both_remote_ce() {
+        let loaded = load_pipeline(&fixture_path("provider-wan.topo.json")).unwrap();
+        let analysis = IncidentAnalysis::compute(
+            &loaded.scene,
+            IncidentSource::Link("wan-phy-p1-p2".to_owned()),
+            1,
+            IncidentDirection::Both,
+            ViewMode::Comprehensive.layer_mask(),
+        )
+        .unwrap();
+        let support_names = analysis
+            .support_only_nodes
+            .iter()
+            .filter_map(|node| loaded.scene.snapshot().nodes.get(*node as usize))
+            .map(|node| node.name.as_str())
+            .collect::<Vec<_>>();
+        assert!(support_names.contains(&"客户 CE-A"));
+        assert!(support_names.contains(&"客户 CE-B"));
+        assert!(!analysis.support_links.is_empty());
+
+        let (mut state, _) = boot(CliOptions {
+            file: None,
+            capture_dir: None,
+            bench: None,
+            smoke_exit_ms: None,
+        });
+        state.canvas_logical_size = Some(Size::new(800.0, 600.0));
+        state.content_logical_size = Size::new(1440.0, 900.0);
+        state.dpi_scale = 1.0;
+        state.accept_normal_loaded(loaded, Some(crate::app::SceneOrigin::File));
+        state.loading = false;
+        let _ = update(
+            &mut state,
+            Message::SetIncidentSource(FocusTarget::Link("wan-phy-p1-p2".to_owned())),
+        );
+        let _ = update(&mut state, Message::SetIncidentRadius(1));
+        let incident = state.incident.as_ref().unwrap();
+        assert_eq!(incident.radius, 1);
+        assert_eq!(
+            incident
+                .analysis
+                .support_only_nodes
+                .iter()
+                .filter_map(|node| state.scene.as_ref()?.snapshot().nodes.get(*node as usize))
+                .map(|node| node.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["w03", "w04"]
+        );
+        for id in ["w03", "w04"] {
+            let _ = update(
+                &mut state,
+                Message::Locate(FocusTarget::Node(id.to_owned())),
+            );
+            assert!(matches!(&state.selection, Selection::Node { id: selected } if selected == id));
+        }
+    }
+
+    #[test]
+    fn control_only_link_keeps_only_endpoints_and_does_not_expand_neighbors() {
+        let loaded = load_pipeline(&fixture_path("evpn-fabric.topo.json")).unwrap();
+        let analysis = IncidentAnalysis::compute(
+            &loaded.scene,
+            IncidentSource::Link("dc-keepalive".to_owned()),
+            4,
+            IncidentDirection::Both,
+            ViewMode::Comprehensive.layer_mask(),
+        )
+        .unwrap();
+        assert!(analysis.source_control_only);
+        assert_eq!(analysis.source_nodes.len(), 2);
+        let mut affected_nodes = analysis.affected_nodes.clone();
+        affected_nodes.sort_unstable();
+        assert_eq!(affected_nodes, analysis.source_nodes);
+        assert!(analysis.neighborhood_links.is_empty());
+        assert!(analysis.support_links.is_empty());
+        assert!(analysis.support_only_nodes.is_empty());
+        assert!(analysis.affected_business_links.is_empty());
+    }
+}
