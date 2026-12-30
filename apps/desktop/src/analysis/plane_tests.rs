@@ -53,10 +53,7 @@ fn link_ids<'a>(scene: &'a Scene, links: &[LinkIndex]) -> Vec<&'a str> {
         .collect()
 }
 
-fn node_ids<'a>(
-    scene: &'a Scene,
-    nodes: &[topo_core::NodeIndex],
-) -> Vec<&'a str> {
+fn node_ids<'a>(scene: &'a Scene, nodes: &[topo_core::NodeIndex]) -> Vec<&'a str> {
     nodes
         .iter()
         .map(|&node| scene.snapshot().nodes[node as usize].id.as_str())
@@ -80,16 +77,10 @@ fn assert_incident_equivalent(left: &IncidentAnalysis, right: &IncidentAnalysis)
     assert_eq!(left.support_only_nodes, right.support_only_nodes);
     assert_eq!(left.support_only_groups, right.support_only_groups);
     assert_eq!(left.affected_groups, right.affected_groups);
-    assert_eq!(
-        left.affected_business_links,
-        right.affected_business_links
-    );
+    assert_eq!(left.affected_business_links, right.affected_business_links);
     assert_eq!(left.boundary_nodes, right.boundary_nodes);
     assert_eq!(left.upstream_dependencies, right.upstream_dependencies);
-    assert_eq!(
-        left.downstream_dependencies,
-        right.downstream_dependencies
-    );
+    assert_eq!(left.downstream_dependencies, right.downstream_dependencies);
     assert_eq!(left.bypass_candidates, right.bypass_candidates);
 }
 
@@ -114,21 +105,14 @@ fn assert_relation_directories_equal(
             assert_eq!(left_item.direction, right_item.direction);
         }
     }
-    assert_eq!(
-        left.parallel_group_total(),
-        right.parallel_group_total()
-    );
+    assert_eq!(left.parallel_group_total(), right.parallel_group_total());
     assert_eq!(
         left.parallel_group_page(0, usize::MAX),
         right.parallel_group_page(0, usize::MAX)
     );
 }
 
-fn projection_for(
-    scene: &Scene,
-    layers: LayerMask,
-    link_plane: Option<&str>,
-) -> Projection {
+fn projection_for(scene: &Scene, layers: LayerMask, link_plane: Option<&str>) -> Projection {
     Projection::new(
         scene,
         Camera::new(Point::new(0.0, 0.0), 1.0).unwrap(),
@@ -430,10 +414,7 @@ fn filtered_incident_keeps_declared_cross_plane_support_outside_bfs() {
         Some("missing"),
     )
     .unwrap();
-    assert_eq!(
-        node_ids(&scene, &no_match_node.affected_nodes),
-        vec!["w05"]
-    );
+    assert_eq!(node_ids(&scene, &no_match_node.affected_nodes), vec!["w05"]);
     assert!(no_match_node.affected_links.is_empty());
     assert!(no_match_node.boundary_nodes.is_empty());
 
@@ -570,8 +551,7 @@ fn evpn_and_branch_plane_filters_preserve_control_and_peer_link_facts() {
             .link(link)
             .is_some_and(|facts| facts.is_control_only())
     }));
-    assert!(!link_ids(&branch, &underlay.affected_links)
-        .contains(&"br-l3-ac-ap1-tunnel"));
+    assert!(!link_ids(&branch, &underlay.affected_links).contains(&"br-l3-ac-ap1-tunnel"));
 }
 
 #[test]
@@ -583,8 +563,7 @@ fn relation_directory_for_layers_filters_paths_but_keeps_declared_dependencies()
     let l3 = LayerMask::from_bits(LayerMask::L3_BIT);
     let node_a = FocusTarget::Node("a".to_owned());
 
-    let underlay =
-        RelationDirectory::for_layers(&scene, &node_a, all_layers, Some("underlay"));
+    let underlay = RelationDirectory::for_layers(&scene, &node_a, all_layers, Some("underlay"));
     assert_eq!(underlay.total(RelationSection::Direct), 3);
     assert_eq!(underlay.total(RelationSection::Upstream), 3);
     assert_eq!(underlay.total(RelationSection::Downstream), 3);
@@ -592,21 +571,16 @@ fn relation_directory_for_layers_filters_paths_but_keeps_declared_dependencies()
     assert!(direct
         .iter()
         .any(|item| item.subtitle.contains("phys-underlay-1")));
-    assert!(direct
-        .iter()
-        .any(|item| item.subtitle.contains("l2-seed")));
+    assert!(direct.iter().any(|item| item.subtitle.contains("l2-seed")));
     assert!(direct
         .iter()
         .all(|item| !item.subtitle.contains("phys-a-d")));
     assert!(direct
         .iter()
         .all(|item| !item.subtitle.contains("phys-custom")));
-    assert!(direct
-        .iter()
-        .all(|item| !item.subtitle.contains("l3-")));
+    assert!(direct.iter().all(|item| !item.subtitle.contains("l3-")));
 
-    let custom =
-        RelationDirectory::for_layers(&scene, &node_a, all_layers, Some("tenant-a"));
+    let custom = RelationDirectory::for_layers(&scene, &node_a, all_layers, Some("tenant-a"));
     assert_eq!(custom.total(RelationSection::Direct), 1);
     assert_eq!(custom.total(RelationSection::Upstream), 1);
     assert_eq!(custom.total(RelationSection::Downstream), 1);
@@ -628,12 +602,10 @@ fn relation_directory_for_layers_filters_paths_but_keeps_declared_dependencies()
     assert_eq!(custom.parallel_group_total(), 0);
 
     let port = FocusTarget::Port("b:parallel".to_owned());
-    let custom_port =
-        RelationDirectory::for_layers(&scene, &port, physical, Some("tenant-a"));
+    let custom_port = RelationDirectory::for_layers(&scene, &port, physical, Some("tenant-a"));
     assert_eq!(custom_port.total(RelationSection::Direct), 1);
     assert_eq!(custom_port.total(RelationSection::Members), 1);
-    assert!(custom_port
-        .page(&scene, RelationSection::Members, 0, 10)[0]
+    assert!(custom_port.page(&scene, RelationSection::Members, 0, 10)[0]
         .title
         .contains("phys-custom"));
 
@@ -658,10 +630,7 @@ fn relation_directory_for_layers_filters_paths_but_keeps_declared_dependencies()
     );
     let physical_custom_group =
         RelationDirectory::for_layers(&scene, &group, physical, Some("tenant-a"));
-    assert_eq!(
-        physical_custom_group.total(RelationSection::Members),
-        2
-    );
+    assert_eq!(physical_custom_group.total(RelationSection::Members), 2);
     assert!(physical_custom_group.subtitle().contains("2 个成员"));
 
     let seed = FocusTarget::Link("l2-seed".to_owned());
@@ -670,10 +639,11 @@ fn relation_directory_for_layers_filters_paths_but_keeps_declared_dependencies()
     assert_eq!(dependency_directory.total(RelationSection::Direct), 2);
     assert_eq!(dependency_directory.total(RelationSection::Supports), 2);
     assert_eq!(dependency_directory.total(RelationSection::Carriers), 1);
-    assert!(dependency_directory
-        .page(&scene, RelationSection::Carriers, 0, 10)[0]
-        .title
-        .contains("l3-overlay"));
+    assert!(
+        dependency_directory.page(&scene, RelationSection::Carriers, 0, 10)[0]
+            .title
+            .contains("l3-overlay")
+    );
 
     let physical_view = RelationDirectory::for_view(&scene, &node_a, ViewMode::Physical);
     let physical_layers = RelationDirectory::for_layers(&scene, &node_a, physical, None);
@@ -772,7 +742,5 @@ fn incident_boundary_and_cut_dependencies_share_layer_and_plane_visibility() {
         vec![node_index(&scene, "b")]
     );
     assert_eq!(combined_layers.downstream_dependencies, vec![bd]);
-    assert!(!combined_layers
-        .downstream_dependencies
-        .contains(&bc));
+    assert!(!combined_layers.downstream_dependencies.contains(&bc));
 }

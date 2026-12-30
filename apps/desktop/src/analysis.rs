@@ -1217,9 +1217,8 @@ impl IncidentAnalysis {
             IncidentSource::Node(_) => None,
         };
         if link_plane.is_some()
-            && source_link.is_some_and(|link| {
-                !link_visible_in_layers(scene, link, layers, link_plane)
-            })
+            && source_link
+                .is_some_and(|link| !link_visible_in_layers(scene, link, layers, link_plane))
         {
             return None;
         }
@@ -1431,12 +1430,7 @@ impl IncidentAnalysis {
                 continue;
             };
             if is_control_only(link_index as LinkIndex)
-                || !link_visible_in_layers(
-                    scene,
-                    link_index as LinkIndex,
-                    layers,
-                    link_plane,
-                )
+                || !link_visible_in_layers(scene, link_index as LinkIndex, layers, link_plane)
             {
                 continue;
             }
@@ -1966,9 +1960,7 @@ impl RelationDirectory {
                 for entry in index
                     .adjacency_for_node(node_index)
                     .iter()
-                    .filter(|entry| {
-                        link_visible_in_layers(scene, entry.link, layers, link_plane)
-                    })
+                    .filter(|entry| link_visible_in_layers(scene, entry.link, layers, link_plane))
                 {
                     if directory.total(RelationSection::Direct) >= take_limit {
                         break;
@@ -2154,9 +2146,7 @@ impl RelationDirectory {
                 for &link in index
                     .links_for_port(port_index)
                     .iter()
-                    .filter(|&&link| {
-                        link_visible_in_layers(scene, link, layers, link_plane)
-                    })
+                    .filter(|&&link| link_visible_in_layers(scene, link, layers, link_plane))
                 {
                     if directory.total(RelationSection::Members) >= take_limit {
                         break;
