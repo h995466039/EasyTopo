@@ -193,6 +193,10 @@ pub enum CanvasEvent {
         x: f64,
         y: f64,
     },
+    PointerMovedOutside {
+        x: f64,
+        y: f64,
+    },
     PointerLeft,
     ButtonPressed {
         button: mouse::Button,
@@ -200,6 +204,11 @@ pub enum CanvasEvent {
         y: f64,
     },
     ButtonReleased {
+        button: mouse::Button,
+        x: f64,
+        y: f64,
+    },
+    ButtonReleasedOutside {
         button: mouse::Button,
         x: f64,
         y: f64,
@@ -387,22 +396,27 @@ impl canvas::Program<crate::app::Message> for CanvasProgram {
             canvas::Event::Mouse(mouse_event) => {
                 let message = match mouse_event {
                     mouse::Event::CursorMoved { position } => {
-                        let inside = cursor.position_in(bounds);
-                        let point = if let Some(point) = inside {
-                            Some(point)
+                        let (point, outside) = if let Some(point) = cursor.position_in(bounds) {
+                            (Some(point), false)
                         } else if state.active_button.is_some() {
-                            Some(clamp_to_bounds(*position, bounds))
+                            (Some(clamp_to_bounds(*position, bounds)), true)
                         } else {
-                            None
+                            (None, true)
                         };
                         if let Some(point) = point {
                             state.last_inside = Some(point);
-                            Some(crate::app::Message::CanvasEvent(
+                            let event = if outside {
+                                CanvasEvent::PointerMovedOutside {
+                                    x: f64::from(point.x),
+                                    y: f64::from(point.y),
+                                }
+                            } else {
                                 CanvasEvent::PointerMoved {
                                     x: f64::from(point.x),
                                     y: f64::from(point.y),
-                                },
-                            ))
+                                }
+                            };
+                            Some(crate::app::Message::CanvasEvent(event))
                         } else if state.last_inside.take().is_some() {
                             Some(crate::app::Message::CanvasEvent(CanvasEvent::PointerLeft))
                         } else {
@@ -410,12 +424,11 @@ impl canvas::Program<crate::app::Message> for CanvasProgram {
                         }
                     }
                     mouse::Event::CursorLeft => {
+                        // Keep the held-button release anchor, but still cancel click chains.
                         if state.active_button.is_none() {
                             state.last_inside = None;
-                            Some(crate::app::Message::CanvasEvent(CanvasEvent::PointerLeft))
-                        } else {
-                            None
                         }
+                        Some(crate::app::Message::CanvasEvent(CanvasEvent::PointerLeft))
                     }
                     mouse::Event::ButtonPressed(button) => {
                         let point = cursor.position_in(bounds);
@@ -438,24 +451,34 @@ impl canvas::Program<crate::app::Message> for CanvasProgram {
                         if !was_active {
                             return None;
                         }
-                        let point = cursor
-                            .position_in(bounds)
-                            .or_else(|| {
+                        let (point, outside) = if let Some(point) = cursor.position_in(bounds) {
+                            (point, false)
+                        } else {
+                            (
                                 cursor
                                     .position()
                                     .map(|position| clamp_to_bounds(position, bounds))
-                            })
-                            .or(state.last_inside)
-                            .unwrap_or(Point::ORIGIN);
+                                    .or(state.last_inside)
+                                    .unwrap_or(Point::ORIGIN),
+                                true,
+                            )
+                        };
                         state.active_button = None;
                         state.last_inside = Some(point);
-                        Some(crate::app::Message::CanvasEvent(
+                        let event = if outside {
+                            CanvasEvent::ButtonReleasedOutside {
+                                button: *button,
+                                x: f64::from(point.x),
+                                y: f64::from(point.y),
+                            }
+                        } else {
                             CanvasEvent::ButtonReleased {
                                 button: *button,
                                 x: f64::from(point.x),
                                 y: f64::from(point.y),
-                            },
-                        ))
+                            }
+                        };
+                        Some(crate::app::Message::CanvasEvent(event))
                     }
                     mouse::Event::WheelScrolled { delta } => {
                         cursor.position_in(bounds).map(|point| {

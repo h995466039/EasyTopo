@@ -2859,6 +2859,10 @@ impl AppState {
             CanvasEvent::PointerMoved { x, y } => {
                 self.handle_pointer_move(LogicalPoint::new(x, y));
             }
+            CanvasEvent::PointerMovedOutside { x, y } => {
+                self.cancel_aggregate_click();
+                self.handle_pointer_move(LogicalPoint::new(x, y));
+            }
             CanvasEvent::PointerLeft => {
                 self.cancel_aggregate_click();
                 if self.drag.is_none()
@@ -2883,6 +2887,10 @@ impl AppState {
                 self.handle_pointer_press(LogicalPoint::new(x, y), button);
             }
             CanvasEvent::ButtonReleased { button, x, y } => {
+                self.handle_pointer_release(LogicalPoint::new(x, y), button);
+            }
+            CanvasEvent::ButtonReleasedOutside { button, x, y } => {
+                self.cancel_aggregate_click();
                 self.handle_pointer_release(LogicalPoint::new(x, y), button);
             }
             CanvasEvent::Wheel {

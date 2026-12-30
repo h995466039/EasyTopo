@@ -277,15 +277,18 @@ mod tests {
         boot, update, AppState, BenchController, Message, NavigationCategory, NoticeTone,
         PanelPage, RightTab, SceneOrigin, TemporaryReturnKind, MAX_TEMPORARY_RETURNS,
     };
-    use crate::canvas::{CanvasEvent, Selection};
+    use crate::canvas::{CanvasEvent, CanvasProgram, CanvasState, Selection};
     use crate::cli::{BenchCli, BenchMode, CliOptions};
     use crate::pipeline::{
         load_builtin, load_demo, load_pipeline_cancellable, load_sample, BuiltinNetwork,
         LoadedScene,
     };
-    use iced::{keyboard, mouse, window, Size};
+    use iced::widget::canvas;
+    use iced::{keyboard, mouse, window, Point, Rectangle, Size};
     use std::path::PathBuf;
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
+    use topo_core::Point as WorldPoint;
     use topo_render::{pick_at_default, Camera, LogicalPoint, PickHit};
 
     #[derive(Clone)]
@@ -409,6 +412,87 @@ mod tests {
 
     fn send_canvas(state: &mut AppState, event: CanvasEvent) {
         let _ = update(state, Message::CanvasEvent(event));
+    }
+
+    fn send_canvas_mouse(
+        state: &mut AppState,
+        canvas_state: &mut CanvasState,
+        event: mouse::Event,
+        cursor: mouse::Cursor,
+    ) -> Option<CanvasEvent> {
+        let program = CanvasProgram {
+            model: Arc::clone(&state.model),
+        };
+        let action = <CanvasProgram as canvas::Program<Message>>::update(
+            &program,
+            canvas_state,
+            &canvas::Event::Mouse(event),
+            Rectangle::new(Point::ORIGIN, Size::new(800.0, 600.0)),
+            cursor,
+        )?;
+        let (message, _, _) = action.into_inner();
+        let message = message?;
+        let event = match &message {
+            Message::CanvasEvent(event) => event.clone(),
+            _ => return None,
+        };
+        let _ = update(state, message);
+        Some(event)
+    }
+
+    fn near_edge_aggregate() -> (AppState, AggregateTarget) {
+        let mut state = demo_state();
+        let mut target = demo_target(&mut state, 2);
+        let projection = state.projection.as_ref().expect("projection should exist");
+        let viewport = projection.viewport().logical_size();
+        let zoom = projection.camera().zoom;
+        let world = projection.logical_to_world(target.point);
+        let edge = LogicalPoint::new(viewport.width - 3.0, viewport.height * 0.5);
+        let camera_center = WorldPoint::new(
+            world.x - (edge.x - viewport.width * 0.5) / zoom,
+            world.y - (edge.y - viewport.height * 0.5) / zoom,
+        );
+        state.camera = Some(Camera::new(camera_center, zoom).expect("camera should build"));
+        state.view_generation = state.view_generation.wrapping_add(1).max(1);
+        state.rebuild_projection(state.base_projection_config(), None);
+        state.tile_pool.cancel_all();
+        target.point = edge;
+        assert!(matches!(
+            pick_at_default(
+                state.scene.as_ref().expect("scene should exist"),
+                state.projection.as_ref().expect("projection should exist"),
+                target.point,
+            ),
+            Some(PickHit::Aggregate(pick)) if pick.key == target.key
+        ));
+        (state, target)
+    }
+
+    fn primed_edge_double_click() -> (AppState, CanvasState, LogicalPoint, Camera) {
+        let (mut state, target) = near_edge_aggregate();
+        let mut canvas_state = CanvasState::default();
+        let point = Point::new(target.point.x as f32, target.point.y as f32);
+        for event in [
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+        ] {
+            send_canvas_mouse(
+                &mut state,
+                &mut canvas_state,
+                event,
+                mouse::Cursor::Available(point),
+            );
+        }
+        assert!(state.aggregate_click_tracker.last_click.is_some());
+        let camera = state.camera.expect("camera should exist");
+        (state, canvas_state, target.point, camera)
+    }
+
+    fn assert_no_aggregate_drill(state: &AppState, camera: Camera) {
+        assert_eq!(state.camera, Some(camera));
+        assert!(state.temporary_returns.is_empty());
+        assert!(state.aggregate_click_tracker.press.is_none());
+        assert!(state.aggregate_click_tracker.last_click.is_none());
     }
 
     fn key_press(key: keyboard::Key, physical_key: keyboard::key::Physical) -> keyboard::Event {
@@ -1108,6 +1192,101 @@ mod tests {
         assert_eq!(state.camera, camera);
         assert!(state.temporary_returns.is_empty());
         state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn canvas_boundary_signals_cancel_aggregate_double_click_chain() {
+        let point = |logical: LogicalPoint| Point::new(logical.x as f32, logical.y as f32);
+
+        let (mut state, mut canvas_state, target, camera) = primed_edge_double_click();
+        let target_point = point(target);
+        send_canvas_mouse(
+            &mut state,
+            &mut canvas_state,
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+            mouse::Cursor::Available(target_point),
+        );
+        assert!(matches!(
+            send_canvas_mouse(
+                &mut state,
+                &mut canvas_state,
+                mouse::Event::CursorLeft,
+                mouse::Cursor::Unavailable,
+            ),
+            Some(CanvasEvent::PointerLeft)
+        ));
+        assert_no_aggregate_drill(&state, camera);
+        send_canvas_mouse(
+            &mut state,
+            &mut canvas_state,
+            mouse::Event::CursorMoved {
+                position: target_point,
+            },
+            mouse::Cursor::Available(target_point),
+        );
+        send_canvas_mouse(
+            &mut state,
+            &mut canvas_state,
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+            mouse::Cursor::Available(target_point),
+        );
+        assert_no_aggregate_drill(&state, camera);
+
+        let (mut state, mut canvas_state, target, camera) = primed_edge_double_click();
+        let target_point = point(target);
+        let outside = Point::new(808.0, target_point.y);
+        send_canvas_mouse(
+            &mut state,
+            &mut canvas_state,
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+            mouse::Cursor::Available(target_point),
+        );
+        assert!(matches!(
+            send_canvas_mouse(
+                &mut state,
+                &mut canvas_state,
+                mouse::Event::CursorMoved { position: outside },
+                mouse::Cursor::Available(outside),
+            ),
+            Some(CanvasEvent::PointerMovedOutside { x, y })
+                if x == 800.0 && y == f64::from(target_point.y)
+        ));
+        assert_no_aggregate_drill(&state, camera);
+        send_canvas_mouse(
+            &mut state,
+            &mut canvas_state,
+            mouse::Event::CursorMoved {
+                position: target_point,
+            },
+            mouse::Cursor::Available(target_point),
+        );
+        send_canvas_mouse(
+            &mut state,
+            &mut canvas_state,
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+            mouse::Cursor::Available(target_point),
+        );
+        assert_no_aggregate_drill(&state, camera);
+
+        let (mut state, mut canvas_state, target, camera) = primed_edge_double_click();
+        let target_point = point(target);
+        send_canvas_mouse(
+            &mut state,
+            &mut canvas_state,
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+            mouse::Cursor::Available(target_point),
+        );
+        assert!(matches!(
+            send_canvas_mouse(
+                &mut state,
+                &mut canvas_state,
+                mouse::Event::ButtonReleased(mouse::Button::Left),
+                mouse::Cursor::Unavailable,
+            ),
+            Some(CanvasEvent::ButtonReleasedOutside { x, y, .. })
+                if x == f64::from(target_point.x) && y == f64::from(target_point.y)
+        ));
+        assert_no_aggregate_drill(&state, camera);
     }
 
     #[test]
