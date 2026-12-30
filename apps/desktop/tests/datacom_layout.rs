@@ -891,13 +891,152 @@ fn declared_ring_mismatch_and_logical_closure_do_not_fabricate_edges() {
 }
 
 #[test]
-fn ha_ring_context_remains_semantic_when_rearranged() {
+fn redundant_declared_ring_and_chain_follow_physical_adjacency() {
+    let nodes = || {
+        vec![
+            (
+                "z-primary",
+                json!({
+                    "redundancy": [membership(
+                        "ring-ha",
+                        Some("scope"),
+                        "active_standby",
+                        "active",
+                        Some("primary")
+                    )]
+                }),
+            ),
+            (
+                "a-standby",
+                json!({
+                    "redundancy": [membership(
+                        "ring-ha",
+                        Some("scope"),
+                        "active_standby",
+                        "standby",
+                        Some("secondary")
+                    )]
+                }),
+            ),
+            ("n2", Value::Null),
+            ("n3", Value::Null),
+        ]
+    };
+    let ring = synthetic_package(
+        &nodes(),
+        &[
+            ("z-primary", "a-standby"),
+            ("a-standby", "n2"),
+            ("n2", "n3"),
+            ("n3", "z-primary"),
+        ],
+        json!({"solution": "branch", "topology": "ring"}),
+        None,
+    );
+    let chain = synthetic_package(
+        &nodes(),
+        &[("z-primary", "n2"), ("n2", "n3"), ("n3", "a-standby")],
+        json!({"solution": "branch", "topology": "chain"}),
+        None,
+    );
+
+    for (label, kind, seed, bytes) in [
+        ("redundant-ring", NetworkKind::Ring, 71, ring),
+        ("redundant-chain", NetworkKind::Chain, 73, chain),
+    ] {
+        let bytes = shuffled_package(&bytes, seed);
+        let baseline = load_bytes(
+            &format!("{label}-baseline"),
+            &strip_datacom_extensions(&bytes),
+        );
+        let loaded = load_bytes(label, &bytes);
+        assert_eq!(
+            NetworkSummary::from_scene(&loaded.scene)
+                .classification
+                .kind,
+            kind,
+            "{label}"
+        );
+        assert_same_positions(
+            &positions_by_id(&baseline),
+            &positions_by_id(&loaded),
+            label,
+        );
+        assert_eq!(loaded.layout.stats, baseline.layout.stats, "{label}");
+
+        let package = validate(&bytes);
+        assert_eq!(
+            solution_positions(&package, &|| false).unwrap(),
+            None,
+            "{label}"
+        );
+        let rearranged = rearrange_solution_positions(&package, &|| false)
+            .unwrap()
+            .unwrap();
+        assert_same_positions(
+            &positions_by_id(&baseline),
+            &points_by_id(&package, &rearranged),
+            label,
+        );
+
+        let (saved_bytes, saved_positions) = scramble_positions(&bytes);
+        let saved_opened = load_bytes(&format!("{label}-saved"), &saved_bytes);
+        assert_same_positions(
+            &saved_positions,
+            &positions_by_id(&saved_opened),
+            &format!("{label} saved positions"),
+        );
+        let saved_package = validate(&saved_bytes);
+        let preserved = solution_positions(&saved_package, &|| false)
+            .unwrap()
+            .unwrap();
+        assert_same_positions(
+            &saved_positions,
+            &points_by_id(&saved_package, &preserved),
+            &format!("{label} preserved positions"),
+        );
+        let saved_rearranged = rearrange_solution_positions(&saved_package, &|| false)
+            .unwrap()
+            .unwrap();
+        assert_same_positions(
+            &positions_by_id(&baseline),
+            &points_by_id(&saved_package, &saved_rearranged),
+            &format!("{label} rearranged positions"),
+        );
+
+        let layered = points_by_id(
+            &package,
+            &rearrange_layered_positions(&package, &|| false)
+                .unwrap()
+                .unwrap(),
+        );
+        assert_close(layered["z-primary"].y, layered["a-standby"].y);
+        assert_close(
+            (layered["z-primary"].x - layered["a-standby"].x).abs(),
+            210.0,
+        );
+        let physical = positions_by_id(&baseline);
+        if kind == NetworkKind::Ring {
+            assert!(
+                (physical["z-primary"].y - physical["a-standby"].y).abs() > 100.0,
+                "{label} should keep its circular geometry"
+            );
+        } else {
+            for pair in ["a-standby", "n3", "n2", "z-primary"].windows(2) {
+                assert!(physical[pair[0]].x < physical[pair[1]].x, "{label}");
+            }
+            assert!(physical["z-primary"].x - physical["a-standby"].x > 400.0);
+        }
+    }
+}
+
+#[test]
+fn explicit_levels_override_redundant_declared_ring() {
     let nodes = [
         (
             "z-primary",
             json!({
-                "role": "firewall",
-                "device_type": "firewall",
+                "level": "top",
                 "redundancy": [membership(
                     "ring-ha",
                     Some("scope"),
@@ -910,8 +1049,7 @@ fn ha_ring_context_remains_semantic_when_rearranged() {
         (
             "a-standby",
             json!({
-                "role": "firewall",
-                "device_type": "firewall",
+                "level": "top",
                 "redundancy": [membership(
                     "ring-ha",
                     Some("scope"),
@@ -921,8 +1059,8 @@ fn ha_ring_context_remains_semantic_when_rearranged() {
                 )]
             }),
         ),
-        ("n2", json!({"role": "firewall", "device_type": "firewall"})),
-        ("n3", json!({"role": "firewall", "device_type": "firewall"})),
+        ("n2", json!({"level": "bottom"})),
+        ("n3", json!({"level": "bottom"})),
     ];
     let bytes = synthetic_package(
         &nodes,
@@ -932,34 +1070,33 @@ fn ha_ring_context_remains_semantic_when_rearranged() {
             ("n2", "n3"),
             ("n3", "z-primary"),
         ],
-        json!({"solution": "branch", "topology": "ring"}),
+        json!({
+            "solution": "branch",
+            "topology": "ring",
+            "levels": [
+                {"id": "top", "name": "上层", "order": 0, "roles": []},
+                {"id": "bottom", "name": "下层", "order": 1, "roles": []}
+            ]
+        }),
         None,
     );
     let package = validate(&bytes);
-    let expected = solution_positions(&package, &|| false).unwrap().unwrap();
-    let rearranged = rearrange_solution_positions(&package, &|| false)
+    let expected = solution_positions(&package, &|| false)
         .unwrap()
-        .unwrap();
-    assert_eq!(rearranged, expected);
-    let layered = rearrange_layered_positions(&package, &|| false)
-        .unwrap()
-        .unwrap();
-    assert_eq!(layered, expected);
-
-    let positions = points_by_id(&package, &rearranged);
-    assert!(positions["z-primary"].x < positions["a-standby"].x);
+        .expect("explicit levels override declared ring topology");
+    let positions = points_by_id(&package, &expected);
     assert_close(positions["z-primary"].y, positions["a-standby"].y);
-
-    let (saved_bytes, _) = scramble_positions(&bytes);
-    let saved_package = validate(&saved_bytes);
+    assert!(positions["z-primary"].x < positions["a-standby"].x);
+    assert_close(positions["n2"].y, positions["n3"].y);
+    assert!(positions["z-primary"].y < positions["n2"].y);
     assert_eq!(
-        rearrange_solution_positions(&saved_package, &|| false)
+        rearrange_solution_positions(&package, &|| false)
             .unwrap()
             .unwrap(),
         expected
     );
     assert_eq!(
-        rearrange_layered_positions(&saved_package, &|| false)
+        rearrange_layered_positions(&package, &|| false)
             .unwrap()
             .unwrap(),
         expected

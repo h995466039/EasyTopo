@@ -71,8 +71,30 @@ fn canonical_vocabulary_and_labels_cover_required_aliases() {
         ("CE 数据中心交换机", "ce_switch"),
         ("FW 防火墙", "firewall"),
         ("核心网 路由器", "router"),
+        ("核心网 ROUTER", "router"),
         ("接入网 交换机", "switch"),
+        ("接入网 SWITCH", "switch"),
+        ("接入网 路由器", "router"),
         ("WLAN", "wlan"),
+        ("华为 AR 路由器", "ar"),
+        ("华为AR路由器", "ar"),
+        ("HUAWEI AR 路由器", "ar"),
+        ("Huawei AR Router", "ar"),
+        ("华为 S 交换机", "s_switch"),
+        ("华为S交换机", "s_switch"),
+        ("Huawei S Switch", "s_switch"),
+        ("华为 CE 数据中心交换机", "ce_switch"),
+        ("HUAWEI CE 数据中心交换机", "ce_switch"),
+        ("Huawei CE Data Center Switch", "ce_switch"),
+        ("CloudEngine", "ce_switch"),
+        ("cloud engine", "ce_switch"),
+        ("华为 CloudEngine", "ce_switch"),
+        ("华为 FW 防火墙", "firewall"),
+        ("HUAWEI FW 防火墙", "firewall"),
+        ("Huawei FW Firewall", "firewall"),
+        ("wlan", "wlan"),
+        ("W LAN", "wlan"),
+        ("Wireless LAN", "wlan"),
         ("AC", "ac"),
         ("AP", "ap"),
         ("Server", "server"),
@@ -82,6 +104,16 @@ fn canonical_vocabulary_and_labels_cover_required_aliases() {
     for (input, expected) in device_types {
         assert_eq!(canonical_device_type(input), Some(expected), "{input}");
     }
+    for unsupported in [
+        "华为 AR 路由器管理节点",
+        "CloudEngine 6800",
+        "S 交换机专用说明",
+        "华为 FW 防火墙策略",
+    ] {
+        assert_eq!(canonical_device_type(unsupported), None, "{unsupported}");
+    }
+    assert_eq!(canonical_device_type("CE"), Some("ce_switch"));
+    assert_eq!(canonical_role("CE"), Some("ce"));
 
     for (input, expected) in [
         ("Core-Network", "core_network"),
@@ -780,6 +812,8 @@ fn compound_device_types_supply_domain_hints_only_without_explicit_domains() {
         "nodes": [
             {"id": "core", "name": "Core", "layers": ["physical"],
              "extensions": {"cn.easytopo.datacom": {"device_type": "核心网 路由器"}}},
+            {"id": "access-switch", "name": "Access Switch", "layers": ["physical"],
+             "extensions": {"cn.easytopo.datacom": {"device_type": "接入网 交换机"}}},
             {"id": "access", "name": "Access", "layers": ["physical"],
              "extensions": {"cn.easytopo.datacom": {
                  "device_type": "接入网 交换机", "domain": "广域网"
@@ -800,6 +834,12 @@ fn compound_device_types_supply_domain_hints_only_without_explicit_domains() {
         .unwrap();
     assert_eq!(core.device_type.as_deref(), Some("router"));
     assert_eq!(core.domain.as_deref(), Some("core_network"));
+
+    let access_switch = datacom
+        .node(package.index.node_index("access-switch").unwrap())
+        .unwrap();
+    assert_eq!(access_switch.device_type.as_deref(), Some("switch"));
+    assert_eq!(access_switch.domain.as_deref(), Some("access_network"));
 
     let access = datacom
         .node(package.index.node_index("access").unwrap())

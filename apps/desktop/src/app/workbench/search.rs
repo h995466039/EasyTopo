@@ -676,11 +676,16 @@ mod tests {
             &hit.target,
             FocusTarget::Node(id) if id == "e05" || id == "e06"
         )));
-        let active_matches = filter_entries(&evpn_entries, "转发中/活跃", 240);
-        assert!(active_matches
+        let active_matches = filter_entries(&evpn_entries, "活跃", 240);
+        for id in ["e05", "e06"] {
+            assert!(active_matches
+                .hits
+                .iter()
+                .any(|hit| matches!(&hit.target, FocusTarget::Node(hit_id) if hit_id == id)));
+        }
+        assert!(filter_entries(&evpn_entries, "转发中/活跃", 240)
             .hits
-            .iter()
-            .any(|hit| matches!(&hit.target, FocusTarget::Node(id) if id == "e05")));
+            .is_empty());
 
         let ambiguous = scene_from_value(json!({
             "schema_version": "1.0",
