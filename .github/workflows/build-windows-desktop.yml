@@ -1,0 +1,54 @@
+name: Build Windows Desktop
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -C target-feature=+crt-static
+
+jobs:
+  build-windows-desktop:
+    name: Windows x64 desktop
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-x64-release
+
+      - name: Build and package desktop app
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+
+      - name: Smoke test packaged executable
+        shell: pwsh
+        run: |
+          $exe = "target/package/EasyTopo-Windows-x64/EasyTopo.exe"
+          & $exe --help
+          if ($LASTEXITCODE -ne 0) {
+            throw "Packaged executable exited with code $LASTEXITCODE"
+          }
+
+      - name: Upload Windows desktop artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: EasyTopo-Windows-x64
+          path: target/package/EasyTopo-Windows-x64/
+          if-no-files-found: error
