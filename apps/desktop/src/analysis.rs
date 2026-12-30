@@ -66,8 +66,8 @@ impl ViewMode {
     pub const fn description(self) -> &'static str {
         match self {
             Self::Comprehensive => "全部设备、端口和跨层链路",
-            Self::Physical => "物理设备、成员链路、聚合与自环",
-            Self::L2 => "VLAN 与二层链路",
+            Self::Physical => "物理设备、成员链路与自环",
+            Self::L2 => "VLAN、二层聚合与二层链路",
             Self::L3 => "路由、三层链路与方向",
             Self::Logical => "突出 forward 业务与 supports 承载关系",
             Self::PhysicalL2 => "物理与二层链路组合",
@@ -2836,6 +2836,13 @@ mod tests {
     }
 
     #[test]
+    fn physical_description_keeps_aggregation_and_vlan_on_l2() {
+        assert_eq!(ViewMode::Physical.description(), "物理设备、成员链路与自环");
+        assert!(ViewMode::L2.description().contains("聚合"));
+        assert!(ViewMode::L2.description().contains("VLAN"));
+    }
+
+    #[test]
     fn summary_indexes_port_anomalies_and_keeps_unknown_objects_separate() {
         let scene = scene_from_value(json!({
             "schema_version": "1.0",
@@ -4290,6 +4297,102 @@ mod tests {
     }
 
     #[test]
+    fn datacom_summary_keeps_node_domains_explicit_and_distinguishes_global_domain() {
+        let scene = scene_from_value(json!({
+            "schema_version": "1.0",
+            "network_id": "node-domains",
+            "name": "Node domains",
+            "nodes": [
+                {
+                    "id": "access-switch",
+                    "name": "Access switch",
+                    "status": "up",
+                    "layers": ["physical"],
+                    "extensions": {
+                        "cn.easytopo.datacom": {
+                            "device_type": "接入网 交换机"
+                        }
+                    }
+                },
+                {
+                    "id": "access-router",
+                    "name": "Access router",
+                    "status": "up",
+                    "layers": ["physical"],
+                    "extensions": {
+                        "cn.easytopo.datacom": {
+                            "device_type": "接入网 路由器"
+                        }
+                    }
+                },
+                {
+                    "id": "custom",
+                    "name": "Custom domain",
+                    "status": "up",
+                    "layers": ["physical"],
+                    "extensions": {
+                        "cn.easytopo.datacom": {
+                            "device_type": "核心网 路由器",
+                            "domain": "量子域"
+                        }
+                    }
+                },
+                {
+                    "id": "untyped",
+                    "name": "No inferred domain",
+                    "status": "up",
+                    "layers": ["physical"],
+                    "extensions": {
+                        "cn.easytopo.datacom": {
+                            "device_type": "router",
+                            "role": "core"
+                        }
+                    }
+                }
+            ],
+            "ports": [],
+            "links": [],
+            "extensions": {
+                "cn.easytopo.datacom": {
+                    "domain": "wan"
+                }
+            }
+        }));
+        let summary = NetworkSummary::from_scene(&scene);
+
+        assert_eq!(summary.datacom.domain.as_deref(), Some("wan"));
+        assert_eq!(summary.datacom.domain_label.as_deref(), Some("广域网"));
+        assert_eq!(
+            summary
+                .datacom
+                .domains
+                .iter()
+                .map(|bucket| {
+                    (
+                        bucket.key.as_str(),
+                        bucket.label.as_str(),
+                        bucket.count,
+                        bucket
+                            .nodes
+                            .iter()
+                            .map(|&node| scene.snapshot().nodes[node as usize].id.as_str())
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    "access_network",
+                    "接入网",
+                    2,
+                    vec!["access-switch", "access-router"],
+                ),
+                ("量子域", "量子域", 1, vec!["custom"]),
+            ]
+        );
+    }
+
+    #[test]
     fn empty_or_unknown_datacom_extensions_do_not_create_fake_overview_facts() {
         let scene = scene_from_value(json!({
             "schema_version": "1.0",
@@ -4986,6 +5089,32 @@ mod tests {
         assert_eq!(datacom.topology_label.as_deref(), Some("双归属"));
         assert_eq!(datacom.domain.as_deref(), Some("wan"));
         assert_eq!(datacom.domain_label.as_deref(), Some("广域网"));
+        let core = datacom
+            .domains
+            .iter()
+            .find(|bucket| bucket.key == "core_network")
+            .expect("provider WAN core network domain");
+        let access = datacom
+            .domains
+            .iter()
+            .find(|bucket| bucket.key == "access_network")
+            .expect("provider WAN access network domain");
+        assert_eq!((core.label.as_str(), core.count), ("核心网", 4));
+        assert_eq!((access.label.as_str(), access.count), ("接入网", 2));
+        let mut core_ids = core
+            .nodes
+            .iter()
+            .map(|&node| scene.snapshot().nodes[node as usize].id.as_str())
+            .collect::<Vec<_>>();
+        core_ids.sort_unstable();
+        assert_eq!(core_ids, vec!["w01", "w02", "w05", "w06"]);
+        let mut access_ids = access
+            .nodes
+            .iter()
+            .map(|&node| scene.snapshot().nodes[node as usize].id.as_str())
+            .collect::<Vec<_>>();
+        access_ids.sort_unstable();
+        assert_eq!(access_ids, vec!["w03", "w04"]);
         assert_eq!(
             datacom
                 .levels

@@ -73,6 +73,7 @@ pub struct DatacomSummary {
     pub topology_label: Option<String>,
     pub domain: Option<String>,
     pub domain_label: Option<String>,
+    pub domains: Vec<DatacomNodeBucket>,
     pub device_types: Vec<DatacomNodeBucket>,
     pub roles: Vec<DatacomNodeBucket>,
     pub levels: Vec<DatacomLevelBucket>,
@@ -154,6 +155,7 @@ pub(crate) fn build_datacom_summary(scene: &Scene) -> DatacomSummary {
 
     let mut device_types = HashMap::<String, Vec<NodeIndex>>::new();
     let mut roles = HashMap::<String, Vec<NodeIndex>>::new();
+    let mut domains = HashMap::<String, Vec<NodeIndex>>::new();
     let mut levels = HashMap::<LevelKey, Vec<NodeIndex>>::new();
 
     for (position, node) in snapshot.nodes.iter().enumerate() {
@@ -164,6 +166,9 @@ pub(crate) fn build_datacom_summary(scene: &Scene) -> DatacomSummary {
             }
             for role in facts.all_roles() {
                 push_node(&mut roles, role.to_owned(), node_index);
+            }
+            if let Some(domain) = facts.domain.as_ref() {
+                push_node(&mut domains, domain.clone(), node_index);
             }
         }
 
@@ -186,6 +191,7 @@ pub(crate) fn build_datacom_summary(scene: &Scene) -> DatacomSummary {
             .then_with(|| left.cmp(right))
     });
     summary.roles = node_buckets(roles, role_label, compare_roles);
+    summary.domains = node_buckets(domains, domain_label, compare_domains);
     summary.levels = level_buckets(levels);
     summary.redundancy_groups = redundancy_buckets(datacom);
     summary.planes = plane_buckets(scene);
@@ -333,6 +339,25 @@ fn plane_rank(plane: &str) -> u8 {
         "control" => 2,
         "management" => 3,
         _ => 4,
+    }
+}
+
+fn compare_domains(left: &str, right: &str) -> std::cmp::Ordering {
+    domain_rank(left)
+        .cmp(&domain_rank(right))
+        .then_with(|| left.cmp(right))
+}
+
+fn domain_rank(domain: &str) -> u8 {
+    match domain {
+        "core_network" => 0,
+        "access_network" => 1,
+        "backbone" => 2,
+        "campus" => 3,
+        "data_center" => 4,
+        "wan" => 5,
+        "wireless" => 6,
+        _ => 7,
     }
 }
 

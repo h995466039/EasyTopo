@@ -11,10 +11,10 @@ impl AppState {
 
     pub(super) fn filter_empty_intersection(&self) -> bool {
         self.link_plane.is_some()
-            && self
-                .projection
-                .as_ref()
-                .is_some_and(|projection| projection.stats().filtered_real_links == 0)
+            && self.projection.as_ref().is_some_and(|projection| {
+                let stats = projection.stats();
+                stats.filtered_real_nodes > 0 && stats.filtered_real_links == 0
+            })
     }
 
     pub(super) fn available_plane_count(&self) -> usize {

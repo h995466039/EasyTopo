@@ -485,6 +485,7 @@ pub enum PanelPage {
     NavigationRoles,
     NavigationDevices,
     NavigationRedundancy,
+    NavigationDomains,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -494,10 +495,17 @@ pub enum NavigationCategory {
     Roles,
     Devices,
     Redundancy,
+    Domains,
 }
 
 impl NavigationCategory {
-    pub const ALL: [Self; 4] = [Self::Levels, Self::Roles, Self::Devices, Self::Redundancy];
+    pub const ALL: [Self; 5] = [
+        Self::Levels,
+        Self::Roles,
+        Self::Devices,
+        Self::Redundancy,
+        Self::Domains,
+    ];
 
     pub const fn label(self) -> &'static str {
         match self {
@@ -505,6 +513,7 @@ impl NavigationCategory {
             Self::Roles => "角色",
             Self::Devices => "设备",
             Self::Redundancy => "双机",
+            Self::Domains => "网络域",
         }
     }
 
@@ -514,6 +523,7 @@ impl NavigationCategory {
             Self::Roles => PanelPage::NavigationRoles,
             Self::Devices => PanelPage::NavigationDevices,
             Self::Redundancy => PanelPage::NavigationRedundancy,
+            Self::Domains => PanelPage::NavigationDomains,
         }
     }
 }

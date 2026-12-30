@@ -57,6 +57,12 @@ const SIDEBAR_SCROLLBAR_SCROLLER_WIDTH: f32 = 4.0;
 const SIDEBAR_SCROLLBAR_MARGIN: f32 = 1.0;
 const SIDEBAR_SCROLLBAR_SPACING: f32 = 4.0;
 const GROUP_TREE_NAME_CHARS: usize = 16;
+const FILTER_EMPTY_HINT_TOP: f32 = 58.0;
+const FILTER_EMPTY_HINT_BELOW_RETURN_TOP: f32 = 104.0;
+const FILTER_EMPTY_HINT_SIDE: f32 = 12.0;
+const FILTER_EMPTY_HINT_MAX_WIDTH: f32 = 360.0;
+const FILTER_EMPTY_HINT_RESERVED_WIDTH: f32 = 112.0;
+const FILTER_EMPTY_HINT_CHAR_WIDTH: f32 = 12.0;
 const BRAND_MARK_GAP: f32 = 8.0;
 const BRAND_TITLE_GAP: f32 = 5.0;
 const BRAND_STAR_SLOT_WIDTH: f32 = 10.0;
@@ -1431,13 +1437,8 @@ fn canvas_workspace(state: &AppState) -> Element<'_, Message> {
             ));
         }
     }
-    if !state.workbench.filter_panel_open && state.filter_empty_intersection() {
-        layers.push(overlay(
-            filter_empty_view_card(state),
-            Alignment::Center,
-            Alignment::Center,
-            Padding::ZERO,
-        ));
+    if let Some(hint) = filter_empty_hint_layer(state) {
+        layers.push(hint);
     }
     if let Some(loading) = loading_overlay(state) {
         layers.push(
@@ -1873,45 +1874,89 @@ fn empty_view_card(state: &AppState, view: ViewMode) -> Element<'static, Message
     .into()
 }
 
-fn filter_empty_view_card(state: &AppState) -> Element<'static, Message> {
+fn filter_empty_hint_layer(state: &AppState) -> Option<Element<'static, Message>> {
+    if !state.filter_empty_intersection()
+        || state.workbench.filter_panel_open
+        || state.workbench.shortcuts_open
+        || state.workbench.drawer.is_some()
+    {
+        return None;
+    }
+    let top = if state.incident_hop_return.is_some() || state.reveal_return.is_some() {
+        FILTER_EMPTY_HINT_BELOW_RETURN_TOP
+    } else {
+        FILTER_EMPTY_HINT_TOP
+    };
+    Some(overlay(
+        filter_empty_hint(state),
+        Alignment::Start,
+        Alignment::Start,
+        Padding {
+            top,
+            left: FILTER_EMPTY_HINT_SIDE,
+            right: FILTER_EMPTY_HINT_SIDE,
+            ..Padding::ZERO
+        },
+    ))
+}
+
+fn filter_empty_hint(state: &AppState) -> Element<'static, Message> {
+    let label = filter_empty_hint_text(state);
     PointerRegion::blocking(
         container(
-            Column::with_children(vec![
-                ui::icon(Icon::CircleAlert, 24.0, ui::DEGRADED).into(),
-                text("当前图层与平面没有链路")
-                    .size(15)
-                    .font(ui::semibold_font())
-                    .color(ui::TEXT)
-                    .into(),
-                text(filters::filter_summary(state))
-                    .size(13)
-                    .color(ui::TEXT_SECONDARY)
-                    .into(),
-                text("已保留当前图层中的网元作为上下文。")
+            row![
+                ui::icon(Icon::CircleAlert, 13.0, ui::DEGRADED),
+                text(label)
                     .size(12)
                     .color(ui::TEXT_SECONDARY)
-                    .into(),
+                    .wrapping(Wrapping::None)
+                    .width(Length::Fill),
                 button(
-                    row![
-                        ui::icon(Icon::Layers, 14.0, Color::WHITE),
-                        text("恢复全部图层与平面").size(13).color(Color::WHITE),
-                    ]
-                    .spacing(5)
-                    .align_y(Alignment::Center),
+                    text("恢复全部")
+                        .size(11)
+                        .font(ui::medium_font())
+                        .color(ui::PRIMARY),
                 )
                 .on_press(Message::ClearFilters)
-                .style(ui::primary_button_style)
-                .padding([7, 12])
-                .into(),
-            ])
-            .spacing(8)
-            .align_x(Alignment::Center),
+                .style(ui::ghost_button_style)
+                .padding([3, 5]),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
         )
-        .padding(18)
-        .width(Length::Fixed(340.0))
-        .style(|_| ui::floating_card_style()),
+        .padding([4, 7])
+        .width(Length::Fill)
+        .max_width(FILTER_EMPTY_HINT_MAX_WIDTH)
+        .style(|_| ui::soft_note_style(false)),
     )
     .into()
+}
+
+fn filter_empty_hint_text(state: &AppState) -> String {
+    let layer = filters::layer_mask_label(state.layers);
+    let plane = filters::selected_plane_label(state).unwrap_or_else(|| "未选平面".to_owned());
+    let canvas_width = state
+        .canvas_logical_size
+        .map_or(state.content_logical_size.width, |size| size.width);
+    compact_empty_hint_label(&layer, &plane, canvas_width)
+}
+
+fn compact_empty_hint_label(layer: &str, plane: &str, canvas_width: f32) -> String {
+    let available =
+        (canvas_width - 2.0 * FILTER_EMPTY_HINT_SIDE).clamp(0.0, FILTER_EMPTY_HINT_MAX_WIDTH);
+    let text_width = (available - FILTER_EMPTY_HINT_RESERVED_WIDTH).max(0.0);
+    let max_chars = ((text_width / FILTER_EMPTY_HINT_CHAR_WIDTH).floor() as usize).max(1);
+    let prefix = format!("{layer} × ");
+    let suffix = " 无链路";
+    let full = format!("{prefix}{plane}{suffix}");
+    if full.chars().count() <= max_chars {
+        return full;
+    }
+    let plane_budget = max_chars.saturating_sub(prefix.chars().count() + suffix.chars().count());
+    if plane_budget >= 2 {
+        return format!("{prefix}{}{suffix}", truncate_chars(plane, plane_budget));
+    }
+    truncate_chars(&full, max_chars)
 }
 
 fn zoom_controls(state: &AppState) -> Element<'static, Message> {
@@ -3970,10 +4015,10 @@ fn pager_row(
 mod tests {
     use super::{
         brand_name_budget, brand_title_fixed_width, brand_title_name_width, brand_title_row,
-        brand_title_width, builtin_display_name, compact, compact_group_name,
-        default_collapsed_groups, empty_view_card, filter_empty_view_card, left_panel,
-        link_endpoints, search_field, search_field_width, search_page_button, selection_short,
-        sidebar_group_tree_height, top_actions, top_bar, truncate_chars,
+        brand_title_width, builtin_display_name, compact, compact_empty_hint_label,
+        compact_group_name, default_collapsed_groups, empty_view_card, filter_empty_hint_layer,
+        left_panel, link_endpoints, search_field, search_field_width, search_page_button,
+        selection_short, sidebar_group_tree_height, top_actions, top_bar, truncate_chars,
         visible_group_tree_indices, zoom_controls, CanvasTool, GroupTreeIndex, PointerRegionKind,
         WorkbenchState, BRAND_STAR_SLOT_WIDTH, BRAND_TITLE_GAP, GROUP_TREE_NAME_CHARS,
         GROUP_TREE_PAGE_SIZE, GROUP_TREE_ROW_PITCH, SEARCH_PREVIOUS_GLYPH,
@@ -3981,8 +4026,8 @@ mod tests {
     use crate::analysis::{FocusTarget, GroupTreeEntry, NetworkSummary, ViewMode};
     use crate::app::search_shortcuts::PointerRegion;
     use crate::app::{
-        boot, update, AppState, DrawerSide, Message, PanelPage, SceneOrigin, LEFT_PANEL_WIDTH,
-        TOP_BAR_HEIGHT,
+        boot, update, AppState, DrawerSide, Message, PanelPage, RevealReturnKind, SceneOrigin,
+        BOTTOM_BAR_HEIGHT, LEFT_PANEL_WIDTH, TOP_BAR_HEIGHT,
     };
     use crate::canvas::Selection;
     use crate::cli::CliOptions;
@@ -4360,6 +4405,15 @@ mod tests {
             )
         }
 
+        fn wheel_down(&mut self, point: Point) -> (Vec<Message>, iced::event::Status) {
+            self.send_at(
+                point,
+                &Event::Mouse(mouse::Event::WheelScrolled {
+                    delta: mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+                }),
+            )
+        }
+
         fn probe_events(&self) -> Vec<ProbeEvent> {
             self.probe_events.borrow().clone()
         }
@@ -4439,6 +4493,46 @@ mod tests {
             topo_core::validate_bytes(&bytes, &topo_core::Limits::default(), &|| false).unwrap();
         let positions = vec![topo_core::Point::new(0.0, 0.0); package.snapshot.nodes.len()];
         Scene::from_validated(&package, &positions, &|| false).unwrap()
+    }
+
+    fn filter_panel_state(planes: &[&str], canvas_size: Size) -> AppState {
+        let links = planes
+            .iter()
+            .enumerate()
+            .map(|(index, plane)| {
+                json!({
+                    "id": format!("plane-link-{index}"),
+                    "name": format!("Plane link {index}"),
+                    "layer": "physical",
+                    "source_port": "a:p",
+                    "target_port": "b:p",
+                    "direction": "both",
+                    "status": "up",
+                    "extensions": {"cn.easytopo.datacom": {"plane": plane}}
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut state = loaded_scene_state(json!({
+            "schema_version": "1.0",
+            "network_id": "filter-layout",
+            "name": "Filter layout",
+            "nodes": [
+                {"id": "a", "name": "A", "status": "up", "layers": ["physical", "l2", "l3"]},
+                {"id": "b", "name": "B", "status": "up", "layers": ["physical", "l2", "l3"]}
+            ],
+            "ports": [
+                {"id": "a:p", "node_id": "a", "name": "P", "status": "up"},
+                {"id": "b:p", "node_id": "b", "name": "P", "status": "up"}
+            ],
+            "links": links
+        }));
+        state.content_logical_size = Size::new(
+            canvas_size.width,
+            canvas_size.height + TOP_BAR_HEIGHT + BOTTOM_BAR_HEIGHT,
+        );
+        state.canvas_logical_size = Some(canvas_size);
+        state.workbench.toggle_filter_panel();
+        state
     }
 
     #[test]
@@ -4995,41 +5089,9 @@ mod tests {
             "tenant-b",
             "customer-observability-plane",
         ];
-        let links = planes
-            .iter()
-            .enumerate()
-            .map(|(index, plane)| {
-                json!({
-                    "id": format!("plane-link-{index}"),
-                    "name": format!("Plane link {index}"),
-                    "layer": "physical",
-                    "source_port": "a:p",
-                    "target_port": "b:p",
-                    "direction": "both",
-                    "status": "up",
-                    "extensions": {"cn.easytopo.datacom": {"plane": plane}}
-                })
-            })
-            .collect::<Vec<_>>();
-        let mut state = loaded_scene_state(json!({
-            "schema_version": "1.0",
-            "network_id": "filter-layout",
-            "name": "Filter layout",
-            "nodes": [
-                {"id": "a", "name": "A", "status": "up", "layers": ["physical", "l2", "l3"]},
-                {"id": "b", "name": "B", "status": "up", "layers": ["physical", "l2", "l3"]}
-            ],
-            "ports": [
-                {"id": "a:p", "node_id": "a", "name": "P", "status": "up"},
-                {"id": "b:p", "node_id": "b", "name": "P", "status": "up"}
-            ],
-            "links": links
-        }));
+        let mut state = filter_panel_state(&planes, Size::new(720.0, 400.0));
         assert_eq!(state.summary.as_ref().unwrap().datacom.planes.len(), 7);
         assert_eq!(super::filters::filter_summary(&state), "图层 / 平面");
-        state.content_logical_size = Size::new(720.0, 480.0);
-        state.canvas_logical_size = Some(Size::new(720.0, 400.0));
-        state.workbench.toggle_filter_panel();
 
         let layer = super::filters::canvas_filter_layer(&state).expect("filter panel layer");
         let mut panel = OverlayHarness::new_sized(layer, Size::new(720.0, 400.0));
@@ -5040,7 +5102,7 @@ mod tests {
         assert!(panel_bounds.y >= 57.9);
         assert!(panel_bounds.y + panel_bounds.height <= 400.01);
 
-        let first_plane_row = panel.overlay_descendant_bounds(&[0, 0, 2, 0, 0, 2, 1, 1]);
+        let first_plane_row = panel.overlay_descendant_bounds(&[0, 0, 2, 0, 0, 0, 2, 1, 1]);
         assert!(first_plane_row.x >= panel_bounds.x);
         assert!(
             first_plane_row.x + first_plane_row.width <= panel_bounds.x + panel_bounds.width + 0.01
@@ -5102,7 +5164,7 @@ mod tests {
         assert!(panel.probe_events().is_empty());
 
         let layer_button = panel
-            .overlay_descendant_bounds(&[0, 0, 2, 0, 0, 0, 1, 0, 1])
+            .overlay_descendant_bounds(&[0, 0, 2, 0, 0, 0, 0, 1, 0, 1])
             .center();
         let _ = panel.press(layer_button, mouse::Button::Left);
         let (layer_release, status) = panel.release(layer_button, mouse::Button::Left);
@@ -5117,7 +5179,7 @@ mod tests {
         assert_eq!(state.view_mode, ViewMode::Physical);
 
         let checkbox = panel
-            .overlay_descendant_bounds(&[0, 0, 2, 0, 0, 0, 1, 1, 0])
+            .overlay_descendant_bounds(&[0, 0, 2, 0, 0, 0, 0, 1, 1, 0])
             .center();
         let _ = panel.press(checkbox, mouse::Button::Left);
         let (checkbox_release, status) = panel.release(checkbox, mouse::Button::Left);
@@ -5136,7 +5198,7 @@ mod tests {
         let layer = super::filters::canvas_filter_layer(&state).expect("tall filter panel layer");
         let mut tall = OverlayHarness::new_sized(layer, Size::new(900.0, 820.0));
         let next_page = tall
-            .overlay_descendant_bounds(&[0, 0, 2, 0, 0, 2, 1, 5, 2])
+            .overlay_descendant_bounds(&[0, 0, 2, 0, 0, 0, 2, 1, 5, 2])
             .center();
         let _ = tall.press(next_page, mouse::Button::Left);
         let (page_release, status) = tall.release(next_page, mouse::Button::Left);
@@ -5174,6 +5236,71 @@ mod tests {
         state.workbench.toggle_filter_panel();
         let _ = state.handle_escape();
         assert!(!state.workbench.filter_panel_open);
+    }
+
+    #[test]
+    fn filter_panel_does_not_reserve_or_show_scroll_for_three_layers_and_two_planes() {
+        let state = filter_panel_state(&["underlay", "overlay"], Size::new(900.0, 820.0));
+        let layer = super::filters::canvas_filter_layer(&state).expect("two-plane filter panel");
+        let panel = OverlayHarness::new_sized(layer, Size::new(900.0, 820.0));
+        let scrollable = panel.overlay_descendant_bounds(&[0, 0, 2, 0]);
+        let content = panel.overlay_descendant_bounds(&[0, 0, 2, 0, 0]);
+        assert!(
+            content.height <= scrollable.height + 0.01,
+            "3 layers + 2 planes overflowed the scroll viewport: content {content:?}, viewport {scrollable:?}"
+        );
+        assert!(
+            (content.width - scrollable.width).abs() < 0.01,
+            "a non-scrolling panel should not reserve scrollbar width: content {content:?}, viewport {scrollable:?}"
+        );
+    }
+
+    #[test]
+    fn filter_panel_keeps_long_plane_tables_inset_and_reachable_by_scrolling() {
+        let planes = [
+            "underlay",
+            "overlay",
+            "control",
+            "management",
+            "tenant-a",
+            "tenant-b",
+            "customer-observability-plane",
+        ];
+        let state = filter_panel_state(&planes, Size::new(720.0, 400.0));
+        let layer = super::filters::canvas_filter_layer(&state).expect("long filter panel");
+        let mut panel = OverlayHarness::new_sized(layer, Size::new(720.0, 400.0));
+        let scrollable = panel.overlay_descendant_bounds(&[0, 0, 2, 0]);
+        let content = panel.overlay_descendant_bounds(&[0, 0, 2, 0, 0]);
+        assert!(
+            content.height > scrollable.height,
+            "long plane table should scroll in a short canvas"
+        );
+        assert!(
+            scrollable.width - content.width >= 11.0,
+            "custom scrollbar should reserve a narrow inset: content {content:?}, viewport {scrollable:?}"
+        );
+        let layer_heading = panel.overlay_descendant_bounds(&[0, 0, 2, 0, 0, 0, 0, 0]);
+        let right_gap = scrollable.x + scrollable.width - (layer_heading.x + layer_heading.width);
+        assert!(
+            right_gap >= 10.0,
+            "layer heading should stay clear of the scrollbar: heading {layer_heading:?}, viewport {scrollable:?}"
+        );
+
+        let pager = panel
+            .overlay_descendant_bounds(&[0, 0, 2, 0, 0, 0, 2, 1, 5, 2])
+            .center();
+        let max_scroll = content.height - scrollable.height;
+        let visible_pager = Point::new(pager.x, pager.y - max_scroll);
+        let (wheel, status) = panel.wheel_down(scrollable.center());
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(wheel.is_empty());
+        let _ = panel.press(visible_pager, mouse::Button::Left);
+        let (released, status) = panel.release(visible_pager, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(
+            matches!(released.as_slice(), [Message::PlanePage(1)]),
+            "scrolling should expose the next-page control: {released:?}"
+        );
     }
 
     #[test]
@@ -5291,25 +5418,36 @@ mod tests {
     }
 
     #[test]
-    fn empty_layer_plane_card_blocks_pointer_leaks_and_restores_with_one_click() {
-        let mut state = loaded_builtin_state(BuiltinNetwork::BranchHa);
-        state.set_view(ViewMode::L2);
-        state.set_link_plane(Some("control".to_owned()));
+    fn empty_layer_plane_hint_keeps_canvas_selectable_and_restores_with_one_click() {
+        let mut state = loaded_app_state();
+        state.set_view(ViewMode::Physical);
+        state.set_link_plane(Some("overlay".to_owned()));
         assert!(state.filter_empty_intersection());
+        let stats = state.projection.as_ref().unwrap().stats();
+        assert!(stats.filtered_real_nodes >= 2);
+        assert_eq!(stats.filtered_real_links, 0);
+        assert_eq!(
+            super::filter_empty_hint_text(&state),
+            "物理 × Overlay 无链路"
+        );
+        assert_eq!(super::filters::filter_summary(&state), "物理 × Overlay");
 
-        let mut card = OverlayHarness::new(filter_empty_view_card(&state));
-        let bounds = card.overlay_bounds();
-        assert!(bounds.width > 200.0);
-        assert_overlay_pointer_blocked(&mut card, Point::new(bounds.x + 2.0, bounds.y + 2.0));
-        card.clear_probe_events();
-        let restore = card.overlay_descendant_bounds(&[0, 4]).center();
-        let (pressed, status) = card.press(restore, mouse::Button::Left);
+        let layer = filter_empty_hint_layer(&state).expect("compact empty intersection hint");
+        let mut hint = OverlayHarness::new(layer);
+        let card = hint.overlay_descendant_bounds(&[0]);
+        assert!(card.width > 200.0 && card.width <= 360.01);
+        assert!(card.height <= 32.0);
+        assert_overlay_pointer_blocked(&mut hint, Point::new(card.x + 2.0, card.y + 2.0));
+
+        hint.clear_probe_events();
+        let restore = hint.overlay_descendant_bounds(&[0, 0, 2]).center();
+        let (pressed, status) = hint.press(restore, mouse::Button::Left);
         assert_eq!(status, iced::event::Status::Captured);
         assert!(pressed.is_empty());
-        let (released, status) = card.release(restore, mouse::Button::Left);
+        let (released, status) = hint.release(restore, mouse::Button::Left);
         assert_eq!(status, iced::event::Status::Captured);
         assert!(matches!(released.as_slice(), [Message::ClearFilters]));
-        assert!(card.probe_events().is_empty());
+        assert!(hint.probe_events().is_empty());
 
         for message in released {
             let _ = update(&mut state, message);
@@ -5318,6 +5456,171 @@ mod tests {
         assert_eq!(state.view_mode, ViewMode::Comprehensive);
         assert_eq!(state.layers, ViewMode::Comprehensive.layer_mask());
         assert_eq!(state.link_plane, None);
+    }
+
+    #[test]
+    fn compact_empty_hint_stays_below_tools_without_overlapping_canvas_overlays() {
+        let mut state = loaded_app_state();
+        state.content_logical_size = Size::new(720.0, 480.0);
+        state.canvas_logical_size = Some(Size::new(720.0, 400.0));
+        state.set_view(ViewMode::Physical);
+        state.set_link_plane(Some("overlay".to_owned()));
+        state.workbench.legend_expanded = true;
+        state.reveal_return = Some(state.capture_reveal_return(RevealReturnKind::Locate));
+
+        let (legend, zoom, entry, tools, return_banner, hint) = {
+            let mut workspace = super::canvas_workspace(&state);
+            let renderer = iced::Renderer::new(ui::ui_font(), 16.0.into());
+            let mut tree = tree::Tree::new(&workspace);
+            let node = workspace.as_widget_mut().layout(
+                &mut tree,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(720.0, 400.0)),
+            );
+            assert_eq!(node.size(), Size::new(720.0, 400.0));
+            let layers = layout::Layout::new(&node).children().collect::<Vec<_>>();
+            assert_eq!(layers.len(), 8, "unexpected canvas overlay layer order");
+            let card_bounds = |layer: &layout::Layout<'_>| {
+                layer
+                    .children()
+                    .next()
+                    .expect("canvas overlay should wrap one card")
+                    .bounds()
+            };
+            (
+                card_bounds(&layers[2]),
+                card_bounds(&layers[3]),
+                card_bounds(&layers[4]),
+                card_bounds(&layers[5]),
+                card_bounds(&layers[6]),
+                card_bounds(&layers[7]),
+            )
+        };
+        let viewport = Rectangle::with_size(Size::new(720.0, 400.0));
+
+        for (name, bounds) in [
+            ("legend", legend),
+            ("zoom", zoom),
+            ("filter entry", entry),
+            ("tool shelf", tools),
+            ("return banner", return_banner),
+            ("empty hint", hint),
+        ] {
+            assert!(
+                bounds.x >= viewport.x
+                    && bounds.y >= viewport.y
+                    && bounds.x + bounds.width <= viewport.x + viewport.width + 0.01
+                    && bounds.y + bounds.height <= viewport.y + viewport.height + 0.01,
+                "{name} escaped the 720x400 canvas: {bounds:?}"
+            );
+        }
+
+        let overlaps = |left: Rectangle, right: Rectangle| {
+            left.x < right.x + right.width - 0.01
+                && right.x < left.x + left.width - 0.01
+                && left.y < right.y + right.height - 0.01
+                && right.y < left.y + left.height - 0.01
+        };
+        let cards = [
+            ("legend", legend),
+            ("zoom", zoom),
+            ("filter entry", entry),
+            ("tool shelf", tools),
+            ("return banner", return_banner),
+            ("empty hint", hint),
+        ];
+        for (left_index, (left_name, left_bounds)) in cards.iter().enumerate() {
+            for (right_name, right_bounds) in &cards[left_index + 1..] {
+                assert!(
+                    !overlaps(*left_bounds, *right_bounds),
+                    "{left_name} {left_bounds:?} overlaps {right_name} {right_bounds:?}"
+                );
+            }
+        }
+        assert!(
+            tools.y + tools.height <= hint.y,
+            "empty hint {hint:?} should sit below the tool shelf {tools:?}"
+        );
+        assert!(
+            return_banner.y + return_banner.height <= hint.y,
+            "empty hint {hint:?} should sit below the return banner {return_banner:?}"
+        );
+
+        state.workbench.drawer = Some(DrawerSide::Right);
+        assert!(filter_empty_hint_layer(&state).is_none());
+        state.workbench.drawer = None;
+        state.workbench.shortcuts_open = true;
+        assert!(filter_empty_hint_layer(&state).is_none());
+        state.workbench.shortcuts_open = false;
+        state.workbench.filter_panel_open = true;
+        assert!(filter_empty_hint_layer(&state).is_none());
+    }
+
+    #[test]
+    fn compact_empty_hint_shrinks_and_truncates_with_its_container() {
+        let mut state = loaded_app_state();
+        state.canvas_logical_size = Some(Size::new(300.0, 240.0));
+        state.set_view(ViewMode::Physical);
+        state.set_link_plane(Some("overlay".to_owned()));
+        let label = compact_empty_hint_label("物理", "客户超长接入平面 alpha", 300.0);
+        assert!(label.ends_with(" 无链路"));
+        assert!(label.contains("物理 × "));
+        assert!(label.contains('…'));
+        assert!(label.chars().count() <= 13);
+
+        let layer = filter_empty_hint_layer(&state).expect("narrow compact hint");
+        let hint = OverlayHarness::new_sized(layer, Size::new(300.0, 240.0));
+        let card = hint.overlay_descendant_bounds(&[0]);
+        let restore = hint.overlay_descendant_bounds(&[0, 0, 2]);
+        assert!(card.x >= 12.0);
+        assert!(card.x + card.width <= 288.01);
+        assert!(card.height <= 32.0);
+        assert!(restore.x + restore.width <= card.x + card.width - 6.0);
+    }
+
+    #[test]
+    fn no_node_layer_keeps_the_true_empty_view_instead_of_an_intersection_hint() {
+        let mut state = loaded_scene_state(json!({
+            "schema_version": "1.0",
+            "network_id": "true-empty-layer",
+            "name": "True empty layer",
+            "nodes": [
+                {"id": "n1", "name": "N1", "status": "up", "layers": ["l3"]},
+                {"id": "n2", "name": "N2", "status": "up", "layers": ["l3"]}
+            ],
+            "ports": [
+                {"id": "n1:p0", "node_id": "n1", "name": "P0", "status": "up"},
+                {"id": "n2:p0", "node_id": "n2", "name": "P0", "status": "up"}
+            ],
+            "links": [
+                {
+                    "id": "l3-overlay",
+                    "name": "L3 overlay",
+                    "layer": "l3",
+                    "source_port": "n1:p0",
+                    "target_port": "n2:p0",
+                    "direction": "both",
+                    "status": "up",
+                    "extensions": {
+                        "cn.easytopo.datacom": {
+                            "plane": "overlay"
+                        }
+                    }
+                }
+            ]
+        }));
+        state.canvas_logical_size = Some(Size::new(720.0, 400.0));
+        state.set_view(ViewMode::L2);
+        state.set_link_plane(Some("overlay".to_owned()));
+
+        let stats = state.projection.as_ref().unwrap().stats();
+        assert_eq!(
+            (stats.filtered_real_nodes, stats.filtered_real_links),
+            (0, 0)
+        );
+        assert!(!state.filter_empty_intersection());
+        assert_eq!(super::empty_view(&state), Some(ViewMode::L2));
+        assert!(filter_empty_hint_layer(&state).is_none());
     }
 
     #[test]

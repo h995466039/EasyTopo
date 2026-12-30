@@ -1,3 +1,4 @@
+use iced::widget::scrollable::Direction as ScrollDirection;
 use iced::widget::text::Wrapping;
 use iced::widget::{button, container, row, scrollable, space, text, tooltip, Column, Row};
 use iced::{Alignment, Border, Color, Element, Length, Padding};
@@ -19,12 +20,7 @@ const FILTER_PANEL_CHROME_HEIGHT: f32 = 72.0;
 const MAX_FILTER_BODY_HEIGHT: f32 = 340.0;
 const LAYER_ACCENT_WIDTH: f32 = 84.0;
 const PLANE_LABEL_CHARS: usize = 16;
-const FILTER_LAYER_SECTION_HEIGHT: f32 = 114.0;
-const FILTER_SECTION_GAP_HEIGHT: f32 = 17.0;
-const FILTER_PLANE_HEADER_HEIGHT: f32 = 20.0;
-const FILTER_PLANE_ROW_HEIGHT: f32 = 28.0;
-const FILTER_PLANE_ROW_GAP: f32 = 2.0;
-const FILTER_PLANE_PAGER_HEIGHT: f32 = 28.0;
+const FILTER_CONTENT_RIGHT_INSET: f32 = 8.0;
 
 pub(super) fn canvas_filter_entry(state: &AppState) -> Element<'static, Message> {
     let active = state.link_filter_active();
@@ -178,9 +174,9 @@ pub(super) fn filter_panel(state: &AppState) -> Element<'static, Message> {
         body_children.push(planes);
     }
     let body = Column::with_children(body_children)
-        .spacing(8)
+        .spacing(6)
         .width(Length::Fill);
-    let body_height = filter_body_height(state);
+    let body_max_height = filter_body_max_height(state);
 
     container(
         Column::with_children(vec![
@@ -189,12 +185,17 @@ pub(super) fn filter_panel(state: &AppState) -> Element<'static, Message> {
                 .align_y(Alignment::Center)
                 .into(),
             ui::hairline(),
-            scrollable(
-                container(body)
-                    .padding(Padding::ZERO.right(5.0))
-                    .width(Length::Fill),
+            container(
+                scrollable(
+                    container(body)
+                        .padding(Padding::ZERO.right(FILTER_CONTENT_RIGHT_INSET))
+                        .width(Length::Fill),
+                )
+                .direction(ScrollDirection::Vertical(super::sidebar_scrollbar()))
+                .height(Length::Shrink)
+                .width(Length::Fill),
             )
-            .height(Length::Fixed(body_height))
+            .max_height(body_max_height)
             .width(Length::Fill)
             .into(),
         ])
@@ -287,7 +288,7 @@ pub(super) fn link_plane_overview(state: &AppState) -> Option<Element<'static, M
             container(
                 row![
                     ui::icon(Icon::CircleAlert, 13.0, ui::DEGRADED),
-                    text("当前图层与平面没有链路")
+                    text(filter_empty_intersection_label(state))
                         .size(11)
                         .color(ui::DEGRADED)
                         .width(Length::Fill),
@@ -462,10 +463,7 @@ fn plane_option_row(
     active: bool,
 ) -> Element<'static, Message> {
     let display = truncate_chars(label, PLANE_LABEL_CHARS);
-    let full = match plane.as_deref() {
-        Some(code) if code != label => format!("{label}\n{code}"),
-        _ => label.to_owned(),
-    };
+    let full = plane_tooltip(plane.as_deref(), label);
     let label_widget: Element<'static, Message> = if display != full {
         tooltip(
             text(display)
@@ -573,6 +571,13 @@ fn all_layer_link_count(state: &AppState) -> usize {
         .map_or(0, |summary| summary.counts_for(state.view_mode).links)
 }
 
+fn plane_tooltip(plane: Option<&str>, label: &str) -> String {
+    match plane {
+        Some(code) if !code.eq_ignore_ascii_case(label) => format!("{label}\n{code}"),
+        _ => label.to_owned(),
+    }
+}
+
 fn has_declared_planes(state: &AppState) -> bool {
     state
         .summary
@@ -580,23 +585,28 @@ fn has_declared_planes(state: &AppState) -> bool {
         .is_some_and(|summary| !summary.datacom.planes.is_empty())
 }
 
+pub(super) fn selected_plane_label(state: &AppState) -> Option<String> {
+    let code = state.link_plane.as_deref()?;
+    Some(
+        state
+            .summary
+            .as_ref()
+            .and_then(|summary| summary.datacom.plane(code))
+            .map_or_else(|| code.to_owned(), |bucket| bucket.label.clone()),
+    )
+}
+
+pub(super) fn filter_empty_intersection_label(state: &AppState) -> String {
+    let plane = selected_plane_label(state).unwrap_or_else(|| "未选平面".to_owned());
+    format!("{} × {plane} 无链路", layer_mask_label(state.layers))
+}
+
 pub(super) fn filter_summary(state: &AppState) -> String {
     let layers_all = state.layers == ViewMode::Comprehensive.layer_mask();
     let has_planes = has_declared_planes(state);
-    let plane = state
-        .link_plane
-        .as_deref()
-        .and_then(|code| {
-            state
-                .summary
-                .as_ref()?
-                .datacom
-                .plane(code)
-                .map(|bucket| bucket.label.clone())
-        })
-        .or_else(|| state.link_plane.clone());
+    let plane = selected_plane_label(state);
     match (state.filter_empty_intersection(), layers_all, plane) {
-        (true, _, Some(plane)) => format!("空交集 · {plane}"),
+        (true, _, Some(plane)) => format!("{} × {plane}", layer_mask_label(state.layers)),
         (false, false, Some(plane)) => {
             format!("{} · {plane}", layer_mask_label(state.layers))
         }
@@ -613,7 +623,7 @@ pub(super) fn filter_summary(state: &AppState) -> String {
     }
 }
 
-fn layer_mask_label(mask: LayerMask) -> String {
+pub(super) fn layer_mask_label(mask: LayerMask) -> String {
     ViewMode::from_layer_mask(mask)
         .map(|view| match view {
             ViewMode::Comprehensive => "综合",
@@ -628,28 +638,30 @@ fn layer_mask_label(mask: LayerMask) -> String {
         .to_owned()
 }
 
-fn filter_body_height(state: &AppState) -> f32 {
+fn filter_body_max_height(state: &AppState) -> f32 {
     let canvas_height = state.canvas_logical_size.map_or(
         state.content_logical_size.height - TOP_BAR_HEIGHT - BOTTOM_BAR_HEIGHT,
         |size| size.height,
     );
-    let available = (canvas_height - FILTER_PANEL_TOP - FILTER_PANEL_CHROME_HEIGHT)
-        .clamp(0.0, MAX_FILTER_BODY_HEIGHT);
-    let planes = state.available_plane_count();
-    if planes == 0 {
-        return available.min(FILTER_LAYER_SECTION_HEIGHT);
+    (canvas_height - FILTER_PANEL_TOP - FILTER_PANEL_CHROME_HEIGHT)
+        .clamp(0.0, MAX_FILTER_BODY_HEIGHT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plane_tooltip;
+
+    #[test]
+    fn plane_tooltip_removes_case_only_duplicates_and_keeps_custom_values() {
+        assert_eq!(plane_tooltip(Some("overlay"), "Overlay"), "Overlay");
+        assert_eq!(plane_tooltip(Some("underlay"), "Underlay"), "Underlay");
+        assert_eq!(plane_tooltip(Some("control"), "控制面"), "控制面\ncontrol");
+        assert_eq!(
+            plane_tooltip(
+                Some("customer-observability-plane"),
+                "customer-observability-plane"
+            ),
+            "customer-observability-plane"
+        );
     }
-    let visible_rows = 1 + planes.min(PLANE_PAGE_SIZE);
-    let pager_height = if planes > PLANE_PAGE_SIZE {
-        FILTER_PLANE_PAGER_HEIGHT
-    } else {
-        0.0
-    };
-    let desired = FILTER_LAYER_SECTION_HEIGHT
-        + FILTER_SECTION_GAP_HEIGHT
-        + FILTER_PLANE_HEADER_HEIGHT
-        + visible_rows as f32 * FILTER_PLANE_ROW_HEIGHT
-        + visible_rows.saturating_sub(1) as f32 * FILTER_PLANE_ROW_GAP
-        + pager_height;
-    available.min(desired)
 }
