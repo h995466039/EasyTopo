@@ -8,6 +8,7 @@ use crate::{Layer, Renderer, Settings};
 
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
+use std::time::{Duration, Instant};
 
 pub struct Compositor {
     context: softbuffer::Context<Box<dyn compositor::Display>>,
@@ -155,11 +156,35 @@ pub fn present(
     on_pre_present: impl FnOnce(),
 ) -> Result<(), compositor::SurfaceError> {
     let physical_size = viewport.physical_size();
+    let mut present_record =
+        timing::begin_present_frame(physical_size.width, physical_size.height);
 
     let acquire_started_at = timing::start();
     let buffer = surface.window.buffer_mut();
     timing::finish(timing::Stage::BufferAcquire, acquire_started_at);
-    let mut buffer = buffer.map_err(|_| compositor::SurfaceError::Lost)?;
+    if let Some(record) = present_record.as_mut() {
+        record.buffer_acquire_finished();
+    }
+    let mut buffer = match buffer {
+        Ok(buffer) => buffer,
+        Err(_) => {
+            if let Some(record) = present_record {
+                timing::finish_present_frame(
+                    record,
+                    timing::PresentProbeCompletion {
+                        completed_at: Instant::now(),
+                        pre_present: Duration::ZERO,
+                        buffer_present: Duration::ZERO,
+                        damage_drawn: false,
+                        full_window_composite: false,
+                        success: false,
+                    },
+                );
+            }
+
+            return Err(compositor::SurfaceError::Lost);
+        }
+    };
 
     let last_layers = {
         let age = buffer.age();
@@ -187,11 +212,15 @@ pub fn present(
         })
         .unwrap_or_else(|| vec![Rectangle::with_size(viewport.logical_size())]);
 
+    let mut damage_drawn = false;
+    let mut full_window_composite = false;
+
     if damage.is_empty() {
         if let Some(last_layers) = last_layers {
             surface.layer_stack.push_front(last_layers.clone());
         }
     } else {
+        damage_drawn = true;
         surface.layer_stack.push_front(renderer.layers().to_vec());
         surface.background_color = background_color;
 
@@ -199,6 +228,8 @@ pub fn present(
             damage,
             Rectangle::with_size(viewport.logical_size()),
         );
+        full_window_composite = present_record.is_some()
+            && damage_covers_full_window(&damage, viewport.logical_size());
 
         let mut pixels = tiny_skia::PixmapMut::from_bytes(
             bytemuck::cast_slice_mut(&mut buffer),
@@ -214,14 +245,55 @@ pub fn present(
             &damage,
             background_color,
         );
+
+        if let Some(record) = present_record.as_mut() {
+            record.composite_finished();
+        }
     }
 
     let present_started_at = timing::start();
     on_pre_present();
+    let pre_present_completed_at = present_record.is_some().then(Instant::now);
     let result = buffer.present();
-    timing::finish(timing::Stage::Present, present_started_at);
+
+    if let Some(record) = present_record {
+        let pre_present_completed_at =
+            pre_present_completed_at.expect("record pre-present boundary");
+        let completed_at = Instant::now();
+        let pre_present = pre_present_completed_at
+            .saturating_duration_since(present_started_at);
+        let buffer_present =
+            completed_at.saturating_duration_since(pre_present_completed_at);
+
+        timing::record(
+            timing::Stage::Present,
+            completed_at.saturating_duration_since(present_started_at),
+        );
+        timing::finish_present_frame(
+            record,
+            timing::PresentProbeCompletion {
+                completed_at,
+                pre_present,
+                buffer_present,
+                damage_drawn,
+                full_window_composite,
+                success: result.is_ok(),
+            },
+        );
+    } else {
+        timing::finish(timing::Stage::Present, present_started_at);
+    }
 
     result.map_err(|_| compositor::SurfaceError::Lost)
+}
+
+fn damage_covers_full_window(damage: &[Rectangle], window: Size<f32>) -> bool {
+    damage.iter().any(|region| {
+        region.x <= 0.0
+            && region.y <= 0.0
+            && region.x + region.width >= window.width
+            && region.y + region.height >= window.height
+    })
 }
 
 pub fn screenshot(
@@ -274,4 +346,50 @@ pub fn screenshot(
     timing::finish(timing::Stage::FormatConversion, conversion_started_at);
 
     rgba
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_damage_is_not_marked_as_full_window() {
+        let window = Size::new(100.0, 80.0);
+
+        assert!(damage_covers_full_window(
+            &[Rectangle {
+                x: 0.0,
+                y: 0.0,
+                width: 100.0,
+                height: 80.0,
+            }],
+            window,
+        ));
+        assert!(!damage_covers_full_window(
+            &[Rectangle {
+                x: 10.0,
+                y: 10.0,
+                width: 80.0,
+                height: 60.0,
+            }],
+            window,
+        ));
+        assert!(!damage_covers_full_window(
+            &[
+                Rectangle {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 50.0,
+                    height: 80.0,
+                },
+                Rectangle {
+                    x: 60.0,
+                    y: 0.0,
+                    width: 40.0,
+                    height: 80.0,
+                },
+            ],
+            window,
+        ));
+    }
 }

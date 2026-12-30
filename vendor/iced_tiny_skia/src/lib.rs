@@ -25,7 +25,11 @@ pub use iced_graphics::core;
 pub use layer::Layer;
 pub use primitive::Primitive;
 pub use settings::Settings;
-pub use timing::{RendererTimings, renderer_timings};
+pub use timing::{
+    GlyphRasterizationStats, PRESENT_PROBE_CAPACITY, PresentProbeBatch,
+    RendererTimings, SoftwarePresentRecord, begin_present_probe,
+    drain_present_probe, renderer_timings, stop_present_probe,
+};
 
 #[cfg(feature = "geometry")]
 pub use geometry::Geometry;

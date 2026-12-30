@@ -5,6 +5,7 @@ use crate::graphics::text::cache::{self, Cache};
 use crate::graphics::text::editor;
 use crate::graphics::text::font_system;
 use crate::graphics::text::paragraph;
+use crate::timing;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
@@ -273,8 +274,24 @@ impl GlyphCache {
         let key = (cache_key, [r, g, b]);
 
         if let hash_map::Entry::Vacant(entry) = self.entries.entry(key) {
+            let glyph_probe = timing::begin_glyph_probe();
+
             // TODO: Outline support
-            let image = swash.get_image_uncached(font_system, cache_key)?;
+            let image = swash.get_image_uncached(font_system, cache_key);
+
+            if let Some(glyph_probe) = glyph_probe {
+                let no_image = match image.as_ref() {
+                    Some(image) => {
+                        image.placement.width == 0
+                            || image.placement.height == 0
+                    }
+                    None => true,
+                };
+
+                glyph_probe.finish(no_image);
+            }
+
+            let image = image?;
 
             let glyph_size = image.placement.width as usize
                 * image.placement.height as usize;
@@ -358,5 +375,82 @@ impl GlyphCache {
         } else {
             self.trim_count += 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::timing::{
+        begin_present_probe, drain_present_probe, stop_present_probe,
+    };
+
+    #[test]
+    fn glyph_probe_counts_uncached_misses_but_not_cache_hits() {
+        let _ = stop_present_probe();
+        assert!(begin_present_probe());
+
+        let mut font_system =
+            cosmic_text::FontSystem::new_with_fonts(core::iter::empty::<
+                cosmic_text::fontdb::Source,
+            >());
+        let mut swash = cosmic_text::SwashCache::new();
+        let mut glyph_cache = GlyphCache::new();
+        let (cache_key, _, _) = cosmic_text::CacheKey::new(
+            cosmic_text::fontdb::ID::dummy(),
+            1,
+            12.0,
+            (0.0, 0.0),
+            cosmic_text::fontdb::Weight::NORMAL,
+            cosmic_text::CacheKeyFlags::empty(),
+        );
+        let color = Color::BLACK;
+
+        assert!(
+            glyph_cache
+                .allocate(cache_key, color, &mut font_system, &mut swash)
+                .is_none()
+        );
+        assert!(
+            glyph_cache
+                .allocate(cache_key, color, &mut font_system, &mut swash)
+                .is_none()
+        );
+
+        let miss_batch = drain_present_probe();
+        assert!(miss_batch.records.is_empty());
+        assert_eq!(miss_batch.glyphs.uncached_calls, 2);
+        assert_eq!(miss_batch.glyphs.no_image_calls, 2);
+        let first = miss_batch
+            .glyphs
+            .first_uncached_ns
+            .expect("first uncached call");
+        assert!(miss_batch.glyphs.uncached_ns >= first);
+
+        let [r, g, b, _] = color.into_rgba8();
+        let _ = glyph_cache.entries.insert(
+            (cache_key, [r, g, b]),
+            (
+                vec![0],
+                cosmic_text::Placement {
+                    left: 0,
+                    top: 0,
+                    width: 1,
+                    height: 1,
+                },
+            ),
+        );
+
+        assert!(
+            glyph_cache
+                .allocate(cache_key, color, &mut font_system, &mut swash)
+                .is_some()
+        );
+
+        let hit_batch = stop_present_probe();
+        assert_eq!(hit_batch.glyphs.uncached_calls, 0);
+        assert_eq!(hit_batch.glyphs.uncached_ns, 0);
+        assert_eq!(hit_batch.glyphs.first_uncached_ns, None);
+        assert_eq!(hit_batch.glyphs.no_image_calls, 0);
     }
 }
