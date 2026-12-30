@@ -892,57 +892,87 @@ fn declared_ring_mismatch_and_logical_closure_do_not_fabricate_edges() {
 
 #[test]
 fn redundant_declared_ring_and_chain_follow_physical_adjacency() {
-    let nodes = || {
+    let nodes = |firewall: bool| {
+        let primary = membership(
+            "ring-ha",
+            Some("scope"),
+            "active_standby",
+            "active",
+            Some("primary"),
+        );
+        let secondary = membership(
+            "ring-ha",
+            Some("scope"),
+            "active_standby",
+            "standby",
+            Some("secondary"),
+        );
+        let (primary_facts, secondary_facts, plain) = if firewall {
+            (
+                json!({
+                    "role": "firewall",
+                    "device_type": "firewall",
+                    "redundancy": [primary]
+                }),
+                json!({
+                    "role": "firewall",
+                    "device_type": "firewall",
+                    "redundancy": [secondary]
+                }),
+                json!({
+                    "role": "firewall",
+                    "device_type": "firewall"
+                }),
+            )
+        } else {
+            (
+                json!({"redundancy": [primary]}),
+                json!({"redundancy": [secondary]}),
+                Value::Null,
+            )
+        };
         vec![
-            (
-                "z-primary",
-                json!({
-                    "redundancy": [membership(
-                        "ring-ha",
-                        Some("scope"),
-                        "active_standby",
-                        "active",
-                        Some("primary")
-                    )]
-                }),
-            ),
-            (
-                "a-standby",
-                json!({
-                    "redundancy": [membership(
-                        "ring-ha",
-                        Some("scope"),
-                        "active_standby",
-                        "standby",
-                        Some("secondary")
-                    )]
-                }),
-            ),
-            ("n2", Value::Null),
-            ("n3", Value::Null),
+            ("z-primary", primary_facts),
+            ("a-standby", secondary_facts),
+            ("n2", plain.clone()),
+            ("n3", plain),
         ]
     };
-    let ring = synthetic_package(
-        &nodes(),
-        &[
-            ("z-primary", "a-standby"),
-            ("a-standby", "n2"),
-            ("n2", "n3"),
-            ("n3", "z-primary"),
-        ],
-        json!({"solution": "branch", "topology": "ring"}),
-        None,
-    );
-    let chain = synthetic_package(
-        &nodes(),
-        &[("z-primary", "n2"), ("n2", "n3"), ("n3", "a-standby")],
-        json!({"solution": "branch", "topology": "chain"}),
-        None,
-    );
+    let ring_edges = [
+        ("z-primary", "a-standby"),
+        ("a-standby", "n2"),
+        ("n2", "n3"),
+        ("n3", "z-primary"),
+    ];
+    let chain_edges = [("z-primary", "n2"), ("n2", "n3"), ("n3", "a-standby")];
+    let package = |firewall: bool, topology: &str, edges: &[(&str, &str)]| {
+        synthetic_package(
+            &nodes(firewall),
+            edges,
+            json!({"solution": "branch", "topology": topology}),
+            None,
+        )
+    };
+    let ring = package(false, "ring", &ring_edges);
+    let chain = package(false, "chain", &chain_edges);
+    let firewall_ring = package(true, "ring", &ring_edges);
+    let firewall_chain = package(true, "chain", &chain_edges);
 
     for (label, kind, seed, bytes) in [
         ("redundant-ring", NetworkKind::Ring, 71, ring),
         ("redundant-chain", NetworkKind::Chain, 73, chain),
+        (
+            "redundant-firewall-ring",
+            NetworkKind::Ring,
+            75,
+            firewall_ring,
+        ),
+        (
+            "redundant-firewall-chain",
+            NetworkKind::Chain,
+            77,
+            firewall_chain,
+        ),
     ] {
         let bytes = shuffled_package(&bytes, seed);
         let baseline = load_bytes(
@@ -965,6 +995,20 @@ fn redundant_declared_ring_and_chain_follow_physical_adjacency() {
         assert_eq!(loaded.layout.stats, baseline.layout.stats, "{label}");
 
         let package = validate(&bytes);
+        if label.contains("firewall") {
+            for id in ["z-primary", "a-standby", "n2", "n3"] {
+                let facts = package
+                    .datacom
+                    .node(package.index.node_index(id).unwrap())
+                    .unwrap();
+                assert_eq!(facts.role.as_deref(), Some("firewall"), "{label} {id}");
+                assert_eq!(
+                    facts.device_type.as_deref(),
+                    Some("firewall"),
+                    "{label} {id}"
+                );
+            }
+        }
         assert_eq!(
             solution_positions(&package, &|| false).unwrap(),
             None,
@@ -1004,16 +1048,22 @@ fn redundant_declared_ring_and_chain_follow_physical_adjacency() {
             &format!("{label} rearranged positions"),
         );
 
-        let layered = points_by_id(
-            &package,
-            &rearrange_layered_positions(&package, &|| false)
-                .unwrap()
-                .unwrap(),
-        );
+        let layered_positions = rearrange_layered_positions(&package, &|| false)
+            .unwrap()
+            .unwrap();
+        let layered = points_by_id(&package, &layered_positions);
         assert_close(layered["z-primary"].y, layered["a-standby"].y);
+        assert!(layered["z-primary"].x < layered["a-standby"].x, "{label}");
         assert_close(
             (layered["z-primary"].x - layered["a-standby"].x).abs(),
             210.0,
+        );
+        assert_eq!(
+            rearrange_layered_positions(&saved_package, &|| false)
+                .unwrap()
+                .unwrap(),
+            layered_positions,
+            "{label} saved forced layering"
         );
         let physical = positions_by_id(&baseline);
         if kind == NetworkKind::Ring {

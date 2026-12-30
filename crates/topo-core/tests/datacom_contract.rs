@@ -80,21 +80,48 @@ fn canonical_vocabulary_and_labels_cover_required_aliases() {
         ("华为AR路由器", "ar"),
         ("HUAWEI AR 路由器", "ar"),
         ("Huawei AR Router", "ar"),
+        ("华为 AR", "ar"),
+        ("华为AR", "ar"),
+        ("Huawei AR", "ar"),
+        ("HuaweiAR", "ar"),
         ("华为 S 交换机", "s_switch"),
         ("华为S交换机", "s_switch"),
         ("Huawei S Switch", "s_switch"),
+        ("华为 S", "s_switch"),
+        ("华为S", "s_switch"),
+        ("Huawei S", "s_switch"),
+        ("HuaweiS", "s_switch"),
         ("华为 CE 数据中心交换机", "ce_switch"),
         ("HUAWEI CE 数据中心交换机", "ce_switch"),
         ("Huawei CE Data Center Switch", "ce_switch"),
+        ("华为 CE", "ce_switch"),
+        ("华为CE", "ce_switch"),
+        ("Huawei CE", "ce_switch"),
+        ("HuaweiCE", "ce_switch"),
+        ("华为 CE 交换机", "ce_switch"),
+        ("华为CE交换机", "ce_switch"),
+        ("华为 CE Switch", "ce_switch"),
+        ("华为CE Switch", "ce_switch"),
+        ("Huawei CE Switch", "ce_switch"),
+        ("Huawei CE 交换机", "ce_switch"),
+        ("Huawei CESwitch", "ce_switch"),
         ("CloudEngine", "ce_switch"),
         ("cloud engine", "ce_switch"),
         ("华为 CloudEngine", "ce_switch"),
         ("华为 FW 防火墙", "firewall"),
         ("HUAWEI FW 防火墙", "firewall"),
         ("Huawei FW Firewall", "firewall"),
+        ("华为 FW", "firewall"),
+        ("华为FW", "firewall"),
+        ("Huawei FW", "firewall"),
+        ("HuaweiFW", "firewall"),
         ("wlan", "wlan"),
         ("W LAN", "wlan"),
         ("Wireless LAN", "wlan"),
+        ("华为 WLAN", "wlan"),
+        ("华为WLAN", "wlan"),
+        ("Huawei WLAN", "wlan"),
+        ("HuaweiWLAN", "wlan"),
         ("AC", "ac"),
         ("AP", "ap"),
         ("Server", "server"),
@@ -109,11 +136,33 @@ fn canonical_vocabulary_and_labels_cover_required_aliases() {
         "CloudEngine 6800",
         "S 交换机专用说明",
         "华为 FW 防火墙策略",
+        "华为 AR 系列",
+        "Huawei CE6800",
+        "华为 S 系列",
+        "华为 FW 管理",
+        "华为 WLAN 控制器",
     ] {
         assert_eq!(canonical_device_type(unsupported), None, "{unsupported}");
     }
     assert_eq!(canonical_device_type("CE"), Some("ce_switch"));
     assert_eq!(canonical_role("CE"), Some("ce"));
+    for alias in [
+        "华为 AR",
+        "华为CE",
+        "华为S",
+        "华为FW",
+        "华为WLAN",
+        "Huawei AR",
+        "Huawei CE",
+        "Huawei S",
+        "Huawei FW",
+        "Huawei WLAN",
+    ] {
+        assert_eq!(canonical_role(alias), None, "{alias}");
+        assert_eq!(canonical_domain(alias), None, "{alias}");
+        assert_eq!(canonical_solution(alias), None, "{alias}");
+        assert_eq!(canonical_link_kind(alias), None, "{alias}");
+    }
 
     for (input, expected) in [
         ("Core-Network", "core_network"),
