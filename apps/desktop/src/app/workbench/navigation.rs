@@ -1,0 +1,961 @@
+use std::collections::{HashMap, HashSet};
+
+use iced::widget::text::Wrapping;
+use iced::widget::{button, container, row, space, text, Column};
+use iced::{Alignment, Color, Element, Length};
+use topo_core::datacom::LevelSource;
+use topo_core::NodeIndex;
+
+use crate::analysis::{
+    DatacomLevelBucket, DatacomNodeBucket, DatacomRedundancyBucket, DatacomSummary,
+};
+use crate::icons::Icon;
+use crate::ui;
+
+use super::super::{
+    selection, AppState, Message, NavigationCategory, PanelPage, RevealReturn, RevealReturnKind,
+    RightTab, WorkbenchNotice,
+};
+use super::{page_bounds, pager_row, WorkbenchState, NAVIGATION_PAGE_SIZE};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct NavigationRow {
+    pub(super) title: String,
+    pub(super) meta: String,
+    pub(super) members: Vec<NodeIndex>,
+    pub(super) warning: bool,
+}
+
+#[derive(Default)]
+pub(super) struct NavigationState {
+    category: NavigationCategory,
+    has_semantics: bool,
+    levels: Vec<NavigationRow>,
+    roles: Vec<NavigationRow>,
+    devices: Vec<NavigationRow>,
+    redundancy: Vec<NavigationRow>,
+}
+
+impl NavigationState {
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(super) fn rebuild(&mut self, datacom: &DatacomSummary) {
+        self.has_semantics = !datacom.levels.is_empty()
+            || !datacom.roles.is_empty()
+            || !datacom.device_types.is_empty()
+            || !datacom.redundancy_groups.is_empty();
+        if !self.has_semantics {
+            self.levels.clear();
+            self.roles.clear();
+            self.devices.clear();
+            self.redundancy.clear();
+            return;
+        }
+        self.levels = build_level_rows(datacom);
+        self.roles = build_node_bucket_rows(&datacom.roles, "角色");
+        self.devices = build_node_bucket_rows(&datacom.device_types, "设备类型");
+        self.redundancy = build_redundancy_rows(&datacom.redundancy_groups);
+    }
+
+    fn rows(&self) -> &[NavigationRow] {
+        match self.category {
+            NavigationCategory::Levels => &self.levels,
+            NavigationCategory::Roles => &self.roles,
+            NavigationCategory::Devices => &self.devices,
+            NavigationCategory::Redundancy => &self.redundancy,
+        }
+    }
+
+    fn row(&self, index: usize) -> Option<&NavigationRow> {
+        self.rows().get(index)
+    }
+}
+
+impl WorkbenchState {
+    pub(crate) fn navigation_has_semantics(&self) -> bool {
+        self.navigation.has_semantics
+    }
+
+    pub(crate) fn navigation_category(&self) -> NavigationCategory {
+        self.navigation.category
+    }
+
+    pub(crate) fn set_navigation_category(&mut self, category: NavigationCategory) {
+        self.navigation.category = category;
+    }
+
+    pub(crate) fn navigation_row_count(&self) -> usize {
+        self.navigation.rows().len()
+    }
+
+    fn navigation_row(&self, index: usize) -> Option<&NavigationRow> {
+        self.navigation.row(index)
+    }
+}
+
+impl AppState {
+    pub(crate) fn select_navigation_bucket(&mut self, row_index: usize) {
+        let Some(row) = self.workbench.navigation_row(row_index).cloned() else {
+            return;
+        };
+        let Some(scene) = self.scene.clone() else {
+            return;
+        };
+        let snapshot = scene.snapshot();
+        let mut seen_ids = HashSet::with_capacity(row.members.len());
+        let mut member_ids = Vec::with_capacity(row.members.len());
+        let mut hidden_in_current_layers = false;
+        for index in &row.members {
+            let Some(node) = snapshot.nodes.get(*index as usize) else {
+                continue;
+            };
+            if !seen_ids.insert(node.id.clone()) {
+                continue;
+            }
+            hidden_in_current_layers |= node.layers.bits() & self.layers.bits() == 0;
+            member_ids.push(node.id.clone());
+        }
+        if member_ids.is_empty() {
+            self.notice = Some(WorkbenchNotice {
+                text: "该导航项暂无可选网元".to_owned(),
+                tone: super::super::NoticeTone::Neutral,
+            });
+            return;
+        }
+
+        let previous = RevealReturn {
+            kind: RevealReturnKind::Navigation,
+            right_tab: self.right_tab,
+            view_mode: self.view_mode,
+            layers: self.layers,
+            selection: self.selection.clone(),
+            selection_sources: self.selection_sources.clone(),
+            camera: self.camera,
+            collapsed_groups: self.collapsed_groups.clone(),
+            group_tree_page: self.workbench.page(PanelPage::GroupTree),
+            group_tree_scroll_y: self.workbench.group_tree_scroll_y(),
+            pages: self.workbench.page_snapshot(),
+            navigation_category: self.workbench.navigation_category(),
+            left_panel_open: self.left_panel_open,
+            drawer: self.workbench.drawer,
+        };
+        self.reveal_return = Some(previous);
+        self.zoom_preview = None;
+        let _ = self.discard_pointer_interaction();
+        if hidden_in_current_layers {
+            self.view_mode = super::super::ViewMode::Comprehensive;
+            self.layers = self.view_mode.layer_mask();
+            self.hover = crate::canvas::Hover::None;
+            if self.incident.is_some() {
+                self.recompute_incident();
+            }
+        }
+
+        self.replace_selection(selection::selection_from_node_ids(member_ids.clone()));
+        self.right_tab = RightTab::Details;
+        let fitted = self.fit_selection();
+        if !fitted {
+            self.rebuild_labels();
+            self.bump_revision();
+            self.sync_model();
+        }
+        let mode_note = if hidden_in_current_layers {
+            "并临时切回综合视图"
+        } else {
+            ""
+        };
+        self.notice = Some(WorkbenchNotice {
+            text: format!(
+                "已选择 {} 的 {} 台网元{mode_note} · Esc 返回网元导航",
+                row.title,
+                member_ids.len()
+            ),
+            tone: super::super::NoticeTone::Success,
+        });
+    }
+}
+
+pub(super) fn section(state: &AppState) -> Option<Element<'static, Message>> {
+    if !state.workbench.navigation_has_semantics() {
+        return None;
+    }
+    let category = state.workbench.navigation_category();
+    let page_key = category.page();
+    let row_count = state.workbench.navigation_row_count();
+    let (start, end, page, pages) = page_bounds(state, page_key, row_count, NAVIGATION_PAGE_SIZE);
+    let segments = NavigationCategory::ALL
+        .into_iter()
+        .map(|candidate| {
+            let active = candidate == category;
+            button(
+                container(
+                    text(candidate.label())
+                        .size(12)
+                        .font(if active {
+                            ui::medium_font()
+                        } else {
+                            ui::ui_font()
+                        })
+                        .color(if active {
+                            Color::WHITE
+                        } else {
+                            ui::TEXT_SECONDARY
+                        }),
+                )
+                .width(Length::Fill)
+                .align_x(Alignment::Center),
+            )
+            .on_press(Message::SelectNavigationCategory(candidate))
+            .style(ui::segment_style(active))
+            .padding([4, 3])
+            .width(Length::Fill)
+            .into()
+        })
+        .collect::<Vec<Element<'static, Message>>>();
+
+    let mut body = vec![
+        row![
+            ui::icon(Icon::Compass, 14.0, ui::PRIMARY),
+            text("网元导航")
+                .size(13)
+                .font(ui::semibold_font())
+                .color(ui::TEXT),
+            space::horizontal(),
+            text(format!("{} 项", row_count))
+                .size(12)
+                .color(ui::TEXT_SECONDARY),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into(),
+        row![text("点击定位整组网元").size(12).color(ui::TEXT_SECONDARY)].into(),
+        row![themed_row_segments(segments)].into(),
+    ];
+    if row_count == 0 {
+        body.push(
+            text("此分类暂时没有可导航网元")
+                .size(12)
+                .color(ui::TEXT_SECONDARY)
+                .into(),
+        );
+        return Some(
+            Column::with_children(body)
+                .spacing(6)
+                .width(Length::Fill)
+                .into(),
+        );
+    }
+
+    let rows = (start..end)
+        .filter_map(|index| {
+            let item = state.workbench.navigation_row(index)?;
+            let meta_color = if item.warning {
+                ui::DANGER
+            } else {
+                ui::TEXT_SECONDARY
+            };
+            let details: Element<'static, Message> = Column::with_children(vec![
+                text(item.title.clone())
+                    .size(12)
+                    .font(ui::medium_font())
+                    .color(ui::TEXT)
+                    .wrapping(Wrapping::WordOrGlyph)
+                    .into(),
+                text(item.meta.clone())
+                    .size(11)
+                    .color(meta_color)
+                    .wrapping(Wrapping::WordOrGlyph)
+                    .into(),
+            ])
+            .spacing(1)
+            .width(Length::Fill)
+            .into();
+            Some(
+                button(
+                    row![
+                        ui::icon(
+                            if item.warning {
+                                Icon::AlertTriangle
+                            } else {
+                                Icon::LocateFixed
+                            },
+                            13.0,
+                            if item.warning {
+                                ui::DANGER
+                            } else {
+                                ui::TEXT_SECONDARY
+                            }
+                        ),
+                        details,
+                        text(format!("{} 台", item.members.len()))
+                            .size(12)
+                            .font(ui::medium_font())
+                            .color(if item.warning {
+                                ui::DANGER
+                            } else {
+                                ui::TEXT_SECONDARY
+                            }),
+                        ui::icon(Icon::ChevronRight, 12.0, ui::TEXT_SECONDARY),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::SelectNavigationBucket(index))
+                .style(ui::list_button_style(false))
+                .padding([5, 6])
+                .width(Length::Fill)
+                .into(),
+            )
+        })
+        .collect::<Vec<Element<'static, Message>>>();
+    body.push(Column::with_children(rows).spacing(2).into());
+    if let Some(pager) = pager_row(
+        state,
+        page_key,
+        row_count,
+        page,
+        pages,
+        NAVIGATION_PAGE_SIZE,
+    ) {
+        body.push(pager);
+    }
+    Some(
+        Column::with_children(body)
+            .spacing(6)
+            .width(Length::Fill)
+            .into(),
+    )
+}
+
+fn themed_row_segments(segments: Vec<Element<'static, Message>>) -> Element<'static, Message> {
+    container(
+        iced::widget::Row::with_children(segments)
+            .spacing(3)
+            .width(Length::Fill),
+    )
+    .padding(2)
+    .width(Length::Fill)
+    .style(|_| ui::segmented_group_style())
+    .into()
+}
+
+pub(super) fn return_action(state: &AppState) -> Option<Element<'static, Message>> {
+    if state.selection.is_none()
+        || !state
+            .reveal_return
+            .as_ref()
+            .is_some_and(|return_state| return_state.kind == RevealReturnKind::Navigation)
+    {
+        return None;
+    }
+    Some(
+        button(
+            row![
+                ui::icon(Icon::ArrowUp, 13.0, ui::PRIMARY),
+                text("返回网元导航")
+                    .size(12)
+                    .font(ui::medium_font())
+                    .color(ui::PRIMARY),
+                space::horizontal(),
+                text("Esc · 恢复镜头").size(11).color(ui::TEXT_SECONDARY),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::ReturnFromLocate)
+        .style(ui::secondary_toolbar_button_style)
+        .padding([6, 8])
+        .width(Length::Fill)
+        .into(),
+    )
+}
+
+struct MergedLevel {
+    order: u64,
+    names: Vec<String>,
+    sources: Vec<String>,
+    members: Vec<NodeIndex>,
+    seen: HashSet<NodeIndex>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum LevelMergeKey {
+    Id(String),
+    SourceOrder { source: LevelSource, order: u64 },
+}
+
+fn build_level_rows(datacom: &DatacomSummary) -> Vec<NavigationRow> {
+    let mut merged = Vec::<MergedLevel>::new();
+    let mut by_key = HashMap::<LevelMergeKey, usize>::new();
+    for bucket in &datacom.levels {
+        let key = bucket
+            .level_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|level_id| !level_id.is_empty())
+            .map_or(
+                LevelMergeKey::SourceOrder {
+                    source: bucket.source,
+                    order: bucket.order,
+                },
+                |level_id| LevelMergeKey::Id(level_id.to_owned()),
+            );
+        let index = match by_key.get(&key).copied() {
+            Some(index) => index,
+            None => {
+                let index = merged.len();
+                merged.push(MergedLevel {
+                    order: bucket.order,
+                    names: Vec::new(),
+                    sources: Vec::new(),
+                    members: Vec::new(),
+                    seen: HashSet::new(),
+                });
+                by_key.insert(key, index);
+                index
+            }
+        };
+        merge_level_bucket(&mut merged[index], bucket);
+    }
+    merged.sort_by_key(|level| level.order);
+    let mut rows = merged
+        .into_iter()
+        .filter_map(|level| {
+            (!level.members.is_empty()).then(|| {
+                let title = if level.names.is_empty() {
+                    format!("层级 {}", level.order)
+                } else {
+                    level.names.join(" / ")
+                };
+                let meta = if level.sources.is_empty() {
+                    "来源未声明".to_owned()
+                } else {
+                    level.sources.join(" / ")
+                };
+                NavigationRow {
+                    title,
+                    meta,
+                    members: level.members,
+                    warning: false,
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    let unplaced = dedup_members(&datacom.unplaced_nodes);
+    if !unplaced.is_empty() {
+        rows.push(NavigationRow {
+            title: "未分层".to_owned(),
+            meta: "未识别层级".to_owned(),
+            members: unplaced,
+            warning: false,
+        });
+    }
+    rows
+}
+
+fn merge_level_bucket(level: &mut MergedLevel, bucket: &DatacomLevelBucket) {
+    level.order = level.order.min(bucket.order);
+    let name = bucket.name.trim();
+    if !name.is_empty() && !level.names.iter().any(|existing| existing == name) {
+        level.names.push(name.to_owned());
+    }
+    let source = if bucket.source_label.trim().is_empty() {
+        bucket.source.label().to_owned()
+    } else {
+        bucket.source_label.clone()
+    };
+    if !level.sources.iter().any(|existing| existing == &source) {
+        level.sources.push(source);
+    }
+    for &node in &bucket.nodes {
+        if level.seen.insert(node) {
+            level.members.push(node);
+        }
+    }
+}
+
+fn build_node_bucket_rows(buckets: &[DatacomNodeBucket], kind: &'static str) -> Vec<NavigationRow> {
+    buckets
+        .iter()
+        .filter_map(|bucket| {
+            let members = dedup_members(&bucket.nodes);
+            if members.is_empty() {
+                return None;
+            }
+            let title = if bucket.label.trim().is_empty() {
+                if bucket.key.trim().is_empty() {
+                    format!("未命名{kind}")
+                } else {
+                    bucket.key.clone()
+                }
+            } else {
+                bucket.label.clone()
+            };
+            Some(NavigationRow {
+                title,
+                meta: kind.to_owned(),
+                members,
+                warning: false,
+            })
+        })
+        .collect()
+}
+
+fn build_redundancy_rows(buckets: &[DatacomRedundancyBucket]) -> Vec<NavigationRow> {
+    buckets
+        .iter()
+        .filter_map(|bucket| {
+            let members = dedup_members(&bucket.nodes);
+            if members.is_empty() {
+                return None;
+            }
+            let scope = bucket
+                .scope
+                .as_deref()
+                .map(str::trim)
+                .filter(|scope| !scope.is_empty())
+                .unwrap_or("未声明");
+            let mode = bucket
+                .mode_label
+                .as_deref()
+                .map(str::trim)
+                .filter(|mode| !mode.is_empty())
+                .or_else(|| {
+                    bucket
+                        .mode
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|mode| !mode.is_empty())
+                })
+                .unwrap_or("未声明");
+            let context = format!("scope {scope} · 模式 {mode}");
+            Some(NavigationRow {
+                title: if bucket.group_id.trim().is_empty() {
+                    "未命名双机组".to_owned()
+                } else {
+                    bucket.group_id.clone()
+                },
+                meta: if bucket.ambiguous {
+                    format!("待核 · {context}")
+                } else {
+                    context
+                },
+                members,
+                warning: bucket.ambiguous,
+            })
+        })
+        .collect()
+}
+
+fn dedup_members(nodes: &[NodeIndex]) -> Vec<NodeIndex> {
+    let mut seen = HashSet::with_capacity(nodes.len());
+    nodes
+        .iter()
+        .copied()
+        .filter(|node| seen.insert(*node))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NavigationState, NAVIGATION_PAGE_SIZE};
+    use crate::analysis::{
+        DatacomLevelBucket, DatacomNodeBucket, DatacomRedundancyBucket, DatacomSummary,
+        NetworkSummary, ViewMode,
+    };
+    use crate::app::selection::{selection_bounds, selection_node_ids};
+    use crate::app::{
+        boot, update, AppState, Message, NavigationCategory, PanelPage, RevealReturnKind, RightTab,
+        SceneOrigin,
+    };
+    use crate::canvas::Selection;
+    use crate::cli::CliOptions;
+    use crate::pipeline::{load_builtin, BuiltinNetwork};
+    use iced::Size;
+    use std::collections::HashSet;
+    use topo_core::datacom::LevelSource;
+    use topo_render::{Camera, LogicalSize};
+
+    fn state_for(entry: BuiltinNetwork) -> AppState {
+        let (mut state, _) = boot(CliOptions {
+            file: None,
+            capture_dir: None,
+            bench: None,
+            smoke_exit_ms: None,
+        });
+        state.canvas_logical_size = Some(Size::new(800.0, 600.0));
+        state.content_logical_size = Size::new(1_440.0, 900.0);
+        state.dpi_scale = 1.0;
+        state.accept_normal_loaded(
+            load_builtin(entry).expect("builtin fixture should load"),
+            Some(SceneOrigin::Builtin(entry)),
+        );
+        state.loading = false;
+        state.load_cancel = None;
+        state.tile_pool.cancel_all();
+        state
+    }
+
+    fn selected_ids(state: &AppState) -> HashSet<String> {
+        selection_node_ids(&state.selection)
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn navigation_indexes_merge_levels_deduplicate_members_and_preserve_order() {
+        let datacom = DatacomSummary {
+            has_data: true,
+            levels: vec![
+                DatacomLevelBucket {
+                    order: 2,
+                    name: "核心".to_owned(),
+                    level_id: Some("same".to_owned()),
+                    source: LevelSource::Explicit,
+                    source_label: "显式层级".to_owned(),
+                    count: 3,
+                    nodes: vec![0, 1, 1],
+                },
+                DatacomLevelBucket {
+                    order: 1,
+                    name: "接入".to_owned(),
+                    level_id: Some("access".to_owned()),
+                    source: LevelSource::TopologyRole,
+                    source_label: "拓扑角色".to_owned(),
+                    count: 1,
+                    nodes: vec![2],
+                },
+                DatacomLevelBucket {
+                    order: 2,
+                    name: "核心".to_owned(),
+                    level_id: Some("same".to_owned()),
+                    source: LevelSource::SolutionRole,
+                    source_label: "方案角色".to_owned(),
+                    count: 2,
+                    nodes: vec![1, 3, 3],
+                },
+            ],
+            unplaced_nodes: vec![4, 4],
+            roles: vec![DatacomNodeBucket {
+                key: "edge".to_owned(),
+                label: "边缘".to_owned(),
+                count: 3,
+                nodes: vec![0, 0, 1],
+            }],
+            device_types: vec![DatacomNodeBucket {
+                key: "router".to_owned(),
+                label: "路由器".to_owned(),
+                count: 2,
+                nodes: vec![2, 1, 2],
+            }],
+            redundancy_groups: vec![DatacomRedundancyBucket {
+                group_id: "pair-a".to_owned(),
+                scope: Some("dc-a".to_owned()),
+                mode: Some("active_active".to_owned()),
+                mode_label: Some("双活".to_owned()),
+                ambiguous: true,
+                count: 4,
+                nodes: vec![0, 2, 2, 3],
+            }],
+            ..DatacomSummary::default()
+        };
+        let mut navigation = NavigationState::default();
+        navigation.rebuild(&datacom);
+
+        navigation.category = NavigationCategory::Levels;
+        assert_eq!(
+            navigation
+                .rows()
+                .iter()
+                .map(|row| row.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["接入", "核心", "未分层"]
+        );
+        let merged = &navigation.rows()[1];
+        assert_eq!(merged.members, vec![0, 1, 3]);
+        assert!(merged.meta.contains("显式层级"));
+        assert!(merged.meta.contains("方案角色"));
+        assert_eq!(navigation.rows()[2].members, vec![4]);
+
+        navigation.category = NavigationCategory::Roles;
+        assert_eq!(navigation.rows()[0].members, vec![0, 1]);
+        navigation.category = NavigationCategory::Devices;
+        assert_eq!(navigation.rows()[0].members, vec![2, 1]);
+        navigation.category = NavigationCategory::Redundancy;
+        let pair = &navigation.rows()[0];
+        assert_eq!(pair.members, vec![0, 2, 3]);
+        assert!(pair.meta.contains("待核"));
+        assert!(pair.meta.contains("scope dc-a"));
+        assert!(pair.meta.contains("模式 双活"));
+    }
+
+    #[test]
+    fn navigation_surfaces_fixture_redundancy_and_distinguishes_ce_role_from_ce_switch() {
+        let branch = load_builtin(BuiltinNetwork::BranchHa).unwrap();
+        let summary = NetworkSummary::from_scene(&branch.scene);
+        let mut navigation = NavigationState::default();
+        navigation.rebuild(&summary.datacom);
+        navigation.category = NavigationCategory::Redundancy;
+        let bucket = &navigation.rows()[0];
+        assert_eq!(bucket.title, "hrp-branch-fw");
+        assert_eq!(
+            bucket
+                .members
+                .iter()
+                .map(|index| branch.scene.snapshot().nodes[*index as usize].id.as_str())
+                .collect::<HashSet<_>>(),
+            HashSet::from(["n03", "n07"])
+        );
+        assert!(bucket.meta.contains("scope branch-gateway"));
+        assert!(bucket.meta.contains("模式 主备"));
+
+        let evpn = load_builtin(BuiltinNetwork::EvpnFabric).unwrap();
+        let evpn_summary = NetworkSummary::from_scene(&evpn.scene);
+        let mut evpn_navigation = NavigationState::default();
+        evpn_navigation.rebuild(&evpn_summary.datacom);
+        evpn_navigation.category = NavigationCategory::Levels;
+        assert_eq!(
+            evpn_navigation
+                .rows()
+                .iter()
+                .map(|row| row.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Spine", "Leaf / 边界 Leaf", "服务器"]
+        );
+        let leaf_layer = &evpn_navigation.rows()[1];
+        assert_eq!(leaf_layer.meta, "方案角色");
+        assert_eq!(
+            leaf_layer
+                .members
+                .iter()
+                .map(|index| evpn.scene.snapshot().nodes[*index as usize].id.as_str())
+                .collect::<HashSet<_>>(),
+            HashSet::from(["e01", "e04", "e05", "e06"])
+        );
+        evpn_navigation.category = NavigationCategory::Roles;
+        assert!(evpn_navigation.rows().iter().any(|row| row.title == "Leaf"));
+        assert!(evpn_navigation
+            .rows()
+            .iter()
+            .any(|row| row.title == "边界 Leaf"));
+        evpn_navigation.category = NavigationCategory::Redundancy;
+        let mlag = &evpn_navigation.rows()[0];
+        assert_eq!(
+            mlag.members
+                .iter()
+                .map(|index| evpn.scene.snapshot().nodes[*index as usize].id.as_str())
+                .collect::<HashSet<_>>(),
+            HashSet::from(["e05", "e06"])
+        );
+        assert!(mlag.meta.contains("scope server-leaf"));
+        assert!(mlag.meta.contains("模式 双活"));
+        evpn_navigation.category = NavigationCategory::Devices;
+        assert!(evpn_navigation
+            .rows()
+            .iter()
+            .any(|row| row.title == "CE 数据中心交换机"));
+
+        let provider = load_builtin(BuiltinNetwork::ProviderWan).unwrap();
+        let provider_summary = NetworkSummary::from_scene(&provider.scene);
+        let mut provider_navigation = NavigationState::default();
+        provider_navigation.rebuild(&provider_summary.datacom);
+        provider_navigation.category = NavigationCategory::Roles;
+        let ce = provider_navigation
+            .rows()
+            .iter()
+            .find(|row| row.title == "CE")
+            .expect("provider WAN exposes customer-edge role");
+        assert_eq!(ce.meta, "角色");
+        assert_eq!(ce.members.len(), 2);
+    }
+
+    #[test]
+    fn navigation_layer_merge_keeps_distinct_sources_and_explicit_ids_separate() {
+        let datacom = DatacomSummary {
+            has_data: true,
+            levels: vec![
+                DatacomLevelBucket {
+                    order: 2,
+                    name: "方案层".to_owned(),
+                    level_id: None,
+                    source: LevelSource::SolutionRole,
+                    source_label: "方案角色".to_owned(),
+                    count: 1,
+                    nodes: vec![0],
+                },
+                DatacomLevelBucket {
+                    order: 2,
+                    name: "拓扑层".to_owned(),
+                    level_id: None,
+                    source: LevelSource::TopologyRole,
+                    source_label: "拓扑角色".to_owned(),
+                    count: 1,
+                    nodes: vec![1],
+                },
+                DatacomLevelBucket {
+                    order: 2,
+                    name: "显式甲".to_owned(),
+                    level_id: Some("alpha".to_owned()),
+                    source: LevelSource::Explicit,
+                    source_label: "显式层级".to_owned(),
+                    count: 1,
+                    nodes: vec![2],
+                },
+                DatacomLevelBucket {
+                    order: 2,
+                    name: "显式乙".to_owned(),
+                    level_id: Some("beta".to_owned()),
+                    source: LevelSource::Explicit,
+                    source_label: "显式层级".to_owned(),
+                    count: 1,
+                    nodes: vec![3],
+                },
+            ],
+            ..DatacomSummary::default()
+        };
+        let mut navigation = NavigationState::default();
+        navigation.rebuild(&datacom);
+        navigation.category = NavigationCategory::Levels;
+        assert_eq!(
+            navigation
+                .rows()
+                .iter()
+                .map(|row| row.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["方案层", "拓扑层", "显式甲", "显式乙"]
+        );
+        assert!(navigation.rows().iter().all(|row| row.members.len() == 1));
+    }
+
+    #[test]
+    fn navigation_selection_opens_details_fits_and_returns_through_update() {
+        let mut state = state_for(BuiltinNetwork::BranchHa);
+        assert!(state.workbench.navigation_has_semantics());
+        assert_eq!(NAVIGATION_PAGE_SIZE, 5);
+        state
+            .workbench
+            .set_navigation_category(NavigationCategory::Redundancy);
+        state
+            .workbench
+            .set_page(NavigationCategory::Redundancy.page(), 0);
+        state.right_tab = RightTab::Relations;
+        let before_camera = state.camera.unwrap();
+        let before_positions = state.scene.as_ref().unwrap().positions().to_vec();
+
+        let _ = update(&mut state, Message::SelectNavigationBucket(0));
+
+        assert_eq!(
+            state.selection,
+            Selection::Nodes {
+                ids: ["n07".to_owned(), "n03".to_owned()].into()
+            }
+        );
+        assert_eq!(
+            selected_ids(&state),
+            HashSet::from(["n03".into(), "n07".into()])
+        );
+        assert_eq!(state.right_tab, RightTab::Details);
+        assert_eq!(state.scene.as_ref().unwrap().positions(), before_positions);
+        assert!(!state.modified);
+        assert!(!state.geometry_history.can_undo());
+        assert_eq!(
+            state.reveal_return.as_ref().unwrap().kind,
+            RevealReturnKind::Navigation
+        );
+        let expected_camera = Camera::fit_all(
+            selection_bounds(state.scene.as_ref().unwrap(), &state.selection).unwrap(),
+            LogicalSize::new(800.0, 600.0),
+            72.0,
+        )
+        .unwrap();
+        assert_eq!(state.camera, Some(expected_camera));
+
+        let _ = update(&mut state, Message::ReturnFromLocate);
+        assert_eq!(state.selection, Selection::None);
+        assert_eq!(state.camera, Some(before_camera));
+        assert_eq!(state.right_tab, RightTab::Relations);
+        assert_eq!(
+            state.workbench.navigation_category(),
+            NavigationCategory::Redundancy
+        );
+
+        state
+            .workbench
+            .set_navigation_category(NavigationCategory::Roles);
+        let roles = state.summary.as_ref().unwrap().datacom.roles.as_slice();
+        let single_index = roles
+            .iter()
+            .position(|bucket| bucket.label == "AC")
+            .expect("single-node access controller role");
+        let _ = update(&mut state, Message::SelectNavigationBucket(single_index));
+        assert!(matches!(state.selection, Selection::Node { .. }));
+        assert_eq!(selected_ids(&state), HashSet::from(["n05".to_owned()]));
+    }
+
+    #[test]
+    fn navigation_preserves_category_page_and_esc_restores_hidden_layers_and_camera() {
+        let mut state = state_for(BuiltinNetwork::BranchHa);
+        state
+            .workbench
+            .set_navigation_category(NavigationCategory::Roles);
+        state.workbench.set_page(PanelPage::NavigationRoles, 1);
+        let before_camera = state.camera.unwrap();
+        let _ = update(&mut state, Message::SelectNavigationBucket(5));
+        let _ = update(&mut state, Message::ReturnFromLocate);
+        assert_eq!(state.selection, Selection::None);
+        assert_eq!(state.camera, Some(before_camera));
+        assert_eq!(
+            state.workbench.navigation_category(),
+            NavigationCategory::Roles
+        );
+        assert_eq!(state.workbench.page(PanelPage::NavigationRoles), 1);
+
+        state.set_view(ViewMode::L3);
+        let layers_before = state.layers;
+        let camera_before = state.camera.unwrap();
+        let access_index = (0..state.workbench.navigation_row_count())
+            .find(|index| {
+                state
+                    .workbench
+                    .navigation_row(*index)
+                    .is_some_and(|row| row.title == "接入")
+            })
+            .expect("access role row");
+        let _ = update(&mut state, Message::SelectNavigationBucket(access_index));
+        assert_eq!(state.view_mode, ViewMode::Comprehensive);
+        assert_eq!(selected_ids(&state), HashSet::from(["n06".to_owned()]));
+        assert_ne!(state.camera, Some(camera_before));
+
+        let _ = state.handle_escape();
+        assert_eq!(state.selection, Selection::None);
+        assert_eq!(state.view_mode, ViewMode::L3);
+        assert_eq!(state.layers, layers_before);
+        assert_eq!(state.camera, Some(camera_before));
+    }
+
+    #[test]
+    fn navigation_hides_without_semantics_and_resets_with_a_new_package() {
+        let legacy = state_for(BuiltinNetwork::Sample);
+        assert!(!legacy.workbench.navigation_has_semantics());
+
+        let mut state = state_for(BuiltinNetwork::BranchHa);
+        state
+            .workbench
+            .set_navigation_category(NavigationCategory::Roles);
+        state.workbench.set_page(PanelPage::NavigationRoles, 1);
+        state.accept_normal_loaded(
+            load_builtin(BuiltinNetwork::ProviderWan).unwrap(),
+            Some(SceneOrigin::Builtin(BuiltinNetwork::ProviderWan)),
+        );
+        assert_eq!(
+            state.workbench.navigation_category(),
+            NavigationCategory::Levels
+        );
+        assert_eq!(state.workbench.page(PanelPage::NavigationRoles), 0);
+        assert!(state.reveal_return.is_none());
+        assert!(state.workbench.navigation_has_semantics());
+    }
+}

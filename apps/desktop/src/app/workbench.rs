@@ -14,8 +14,9 @@ use topo_render::{DetailLevel, Scene};
 
 use super::{
     builtin_display_name, search_shortcuts::PointerRegion, search_shortcuts::SearchInputGuard,
-    truncate_chars, AppState, DrawerSide, Message, NoticeTone, PanelPage, PendingDestination,
-    RightTab, SceneOrigin, BOTTOM_BAR_HEIGHT, LEFT_PANEL_WIDTH, RIGHT_PANEL_WIDTH, TOP_BAR_HEIGHT,
+    truncate_chars, AlignmentAction, AppState, DrawerSide, Message, NoticeTone, PanelPage,
+    PendingDestination, RevealReturnKind, RightTab, SceneOrigin, BOTTOM_BAR_HEIGHT,
+    LEFT_PANEL_WIDTH, RIGHT_PANEL_WIDTH, TOP_BAR_HEIGHT,
 };
 use crate::analysis::{
     FocusTarget, GroupTreeEntry, LayoutMode, NetworkKind, NetworkSummary, ViewMode,
@@ -29,6 +30,7 @@ mod compact;
 mod controls;
 mod incident;
 mod inspector;
+mod navigation;
 mod relations;
 mod search;
 
@@ -36,6 +38,7 @@ pub(super) const SEARCH_INPUT_ID: &str = "easy-topo-workbench-search";
 const SEARCH_PAGE_SIZE: usize = 6;
 const SEARCH_RESULT_LIMIT: usize = search::RESULT_LIMIT;
 const PANEL_PAGE_SIZE: usize = 6;
+const NAVIGATION_PAGE_SIZE: usize = 5;
 const REDUNDANCY_INSTANCE_PAGE_SIZE: usize = 1;
 const GROUP_TREE_COLLAPSE_THRESHOLD: usize = 50;
 pub(super) const GROUP_TREE_PAGE_SIZE: usize = 30;
@@ -145,6 +148,7 @@ pub(super) struct WorkbenchState {
     search_truncated: bool,
     relations: relations::RelationCache,
     quick_sources: incident::QuickSourceCache,
+    navigation: navigation::NavigationState,
     panel_pages: HashMap<PanelPage, usize>,
     group_tree_scroll_y: f32,
     pub(super) legend_expanded: bool,
@@ -174,6 +178,7 @@ impl Default for WorkbenchState {
             search_truncated: false,
             relations: relations::RelationCache::default(),
             quick_sources: incident::QuickSourceCache::default(),
+            navigation: navigation::NavigationState::default(),
             panel_pages: HashMap::new(),
             group_tree_scroll_y: 0.0,
             legend_expanded: false,
@@ -202,6 +207,7 @@ impl WorkbenchState {
         self.results.clear();
         self.relations.clear();
         self.quick_sources.clear();
+        self.navigation.reset();
         self.panel_pages.clear();
         self.group_tree_scroll_y = 0.0;
         self.legend_expanded = false;
@@ -221,6 +227,10 @@ impl WorkbenchState {
         collapsed_groups: &HashSet<String>,
     ) {
         self.group_tree_index.rebuild(tree, collapsed_groups);
+    }
+
+    pub(super) fn rebuild_navigation(&mut self, summary: &NetworkSummary) {
+        self.navigation.rebuild(&summary.datacom);
     }
 
     pub(super) fn group_tree_visible_indices(&self) -> &[usize] {
@@ -891,7 +901,7 @@ fn top_actions(state: &AppState, compact: bool, narrow: bool) -> Element<'static
     let open: Element<'static, Message> = if narrow {
         tooltip(
             button(ui::icon(Icon::FolderOpen, 15.0, Color::WHITE))
-                .on_press(Message::OpenFile)
+                .on_press_maybe(state.pending_layout.is_none().then_some(Message::OpenFile))
                 .style(ui::primary_toolbar_button_style)
                 .padding([8, 8])
                 .width(Length::Fixed(34.0))
@@ -911,7 +921,7 @@ fn top_actions(state: &AppState, compact: bool, narrow: bool) -> Element<'static
             .spacing(5)
             .align_y(Alignment::Center),
         )
-        .on_press(Message::OpenFile)
+        .on_press_maybe(state.pending_layout.is_none().then_some(Message::OpenFile))
         .style(ui::primary_toolbar_button_style)
         .padding([6, 10])
         .height(Length::Fixed(34.0))
@@ -921,7 +931,10 @@ fn top_actions(state: &AppState, compact: bool, narrow: bool) -> Element<'static
     let save: Element<'static, Message> = if compact {
         tooltip(
             button(ui::icon(Icon::FileText, 15.0, ui::TEXT_SECONDARY))
-                .on_press_maybe(state.scene.is_some().then_some(Message::SaveLayout))
+                .on_press_maybe(
+                    (state.scene.is_some() && state.pending_layout.is_none())
+                        .then_some(Message::SaveLayout),
+                )
                 .style(ui::secondary_toolbar_button_style)
                 .padding([8, 8])
                 .width(Length::Fixed(34.0))
@@ -941,7 +954,10 @@ fn top_actions(state: &AppState, compact: bool, narrow: bool) -> Element<'static
             .spacing(5)
             .align_y(Alignment::Center),
         )
-        .on_press_maybe(state.scene.is_some().then_some(Message::SaveLayout))
+        .on_press_maybe(
+            (state.scene.is_some() && state.pending_layout.is_none())
+                .then_some(Message::SaveLayout),
+        )
         .style(ui::secondary_toolbar_button_style)
         .padding([6, 9])
         .height(Length::Fixed(34.0))
@@ -1316,7 +1332,7 @@ fn canvas_workspace(state: &AppState) -> Element<'_, Message> {
     }
     if state.reveal_return.is_some() && state.load_error.is_none() && !state.loading {
         layers.push(overlay(
-            return_banner(),
+            return_banner(state),
             Alignment::Center,
             Alignment::Start,
             [12.0, 12.0],
@@ -1326,6 +1342,17 @@ fn canvas_workspace(state: &AppState) -> Element<'_, Message> {
         layers.push(
             PointerRegion::blocking(overlay(
                 loading,
+                Alignment::Center,
+                Alignment::Center,
+                [18.0, 18.0],
+            ))
+            .into(),
+        );
+    }
+    if let Some(layout) = layout_task_overlay(state) {
+        layers.push(
+            PointerRegion::blocking(overlay(
+                layout,
                 Alignment::Center,
                 Alignment::Center,
                 [18.0, 18.0],
@@ -1419,6 +1446,32 @@ fn loading_overlay(state: &AppState) -> Option<Element<'static, Message>> {
     )
 }
 
+fn layout_task_overlay(state: &AppState) -> Option<Element<'static, Message>> {
+    let label = state.pending_layout_label()?;
+    Some(
+        container(
+            row![
+                ui::icon(Icon::RefreshCw, 16.0, ui::PRIMARY),
+                text(format!("正在重排 · {label}…"))
+                    .size(13)
+                    .font(ui::medium_font())
+                    .color(ui::TEXT),
+                text("Esc 可取消").size(11).color(ui::TEXT_SECONDARY),
+                space::horizontal(),
+                button(text("取消").size(12).color(ui::PRIMARY))
+                    .on_press(Message::CancelLayout)
+                    .style(ui::ghost_button_style)
+                    .padding([4, 8]),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([8, 12])
+        .style(|_| ui::floating_card_style())
+        .into(),
+    )
+}
+
 fn load_error_overlay(state: &AppState) -> Option<Element<'static, Message>> {
     let error = state.load_error.as_ref()?;
     let mut children: Vec<Element<'static, Message>> = vec![row![
@@ -1490,15 +1543,21 @@ fn load_error_overlay(state: &AppState) -> Option<Element<'static, Message>> {
     )
 }
 
-fn return_banner() -> Element<'static, Message> {
+fn return_banner(state: &AppState) -> Element<'static, Message> {
+    let navigation = state
+        .reveal_return
+        .as_ref()
+        .is_some_and(|return_state| return_state.kind == RevealReturnKind::Navigation);
+    let (tag, action) = if navigation {
+        ("已选网元", "返回网元导航")
+    } else {
+        ("已定位", "返回之前视图")
+    };
     button(
         row![
             ui::icon(Icon::ArrowUp, 13.0, ui::PRIMARY),
-            text("已定位")
-                .size(12)
-                .font(ui::medium_font())
-                .color(ui::TEXT),
-            text("返回之前视图").size(12).color(ui::PRIMARY),
+            text(tag).size(12).font(ui::medium_font()).color(ui::TEXT),
+            text(action).size(12).color(ui::PRIMARY),
             text("Esc").size(12).color(ui::TEXT_SECONDARY),
         ]
         .spacing(6)
@@ -2102,6 +2161,7 @@ fn sidebar_scrollbar() -> Scrollbar {
 
 fn layout_section(state: &AppState) -> Element<'static, Message> {
     let mut choices = Vec::with_capacity(LayoutMode::ALL.len());
+    let enabled = state.pending_layout.is_none();
     for mode in LayoutMode::ALL {
         let active = state.layout_mode == mode;
         choices.push(
@@ -2123,7 +2183,7 @@ fn layout_section(state: &AppState) -> Element<'static, Message> {
                 .width(Length::Fill)
                 .align_x(Alignment::Center),
             )
-            .on_press(Message::SetLayout(mode))
+            .on_press_maybe(enabled.then_some(Message::SetLayout(mode)))
             .style(ui::segment_style(active))
             .padding([5, 3])
             .width(Length::Fill)
@@ -2157,6 +2217,24 @@ fn layout_section(state: &AppState) -> Element<'static, Message> {
             .spacing(3)
             .width(Length::Fill)
             .into(),
+        button(
+            row![
+                ui::icon(Icon::RefreshCw, 13.0, ui::PRIMARY),
+                text("按方案重排")
+                    .size(12)
+                    .font(ui::medium_font())
+                    .color(ui::PRIMARY),
+                space::horizontal(),
+                text("忽略原坐标").size(11).color(ui::TEXT_SECONDARY),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .on_press_maybe(enabled.then_some(Message::RearrangeSolution))
+        .style(ui::secondary_toolbar_button_style)
+        .padding([5, 7])
+        .width(Length::Fill)
+        .into(),
     ])
     .spacing(6)
     .into()
@@ -2559,6 +2637,9 @@ fn details_panel(state: &AppState) -> Element<'static, Message> {
     if let Some(error) = state.load_error.as_ref() {
         children.push(load_error_inline(state, error));
     }
+    if let Some(return_action) = navigation::return_action(state) {
+        children.push(return_action);
+    }
     let Some(scene) = state.scene.as_ref() else {
         children.push(empty_details_card(None));
         return Column::with_children(children).spacing(10).into();
@@ -2691,6 +2772,10 @@ fn overview_details(state: &AppState, scene: &Scene) -> Element<'static, Message
     children.push(stats.into());
     children.push(ui::hairline());
     children.push(link_layer_overview(state, snapshot));
+    if let Some(navigation) = navigation::section(state) {
+        children.push(ui::hairline());
+        children.push(navigation);
+    }
     children.push(ui::hairline());
     children.push(detail_kv("当前视图", view_label(state.view_mode)));
     children.push(detail_kv("布局", layout_label(state.layout_mode)));
@@ -3388,6 +3473,7 @@ fn nodes_details(state: &AppState, ids: &[String]) -> Element<'static, Message> 
             None,
         ),
         selection_bulk_actions(),
+        alignment_actions(state.pending_layout.is_none()),
         ui::hairline(),
         detail_kv("已选", format!("{} 台", ids.len())),
         detail_kv("隐藏", format!("{} 台", counts.hidden)),
@@ -3615,6 +3701,55 @@ fn selection_bulk_actions() -> Element<'static, Message> {
     ]
     .spacing(6)
     .align_y(Alignment::Center)
+    .into()
+}
+
+fn alignment_actions(enabled: bool) -> Element<'static, Message> {
+    Column::with_children(vec![
+        row![
+            ui::icon(Icon::Move, 13.0, ui::TEXT_SECONDARY),
+            text("对齐与等距")
+                .size(12)
+                .font(ui::medium_font())
+                .color(ui::TEXT),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center)
+        .into(),
+        row![
+            alignment_action_button("左对齐", AlignmentAction::Left, enabled),
+            alignment_action_button("上对齐", AlignmentAction::Top, enabled),
+        ]
+        .spacing(5)
+        .width(Length::Fill)
+        .into(),
+        row![
+            alignment_action_button("水平等距", AlignmentAction::DistributeHorizontally, enabled),
+            alignment_action_button("垂直等距", AlignmentAction::DistributeVertically, enabled),
+        ]
+        .spacing(5)
+        .width(Length::Fill)
+        .into(),
+    ])
+    .spacing(5)
+    .width(Length::Fill)
+    .into()
+}
+
+fn alignment_action_button(
+    label: &'static str,
+    action: AlignmentAction,
+    enabled: bool,
+) -> Element<'static, Message> {
+    button(
+        container(text(label).size(12).color(ui::TEXT))
+            .width(Length::Fill)
+            .align_x(Alignment::Center),
+    )
+    .on_press_maybe(enabled.then_some(Message::AlignSelection(action)))
+    .style(ui::secondary_toolbar_button_style)
+    .padding([5, 7])
+    .width(Length::Fill)
     .into()
 }
 

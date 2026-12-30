@@ -14,9 +14,9 @@ use topo_render::{DetailLevel, Projection, Scene};
 use super::datacom::{DATACOM_NAVY, DATACOM_NODE_BORDER};
 use super::drag_overlay::PreparedDragLinks;
 use super::{
-    clipped_logical_segments, group_screen_rect, incident_source_badge_rect, link_draw_visible,
-    text, DragOverlay, GroupTitlePlacement, Hover, NodeLabelPlacement, ScreenRect, Selection,
-    ViewTransform, HOVERED, INK, SECONDARY_INK, SELECTED,
+    clipped_logical_segments, drag_delta_for_node, group_screen_rect, incident_source_badge_rect,
+    moved_node_world_position, text, DragOverlay, GroupTitlePlacement, Hover, NodeLabelPlacement,
+    ScreenRect, Selection, ViewTransform, HOVERED, INK, SECONDARY_INK, SELECTED,
 };
 use crate::analysis::IncidentAnalysis;
 use crate::pipeline::GroupBox;
@@ -284,10 +284,7 @@ fn base_occupied_rects(
     }
     if let Some(drag) = context.drag {
         for &node_index in &drag.moving_nodes {
-            let Some(node) = context.scene.snapshot().nodes.get(node_index as usize) else {
-                continue;
-            };
-            if !super::layer_view_allows_node(node.layers, context.projection.config().layers) {
+            if !context.projection.node_filter_visible(node_index) {
                 continue;
             }
             let Some(position) = context.scene.node_position(node_index) else {
@@ -328,10 +325,14 @@ fn base_occupied_rects(
         let segments = if let Some(runs) = context
             .prepared_drag_links
             .and_then(|prepared| prepared.runs_for(link_index))
+            .filter(|_| context.projection.link_filter_visible(link_index))
         {
             segments_from_runs(runs)
         } else {
-            if !link_draw_visible(context.scene, context.projection, link_index) {
+            if !context
+                .projection
+                .link_draw_visible(context.scene, link_index)
+            {
                 continue;
             }
             clipped_logical_segments(
@@ -362,7 +363,14 @@ fn annotation_focus_anchors(
 ) -> Vec<Point> {
     let mut anchors = Vec::new();
     for &node_index in focus_nodes {
-        let Some(position) = context.scene.node_position(node_index) else {
+        if !context.projection.node_filter_visible(node_index)
+            || (!context.projection.node_draw_visible(node_index)
+                && drag_delta_for_node(context.drag, node_index).is_none())
+        {
+            continue;
+        }
+        let Some(position) = moved_node_world_position(context.scene, node_index, context.drag)
+        else {
             continue;
         };
         let center = context.transform.world_to_logical(position);
@@ -377,10 +385,14 @@ fn annotation_focus_anchors(
         let segments = if let Some(runs) = context
             .prepared_drag_links
             .and_then(|prepared| prepared.runs_for(link_index))
+            .filter(|_| context.projection.link_filter_visible(link_index))
         {
             segments_from_runs(runs)
         } else {
-            if !link_draw_visible(context.scene, context.projection, link_index) {
+            if !context
+                .projection
+                .link_draw_visible(context.scene, link_index)
+            {
                 continue;
             }
             clipped_logical_segments(
@@ -887,11 +899,15 @@ fn draw_link_annotations(
 
         let moving_runs = context
             .prepared_drag_links
-            .and_then(|prepared| prepared.runs_for(candidate.link_index));
+            .and_then(|prepared| prepared.runs_for(candidate.link_index))
+            .filter(|_| context.projection.link_filter_visible(candidate.link_index));
         let segments = if let Some(runs) = moving_runs {
             segments_from_runs(runs)
         } else {
-            if !link_draw_visible(context.scene, context.projection, candidate.link_index) {
+            if !context
+                .projection
+                .link_draw_visible(context.scene, candidate.link_index)
+            {
                 continue;
             }
             clipped_logical_segments(
@@ -1082,7 +1098,7 @@ fn link_candidates(context: &AnnotationContext<'_>, corpus_enabled: bool) -> Vec
         let Some(link_index) = context.scene.link_index(id) else {
             continue;
         };
-        if !seen.insert(link_index) {
+        if !seen.insert(link_index) || !link_candidate_visible(context, link_index) {
             continue;
         }
         let selected = selected_id == Some(id);
@@ -1101,7 +1117,7 @@ fn link_candidates(context: &AnnotationContext<'_>, corpus_enabled: bool) -> Vec
     if corpus_enabled && context.transform.camera.zoom >= CORPUS_ANNOTATION_MIN_ZOOM {
         if let Some(incident) = context.incident {
             for &link_index in incident.affected_links.iter().take(64) {
-                if !seen.insert(link_index) {
+                if !seen.insert(link_index) || !link_candidate_visible(context, link_index) {
                     continue;
                 }
                 let Some(spec) = link_annotation_spec(datacom.link(link_index), false) else {
@@ -1118,7 +1134,7 @@ fn link_candidates(context: &AnnotationContext<'_>, corpus_enabled: bool) -> Vec
             let snapshot = context.scene.snapshot();
             if snapshot.links.len() <= SMALL_GRAPH_MAX_LINKS {
                 for link_index in 0..snapshot.links.len() as LinkIndex {
-                    if !seen.insert(link_index) {
+                    if !seen.insert(link_index) || !link_candidate_visible(context, link_index) {
                         continue;
                     }
                     let Some(spec) = link_annotation_spec(datacom.link(link_index), false) else {
@@ -1149,6 +1165,20 @@ fn link_candidates(context: &AnnotationContext<'_>, corpus_enabled: bool) -> Vec
             })
     });
     candidates
+}
+
+fn link_candidate_visible(context: &AnnotationContext<'_>, link_index: LinkIndex) -> bool {
+    if context
+        .prepared_drag_links
+        .and_then(|prepared| prepared.runs_for(link_index))
+        .is_some()
+    {
+        context.projection.link_filter_visible(link_index)
+    } else {
+        context
+            .projection
+            .link_draw_visible(context.scene, link_index)
+    }
 }
 
 fn node_annotation_rows(datacom: &Datacom, node_index: NodeIndex) -> Option<Vec<AnnotationRow>> {
@@ -1769,6 +1799,105 @@ mod tests {
         let package = topo_core::validate_bytes(&bytes, &Limits::default(), &|| false)
             .expect("graph validates");
         Scene::from_validated(&package, positions, &|| false).expect("scene builds")
+    }
+
+    fn multi_plane_annotation_scene() -> Scene {
+        scene_from_json(
+            json!({
+                "schema_version": "1.0",
+                "network_id": "datacom-link-planes",
+                "name": "Datacom link plane fixture",
+                "nodes": [
+                    {
+                        "id": "n0",
+                        "name": "N0",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical", "l2", "l3"]
+                    },
+                    {
+                        "id": "n1",
+                        "name": "N1",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical", "l2", "l3"]
+                    },
+                    {
+                        "id": "n2",
+                        "name": "N2",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical", "l2", "l3"]
+                    },
+                    {
+                        "id": "n3",
+                        "name": "N3",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical", "l2", "l3"]
+                    }
+                ],
+                "ports": [
+                    {"id": "p0", "node_id": "n0", "name": "P0", "status": "up"},
+                    {"id": "p1", "node_id": "n1", "name": "P1", "status": "up"},
+                    {"id": "p2", "node_id": "n2", "name": "P2", "status": "up"},
+                    {"id": "p3", "node_id": "n3", "name": "P3", "status": "up"}
+                ],
+                "links": [
+                    {
+                        "id": "underlay",
+                        "name": "Underlay",
+                        "layer": "physical",
+                        "source_port": "p0",
+                        "target_port": "p1",
+                        "direction": "forward",
+                        "status": "up",
+                        "extensions": {
+                            "cn.easytopo.datacom": {
+                                "kind": "heartbeat",
+                                "plane": "underlay"
+                            }
+                        }
+                    },
+                    {
+                        "id": "overlay",
+                        "name": "Overlay",
+                        "layer": "physical",
+                        "source_port": "p1",
+                        "target_port": "p2",
+                        "direction": "forward",
+                        "status": "up",
+                        "extensions": {
+                            "cn.easytopo.datacom": {
+                                "kind": "peer_link",
+                                "plane": "overlay"
+                            }
+                        }
+                    },
+                    {
+                        "id": "control",
+                        "name": "Control",
+                        "layer": "physical",
+                        "source_port": "p2",
+                        "target_port": "p3",
+                        "direction": "forward",
+                        "status": "up",
+                        "extensions": {
+                            "cn.easytopo.datacom": {
+                                "kind": "keepalive",
+                                "plane": "control"
+                            }
+                        }
+                    }
+                ]
+            }),
+            &[
+                WorldPoint::new(10.0, 10.0),
+                WorldPoint::new(20.0, 10.0),
+                WorldPoint::new(30.0, 10.0),
+                WorldPoint::new(40.0, 10.0),
+            ],
+        )
     }
 
     fn row_texts(datacom: &Datacom, node_index: NodeIndex) -> Vec<String> {
@@ -2548,6 +2677,188 @@ mod tests {
     }
 
     #[test]
+    fn large_focus_anchors_follow_filtered_and_moved_visible_nodes() {
+        let nodes = (0..40)
+            .map(|index| {
+                let layers = if matches!(index, 0 | 4) {
+                    json!(["l2"])
+                } else {
+                    json!(["physical"])
+                };
+                let mut node = json!({
+                    "id": format!("n{index}"),
+                    "name": format!("N{index}"),
+                    "tier": "core",
+                    "status": "up",
+                    "layers": layers
+                });
+                if matches!(index, 0 | 2) {
+                    node["extensions"] = json!({
+                        "cn.easytopo.datacom": {"role": "router"}
+                    });
+                }
+                node
+            })
+            .collect::<Vec<_>>();
+        let positions = (0..40)
+            .map(|index| match index {
+                0 => WorldPoint::new(-300.0, 0.0),
+                1 => WorldPoint::new(-200.0, 0.0),
+                2 => WorldPoint::new(350.0, -250.0),
+                3 => WorldPoint::new(-350.0, 150.0),
+                4 => WorldPoint::new(-300.0, 150.0),
+                5 => WorldPoint::new(-350.0, -250.0),
+                6 => WorldPoint::new(-250.0, 150.0),
+                7 => WorldPoint::new(-350.0, -170.0),
+                _ => WorldPoint::new(2_000.0 + f64::from(index) * 10.0, 2_000.0),
+            })
+            .collect::<Vec<_>>();
+        let scene = scene_from_json(
+            json!({
+                "schema_version": "1.0",
+                "network_id": "large-focus-planes",
+                "name": "Large focus planes",
+                "nodes": nodes,
+                "ports": [],
+                "links": []
+            }),
+            &positions,
+        );
+        let projection = Projection::new(
+            &scene,
+            Camera::new(WorldPoint::new(0.0, 0.0), 1.0).expect("camera builds"),
+            Viewport::new(800.0, 600.0, 1.0).expect("viewport builds"),
+            ProjectionConfig {
+                layers: LayerMask::from_bits(LayerMask::PHYSICAL_BIT),
+                drag_excluded_nodes: vec!["n3".to_owned(), "n5".to_owned()],
+                ..ProjectionConfig::default()
+            },
+            &|| false,
+        )
+        .expect("projection builds");
+        let transform = ViewTransform::from_projection(&projection);
+        let hidden_source = scene.node_index("n0").expect("hidden source exists");
+        let visible_focus = scene.node_index("n2").expect("visible focus exists");
+        let moving_visible = scene.node_index("n3").expect("moving visible node exists");
+        let moving_hidden = scene.node_index("n4").expect("moving hidden node exists");
+        let excluded_visible = scene
+            .node_index("n5")
+            .expect("excluded visible node exists");
+        let visible_nodes = ["n1", "n2", "n6", "n7"]
+            .into_iter()
+            .map(|id| scene.node_index(id).expect("visible node exists"))
+            .collect::<Vec<_>>();
+        assert!(!projection.node_filter_visible(hidden_source));
+        assert!(projection.node_draw_visible(visible_focus));
+        assert!(!projection.node_draw_visible(moving_visible));
+        assert!(!projection.node_draw_visible(excluded_visible));
+        let renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.0.into());
+        let mut frame = canvas::Frame::new(&renderer, Size::new(800.0, 600.0));
+        let selection = Selection::Nodes {
+            ids: vec!["n0".to_owned(), "n2".to_owned()].into(),
+        };
+        {
+            let context = AnnotationContext {
+                frame: &mut frame,
+                scene: &scene,
+                projection: &projection,
+                transform,
+                groups: &[],
+                title_placements: &[],
+                label_placements: &[],
+                visible_nodes: &visible_nodes,
+                selection: &selection,
+                hover: &Hover::None,
+                drag: None,
+                prepared_drag_links: None,
+                incident: None,
+                simplify_gesture: false,
+                aggregate_view_active: false,
+            };
+            let anchors = annotation_focus_anchors(&context, &[hidden_source, visible_focus], &[]);
+            assert_eq!(anchors.len(), 1);
+            let expected_focus =
+                transform.world_to_logical(scene.node_position(visible_focus).expect("position"));
+            assert!((f64::from(anchors[0].x) - expected_focus.x).abs() < 1.0e-3);
+            assert!((f64::from(anchors[0].y) - expected_focus.y).abs() < 1.0e-3);
+
+            let occupied =
+                base_occupied_rects(&context, false, &[hidden_source, visible_focus], &[]);
+            assert_eq!(occupied.rects.len(), 1);
+            assert!(occupied.rects[0]
+                .contains(Point::new(expected_focus.x as f32, expected_focus.y as f32,)));
+        }
+        let report = draw_annotations_report(AnnotationContext {
+            frame: &mut frame,
+            scene: &scene,
+            projection: &projection,
+            transform,
+            groups: &[],
+            title_placements: &[],
+            label_placements: &[],
+            visible_nodes: &visible_nodes,
+            selection: &selection,
+            hover: &Hover::None,
+            drag: None,
+            prepared_drag_links: None,
+            incident: None,
+            simplify_gesture: false,
+            aggregate_view_active: false,
+        });
+        assert_eq!(report.nodes.len(), 1);
+        assert_eq!(report.nodes[0].node_index, visible_focus);
+
+        let drag = DragOverlay {
+            group_id: None,
+            moving_nodes: vec![moving_visible, moving_hidden],
+            moving_links: Vec::new(),
+            delta_world: WorldPoint::new(550.0, 0.0),
+        };
+        let mut frame = canvas::Frame::new(&renderer, Size::new(800.0, 600.0));
+        let drag_context = AnnotationContext {
+            frame: &mut frame,
+            scene: &scene,
+            projection: &projection,
+            transform,
+            groups: &[],
+            title_placements: &[],
+            label_placements: &[],
+            visible_nodes: &visible_nodes,
+            selection: &Selection::None,
+            hover: &Hover::None,
+            drag: Some(&drag),
+            prepared_drag_links: None,
+            incident: None,
+            simplify_gesture: false,
+            aggregate_view_active: false,
+        };
+        let moving_anchors = annotation_focus_anchors(
+            &drag_context,
+            &[moving_visible, moving_hidden, excluded_visible],
+            &[],
+        );
+        assert_eq!(moving_anchors.len(), 1);
+        let moved_position = scene.node_position(moving_visible).expect("position");
+        let moved_position = WorldPoint::new(
+            moved_position.x + drag.delta_world.x,
+            moved_position.y + drag.delta_world.y,
+        );
+        let expected_moved = transform.world_to_logical(moved_position);
+        assert!((f64::from(moving_anchors[0].x) - expected_moved.x).abs() < 1.0e-3);
+        assert!((f64::from(moving_anchors[0].y) - expected_moved.y).abs() < 1.0e-3);
+
+        let occupied = base_occupied_rects(
+            &drag_context,
+            false,
+            &[moving_visible, moving_hidden, excluded_visible],
+            &[],
+        );
+        assert_eq!(occupied.rects.len(), 1);
+        assert!(occupied.rects[0]
+            .contains(Point::new(expected_moved.x as f32, expected_moved.y as f32,)));
+    }
+
+    #[test]
     fn moving_incident_source_badge_reservation_tracks_excluded_member_delta() {
         let scene = scene_from_json(
             json!({
@@ -3048,5 +3359,206 @@ mod tests {
             .iter()
             .flat_map(|annotation| annotation.texts.iter())
             .any(|text| text == "M-LAG 双活"));
+    }
+
+    #[test]
+    fn link_annotations_and_occupancy_respect_link_plane_filter() {
+        let scene = multi_plane_annotation_scene();
+        let underlay = scene.link_index("underlay").expect("underlay link exists");
+        let overlay = scene.link_index("overlay").expect("overlay link exists");
+        let control = scene.link_index("control").expect("control link exists");
+        let projection = Projection::new(
+            &scene,
+            Camera::new(WorldPoint::new(0.0, 0.0), 1.0).expect("camera builds"),
+            Viewport::new(800.0, 600.0, 1.0).expect("viewport builds"),
+            ProjectionConfig {
+                link_plane: Some("overlay".to_owned()),
+                ..ProjectionConfig::default()
+            },
+            &|| false,
+        )
+        .expect("projection builds");
+        let transform = ViewTransform::from_projection(&projection);
+        let renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.0.into());
+        let hidden_selection = Selection::Link {
+            id: "underlay".to_owned(),
+        };
+        let hidden_hover = Hover::Link {
+            id: "control".to_owned(),
+        };
+
+        let mut frame = canvas::Frame::new(&renderer, Size::new(800.0, 600.0));
+        {
+            let context = AnnotationContext {
+                frame: &mut frame,
+                scene: &scene,
+                projection: &projection,
+                transform,
+                groups: &[],
+                title_placements: &[],
+                label_placements: &[],
+                visible_nodes: &[],
+                selection: &hidden_selection,
+                hover: &hidden_hover,
+                drag: None,
+                prepared_drag_links: None,
+                incident: None,
+                simplify_gesture: true,
+                aggregate_view_active: false,
+            };
+            assert!(link_candidates(&context, false).is_empty());
+            assert!(
+                base_occupied_rects(&context, false, &[], &[underlay, control])
+                    .rects
+                    .is_empty()
+            );
+            assert!(annotation_focus_anchors(&context, &[], &[underlay, control]).is_empty());
+        }
+        let hidden_report = draw_annotations_report(AnnotationContext {
+            frame: &mut frame,
+            scene: &scene,
+            projection: &projection,
+            transform,
+            groups: &[],
+            title_placements: &[],
+            label_placements: &[],
+            visible_nodes: &[],
+            selection: &hidden_selection,
+            hover: &hidden_hover,
+            drag: None,
+            prepared_drag_links: None,
+            incident: None,
+            simplify_gesture: true,
+            aggregate_view_active: false,
+        });
+        assert!(hidden_report.links.is_empty());
+
+        let mut frame = canvas::Frame::new(&renderer, Size::new(800.0, 600.0));
+        let visible_report = draw_annotations_report(AnnotationContext {
+            frame: &mut frame,
+            scene: &scene,
+            projection: &projection,
+            transform,
+            groups: &[],
+            title_placements: &[],
+            label_placements: &[],
+            visible_nodes: &[],
+            selection: &Selection::None,
+            hover: &Hover::None,
+            drag: None,
+            prepared_drag_links: None,
+            incident: None,
+            simplify_gesture: false,
+            aggregate_view_active: false,
+        });
+        assert_eq!(visible_report.links.len(), 1);
+        assert_eq!(visible_report.links[0].link_index, overlay);
+        assert_eq!(visible_report.links[0].text, "Peer-Link");
+
+        let mut frame = canvas::Frame::new(&renderer, Size::new(800.0, 600.0));
+        {
+            let context = AnnotationContext {
+                frame: &mut frame,
+                scene: &scene,
+                projection: &projection,
+                transform,
+                groups: &[],
+                title_placements: &[],
+                label_placements: &[],
+                visible_nodes: &[],
+                selection: &Selection::None,
+                hover: &Hover::None,
+                drag: None,
+                prepared_drag_links: None,
+                incident: None,
+                simplify_gesture: false,
+                aggregate_view_active: false,
+            };
+            assert!(
+                base_occupied_rects(&context, false, &[], &[underlay, control])
+                    .rects
+                    .is_empty()
+            );
+            assert!(annotation_focus_anchors(&context, &[], &[underlay, control]).is_empty());
+            assert_eq!(
+                base_occupied_rects(&context, false, &[], &[overlay])
+                    .rects
+                    .len(),
+                1
+            );
+            assert_eq!(annotation_focus_anchors(&context, &[], &[overlay]).len(), 3);
+        }
+
+        let drag = DragOverlay {
+            group_id: None,
+            moving_nodes: vec![1],
+            moving_links: vec![underlay, overlay],
+            delta_world: WorldPoint::new(160.0, 40.0),
+        };
+        let all_drag_projection = Projection::new(
+            &scene,
+            Camera::new(WorldPoint::new(0.0, 0.0), 1.0).expect("camera builds"),
+            Viewport::new(800.0, 600.0, 1.0).expect("viewport builds"),
+            ProjectionConfig {
+                drag_excluded_nodes: vec!["n1".to_owned()],
+                ..ProjectionConfig::default()
+            },
+            &|| false,
+        )
+        .expect("drag projection builds");
+        let all_prepared = super::super::prepare_drag_links(
+            &scene,
+            &all_drag_projection,
+            ViewTransform::from_projection(&all_drag_projection),
+            &drag,
+            800.0,
+            600.0,
+        );
+        assert!(all_prepared.runs_for(underlay).is_some());
+        assert!(all_prepared.runs_for(overlay).is_some());
+
+        let mut frame = canvas::Frame::new(&renderer, Size::new(800.0, 600.0));
+        let hidden_drag_report = draw_annotations_report(AnnotationContext {
+            frame: &mut frame,
+            scene: &scene,
+            projection: &projection,
+            transform,
+            groups: &[],
+            title_placements: &[],
+            label_placements: &[],
+            visible_nodes: &[],
+            selection: &hidden_selection,
+            hover: &hidden_hover,
+            drag: Some(&drag),
+            prepared_drag_links: Some(&all_prepared),
+            incident: None,
+            simplify_gesture: true,
+            aggregate_view_active: false,
+        });
+        assert!(hidden_drag_report.links.is_empty());
+
+        let mut frame = canvas::Frame::new(&renderer, Size::new(800.0, 600.0));
+        let visible_drag_report = draw_annotations_report(AnnotationContext {
+            frame: &mut frame,
+            scene: &scene,
+            projection: &projection,
+            transform,
+            groups: &[],
+            title_placements: &[],
+            label_placements: &[],
+            visible_nodes: &[],
+            selection: &Selection::Link {
+                id: "overlay".to_owned(),
+            },
+            hover: &Hover::None,
+            drag: Some(&drag),
+            prepared_drag_links: Some(&all_prepared),
+            incident: None,
+            simplify_gesture: true,
+            aggregate_view_active: false,
+        });
+        assert_eq!(visible_drag_report.links.len(), 1);
+        assert_eq!(visible_drag_report.links[0].link_index, overlay);
+        assert_eq!(visible_drag_report.links[0].text, "Peer-Link");
     }
 }

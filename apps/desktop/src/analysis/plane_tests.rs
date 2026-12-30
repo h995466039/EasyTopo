@@ -341,6 +341,133 @@ fn link_visibility_matches_projection_for_every_layer_and_plane_filter() {
 }
 
 #[test]
+fn incident_entry_points_apply_distinct_source_visibility_policies() {
+    let scene = fixture_scene("provider-wan.topo.json");
+    let physical = LayerMask::from_bits(LayerMask::PHYSICAL_BIT);
+    let l2 = LayerMask::from_bits(LayerMask::L2_BIT);
+    let all_layers = LayerMask::from_bits(0b111);
+    let source_id = "wan-phy-p1-p2";
+    let source_link = link_index(&scene, source_id);
+
+    for plane in [None, Some("underlay")] {
+        assert!(IncidentAnalysis::compute_filtered(
+            &scene,
+            IncidentSource::Link(source_id.to_owned()),
+            1,
+            IncidentDirection::Both,
+            l2,
+            plane,
+        )
+        .is_none());
+    }
+    assert!(IncidentAnalysis::compute_filtered(
+        &scene,
+        IncidentSource::Link(source_id.to_owned()),
+        1,
+        IncidentDirection::Both,
+        physical,
+        Some("missing"),
+    )
+    .is_none());
+
+    let legacy_hidden_link = IncidentAnalysis::compute(
+        &scene,
+        IncidentSource::Link(source_id.to_owned()),
+        1,
+        IncidentDirection::Both,
+        l2,
+    )
+    .unwrap();
+    assert!(legacy_hidden_link.affected_links.contains(&source_link));
+
+    let visible_node = IncidentAnalysis::compute_filtered(
+        &scene,
+        IncidentSource::Node("w05".to_owned()),
+        2,
+        IncidentDirection::Both,
+        physical,
+        Some("missing"),
+    )
+    .unwrap();
+    assert_eq!(node_ids(&scene, &visible_node.affected_nodes), vec!["w05"]);
+    assert_eq!(
+        visible_node.node_distances[node_index(&scene, "w05") as usize],
+        Some(0)
+    );
+    assert!(visible_node.affected_links.is_empty());
+    assert!(visible_node.boundary_nodes.is_empty());
+
+    let hidden_node_scene = layer_plane_scene();
+    for plane in [None, Some("underlay")] {
+        assert!(IncidentAnalysis::compute_filtered(
+            &hidden_node_scene,
+            IncidentSource::Node("d".to_owned()),
+            1,
+            IncidentDirection::Both,
+            l2,
+            plane,
+        )
+        .is_none());
+    }
+    let legacy_hidden_node = IncidentAnalysis::compute(
+        &hidden_node_scene,
+        IncidentSource::Node("d".to_owned()),
+        1,
+        IncidentDirection::Both,
+        l2,
+    )
+    .unwrap();
+    assert_eq!(
+        node_ids(&hidden_node_scene, &legacy_hidden_node.affected_nodes),
+        vec!["d"]
+    );
+    assert_eq!(
+        legacy_hidden_node.node_distances[node_index(&hidden_node_scene, "d") as usize],
+        Some(0)
+    );
+    assert!(legacy_hidden_node.affected_links.is_empty());
+
+    for layers in [physical, all_layers] {
+        let legacy_link = IncidentAnalysis::compute(
+            &scene,
+            IncidentSource::Link(source_id.to_owned()),
+            1,
+            IncidentDirection::Both,
+            layers,
+        )
+        .unwrap();
+        let filtered_link = IncidentAnalysis::compute_filtered(
+            &scene,
+            IncidentSource::Link(source_id.to_owned()),
+            1,
+            IncidentDirection::Both,
+            layers,
+            None,
+        )
+        .unwrap();
+        assert_incident_equivalent(&legacy_link, &filtered_link);
+    }
+    let legacy_node = IncidentAnalysis::compute(
+        &scene,
+        IncidentSource::Node("w05".to_owned()),
+        2,
+        IncidentDirection::Both,
+        physical,
+    )
+    .unwrap();
+    let filtered_node = IncidentAnalysis::compute_filtered(
+        &scene,
+        IncidentSource::Node("w05".to_owned()),
+        2,
+        IncidentDirection::Both,
+        physical,
+        None,
+    )
+    .unwrap();
+    assert_incident_equivalent(&legacy_node, &filtered_node);
+}
+
+#[test]
 fn filtered_incident_keeps_declared_cross_plane_support_outside_bfs() {
     let scene = fixture_scene("provider-wan.topo.json");
     let physical = LayerMask::from_bits(LayerMask::PHYSICAL_BIT);
@@ -385,73 +512,6 @@ fn filtered_incident_keeps_declared_cross_plane_support_outside_bfs() {
             "w03" | "w04"
         )
     }));
-
-    assert!(IncidentAnalysis::compute_filtered(
-        &scene,
-        IncidentSource::Link(source_id.to_owned()),
-        1,
-        IncidentDirection::Both,
-        physical,
-        Some("missing"),
-    )
-    .is_none());
-    assert!(IncidentAnalysis::compute_filtered(
-        &scene,
-        IncidentSource::Link(source_id.to_owned()),
-        1,
-        IncidentDirection::Both,
-        LayerMask::from_bits(LayerMask::L2_BIT),
-        Some("underlay"),
-    )
-    .is_none());
-
-    let no_match_node = IncidentAnalysis::compute_filtered(
-        &scene,
-        IncidentSource::Node("w05".to_owned()),
-        2,
-        IncidentDirection::Both,
-        physical,
-        Some("missing"),
-    )
-    .unwrap();
-    assert_eq!(node_ids(&scene, &no_match_node.affected_nodes), vec!["w05"]);
-    assert!(no_match_node.affected_links.is_empty());
-    assert!(no_match_node.boundary_nodes.is_empty());
-
-    let hidden_source = IncidentAnalysis::compute_filtered(
-        &scene,
-        IncidentSource::Link(source_id.to_owned()),
-        1,
-        IncidentDirection::Both,
-        LayerMask::from_bits(LayerMask::L2_BIT),
-        None,
-    )
-    .unwrap();
-    assert!(hidden_source
-        .affected_links
-        .contains(&link_index(&scene, source_id)));
-
-    let all_layers = LayerMask::from_bits(0b111);
-    for layers in [physical, all_layers] {
-        let legacy = IncidentAnalysis::compute(
-            &scene,
-            IncidentSource::Link(source_id.to_owned()),
-            1,
-            IncidentDirection::Both,
-            layers,
-        )
-        .unwrap();
-        let explicit_none = IncidentAnalysis::compute_filtered(
-            &scene,
-            IncidentSource::Link(source_id.to_owned()),
-            1,
-            IncidentDirection::Both,
-            layers,
-            None,
-        )
-        .unwrap();
-        assert_incident_equivalent(&legacy, &explicit_none);
-    }
 }
 
 #[test]
@@ -552,6 +612,95 @@ fn evpn_and_branch_plane_filters_preserve_control_and_peer_link_facts() {
             .is_some_and(|facts| facts.is_control_only())
     }));
     assert!(!link_ids(&branch, &underlay.affected_links).contains(&"br-l3-ac-ap1-tunnel"));
+}
+
+#[test]
+fn control_link_relations_remain_queryable_while_incidents_stay_at_endpoints() {
+    let evpn = fixture_scene("evpn-fabric.topo.json");
+    let all_layers = LayerMask::from_bits(0b111);
+
+    let keepalive = RelationDirectory::for_layers(
+        &evpn,
+        &FocusTarget::Link("dc-keepalive".to_owned()),
+        all_layers,
+        Some("management"),
+    );
+    assert_eq!(keepalive.total(RelationSection::Supports), 1);
+    assert!(keepalive.page(&evpn, RelationSection::Supports, 0, 10)[0]
+        .title
+        .ends_with(" · dc-keepalive-phy"));
+
+    let keepalive_phy = RelationDirectory::for_layers(
+        &evpn,
+        &FocusTarget::Link("dc-keepalive-phy".to_owned()),
+        all_layers,
+        Some("management"),
+    );
+    assert_eq!(keepalive_phy.total(RelationSection::Carriers), 1);
+    assert!(
+        keepalive_phy.page(&evpn, RelationSection::Carriers, 0, 10)[0]
+            .title
+            .ends_with(" · dc-keepalive")
+    );
+
+    let node_relations = RelationDirectory::for_layers(
+        &evpn,
+        &FocusTarget::Node("e05".to_owned()),
+        all_layers,
+        Some("management"),
+    );
+    let direct = node_relations.page(&evpn, RelationSection::Direct, 0, 20);
+    assert!(direct
+        .iter()
+        .any(|item| item.subtitle.ends_with(" · dc-keepalive")));
+    assert!(direct
+        .iter()
+        .any(|item| item.subtitle.ends_with(" · dc-keepalive-phy")));
+
+    let node_incident = IncidentAnalysis::compute_filtered(
+        &evpn,
+        IncidentSource::Node("e05".to_owned()),
+        4,
+        IncidentDirection::Both,
+        all_layers,
+        Some("management"),
+    )
+    .unwrap();
+    assert_eq!(node_ids(&evpn, &node_incident.affected_nodes), vec!["e05"]);
+    assert!(node_incident.affected_links.is_empty());
+    assert!(node_incident.neighborhood_links.is_empty());
+    assert!(node_incident.support_links.is_empty());
+
+    let branch = fixture_scene("branch-ha.topo.json");
+    let heartbeat_relations = RelationDirectory::for_layers(
+        &branch,
+        &FocusTarget::Node("n03".to_owned()),
+        all_layers,
+        Some("control"),
+    );
+    let heartbeat_direct = heartbeat_relations.page(&branch, RelationSection::Direct, 0, 20);
+    assert!(heartbeat_direct
+        .iter()
+        .any(|item| item.subtitle.ends_with(" · br-phy-fw-hb")));
+
+    let heartbeat_link = link_index(&branch, "br-phy-fw-hb");
+    let heartbeat_incident = IncidentAnalysis::compute_filtered(
+        &branch,
+        IncidentSource::Link("br-phy-fw-hb".to_owned()),
+        4,
+        IncidentDirection::Both,
+        all_layers,
+        Some("control"),
+    )
+    .unwrap();
+    assert!(heartbeat_incident.source_control_only);
+    assert_eq!(heartbeat_incident.affected_links, vec![heartbeat_link]);
+    assert_eq!(
+        node_ids(&branch, &heartbeat_incident.affected_nodes),
+        vec!["n03", "n07"]
+    );
+    assert!(heartbeat_incident.neighborhood_links.is_empty());
+    assert!(heartbeat_incident.support_links.is_empty());
 }
 
 #[test]

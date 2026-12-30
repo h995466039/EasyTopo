@@ -11,9 +11,7 @@ use iced::mouse;
 use iced::widget::canvas;
 use iced::widget::image::Handle;
 use iced::{window, Color, Point, Rectangle, Size};
-use topo_core::{
-    Direction, Layer, LayerMask, LinkIndex, NodeIndex, Point as WorldPoint, Status, Tier,
-};
+use topo_core::{Direction, LinkIndex, NodeIndex, Point as WorldPoint, Status, Tier};
 use topo_render::{
     aggregate_radius_logical, node_radius_logical_for_zoom, node_shape_unit_points, DetailLevel,
     LinkGeometry, Projection, Scene, TileContentKey, TileCoord, WorldRect,
@@ -231,6 +229,7 @@ pub fn topology_canvas(model: Arc<CanvasModel>) -> iced::Element<'static, crate:
 
 struct AggregateCache {
     scene: Arc<Scene>,
+    projection: Arc<Projection>,
     projection_generation: u64,
     zoom_bits: u64,
     center_x_bits: u64,
@@ -886,6 +885,7 @@ fn aggregate_view_cached(
     if let Ok(mut cache) = state.aggregate_cache.lock() {
         if let Some(cache) = cache.as_ref() {
             if Arc::ptr_eq(&cache.scene, scene)
+                && Arc::ptr_eq(&cache.projection, projection)
                 && cache.projection_generation == projection_generation
                 && cache.zoom_bits == zoom_bits
                 && cache.center_x_bits == center_x_bits
@@ -902,6 +902,7 @@ fn aggregate_view_cached(
             .flatten();
         *cache = Some(AggregateCache {
             scene: Arc::clone(scene),
+            projection: Arc::clone(projection),
             projection_generation,
             zoom_bits,
             center_x_bits,
@@ -957,74 +958,17 @@ fn world_point_in_rect(point: WorldPoint, rect: WorldRect) -> bool {
     point.x >= rect.min_x && point.x <= rect.max_x && point.y >= rect.min_y && point.y <= rect.max_y
 }
 
-fn link_draw_visible(scene: &Scene, projection: &Projection, link_index: LinkIndex) -> bool {
-    let Some(link) = scene.snapshot().links.get(link_index as usize) else {
-        return false;
-    };
-    let Some(geometry) = scene.link_geometry(link_index) else {
-        return false;
-    };
-    projection.config().layers.contains(link.layer)
-        && projection.node_draw_visible(geometry.source_node)
-        && projection.node_draw_visible(geometry.target_node)
-}
-
-fn layer_view_allows_node(node_layers: LayerMask, view_layers: LayerMask) -> bool {
-    node_layers.bits() & view_layers.bits() != 0
-}
-
-fn layer_view_allows_link(
-    link_layer: Layer,
-    source_layers: LayerMask,
-    target_layers: LayerMask,
-    view_layers: LayerMask,
-) -> bool {
-    view_layers.contains(link_layer)
-        && layer_view_allows_node(source_layers, view_layers)
-        && layer_view_allows_node(target_layers, view_layers)
-}
-
-fn drag_link_layer_visible(
-    scene: &Scene,
-    projection: &Projection,
-    link: &topo_core::Link,
-    geometry: &LinkGeometry,
-) -> bool {
-    let snapshot = scene.snapshot();
-    let Some(source) = snapshot.nodes.get(geometry.source_node as usize) else {
-        return false;
-    };
-    let Some(target) = snapshot.nodes.get(geometry.target_node as usize) else {
-        return false;
-    };
-    layer_view_allows_link(
-        link.layer,
-        source.layers,
-        target.layers,
-        projection.config().layers,
-    )
-}
-
 fn group_draw_visible(scene: &Scene, projection: &Projection, group: &GroupBox) -> bool {
     group.member_ids.is_empty()
         || group.member_ids.iter().any(|id| {
             scene
                 .node_index(id)
-                .is_some_and(|node_index| node_group_visible(scene, projection, node_index))
+                .is_some_and(|node_index| node_group_visible(projection, node_index))
         })
 }
 
-fn node_group_visible(scene: &Scene, projection: &Projection, node_index: NodeIndex) -> bool {
-    let Some(node) = scene.snapshot().nodes.get(node_index as usize) else {
-        return false;
-    };
-    layer_view_allows_node(node.layers, projection.config().layers)
-        && (projection.node_draw_visible(node_index)
-            || projection
-                .config()
-                .drag_excluded_nodes
-                .binary_search(&node.id)
-                .is_ok())
+fn node_group_visible(projection: &Projection, node_index: NodeIndex) -> bool {
+    projection.node_filter_visible(node_index)
 }
 
 fn visible_world_bounds(
@@ -2073,7 +2017,7 @@ fn incident_node_draw_visible(
         return false;
     };
     node.layers.bits() & incident.layers.bits() != 0
-        && layer_view_allows_node(node.layers, projection.config().layers)
+        && projection.node_filter_visible(node_index)
         && (projection.node_draw_visible(node_index)
             || drag_delta_for_node(drag, node_index).is_some())
 }
@@ -2424,8 +2368,10 @@ fn draw_incident_links(
         if !incident.layers.contains(link.layer) {
             continue;
         }
-        let moving_runs = prepared_drag_links.and_then(|prepared| prepared.runs_for(link_index));
-        if moving_runs.is_none() && !link_draw_visible(scene, projection, link_index) {
+        let moving_runs = prepared_drag_links
+            .and_then(|prepared| prepared.runs_for(link_index))
+            .filter(|_| projection.link_filter_visible(link_index));
+        if moving_runs.is_none() && !projection.link_draw_visible(scene, link_index) {
             continue;
         }
         let Some(geometry) = scene.link_geometry(link_index) else {
@@ -2593,9 +2539,10 @@ fn draw_incident_source_link(
     let Some(geometry) = scene.link_geometry_by_id(id) else {
         return;
     };
-    let moving_runs =
-        prepared_drag_links.and_then(|prepared| prepared.runs_for(geometry.link_index));
-    if moving_runs.is_none() && !link_draw_visible(scene, projection, geometry.link_index) {
+    let moving_runs = prepared_drag_links
+        .and_then(|prepared| prepared.runs_for(geometry.link_index))
+        .filter(|_| projection.link_filter_visible(geometry.link_index));
+    if moving_runs.is_none() && !projection.link_draw_visible(scene, geometry.link_index) {
         return;
     }
     draw_overlay_link_polyline(
@@ -3383,9 +3330,9 @@ fn incident_source_logical_center(
             let (moving, position) =
                 moved_link_world_point(geometry, drag, geometry.points.len() / 2)?;
             let visible = if moving {
-                drag_link_layer_visible(scene, projection, link, geometry)
+                projection.link_filter_visible(geometry.link_index)
             } else {
-                link_draw_visible(scene, projection, geometry.link_index)
+                projection.link_draw_visible(scene, geometry.link_index)
             };
             visible.then(|| transform.world_to_logical(position))
         }
@@ -3455,9 +3402,10 @@ fn draw_link_overlays(
 ) {
     if let Hover::Link { id } = hover {
         if let Some(geometry) = scene.link_geometry_by_id(id) {
-            let moving_runs =
-                prepared_drag_links.and_then(|prepared| prepared.runs_for(geometry.link_index));
-            if moving_runs.is_some() || link_draw_visible(scene, projection, geometry.link_index) {
+            let moving_runs = prepared_drag_links
+                .and_then(|prepared| prepared.runs_for(geometry.link_index))
+                .filter(|_| projection.link_filter_visible(geometry.link_index));
+            if moving_runs.is_some() || projection.link_draw_visible(scene, geometry.link_index) {
                 draw_overlay_link_polyline(
                     frame,
                     geometry,
@@ -3471,9 +3419,10 @@ fn draw_link_overlays(
     }
     if let Selection::Link { id } = selection {
         if let Some(geometry) = scene.link_geometry_by_id(id) {
-            let moving_runs =
-                prepared_drag_links.and_then(|prepared| prepared.runs_for(geometry.link_index));
-            if moving_runs.is_some() || link_draw_visible(scene, projection, geometry.link_index) {
+            let moving_runs = prepared_drag_links
+                .and_then(|prepared| prepared.runs_for(geometry.link_index))
+                .filter(|_| projection.link_filter_visible(geometry.link_index));
+            if moving_runs.is_some() || projection.link_draw_visible(scene, geometry.link_index) {
                 draw_overlay_link_polyline(
                     frame,
                     geometry,
@@ -4010,7 +3959,7 @@ fn draw_drag_nodes(
         let Some(node) = scene.snapshot().nodes.get(node_index as usize) else {
             continue;
         };
-        if !layer_view_allows_node(node.layers, projection.config().layers) {
+        if !projection.node_filter_visible(node_index) {
             continue;
         }
         let Some(position) = scene.node_position(node_index) else {
@@ -4187,7 +4136,7 @@ mod tests {
     use super::*;
     use crate::analysis::IncidentDirection;
     use serde_json::json;
-    use topo_core::Limits;
+    use topo_core::{LayerMask, Limits};
     use topo_render::{Camera, ProjectionConfig, Viewport};
 
     fn scene_from_json(value: serde_json::Value, positions: &[WorldPoint]) -> Scene {
@@ -4319,6 +4268,139 @@ mod tests {
                 WorldPoint::new(2_000.0, 2_000.0),
             ],
         )
+    }
+
+    fn multi_plane_link_scene() -> Scene {
+        scene_from_json(
+            json!({
+                "schema_version": "1.0",
+                "network_id": "canvas-link-planes",
+                "name": "Canvas link plane fixture",
+                "nodes": [
+                    {
+                        "id": "n0",
+                        "name": "N0",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical", "l2", "l3"]
+                    },
+                    {
+                        "id": "n1",
+                        "name": "N1",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical", "l2", "l3"]
+                    },
+                    {
+                        "id": "n2",
+                        "name": "N2",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical", "l2", "l3"]
+                    },
+                    {
+                        "id": "n3",
+                        "name": "N3",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical", "l2", "l3"]
+                    }
+                ],
+                "ports": [
+                    {"id": "p0", "node_id": "n0", "name": "P0", "status": "up"},
+                    {"id": "p1", "node_id": "n1", "name": "P1", "status": "up"},
+                    {"id": "p2", "node_id": "n2", "name": "P2", "status": "up"},
+                    {"id": "p3", "node_id": "n3", "name": "P3", "status": "up"}
+                ],
+                "links": [
+                    {
+                        "id": "underlay",
+                        "name": "Underlay",
+                        "layer": "physical",
+                        "source_port": "p0",
+                        "target_port": "p1",
+                        "direction": "forward",
+                        "status": "up",
+                        "extensions": {
+                            "cn.easytopo.datacom": {
+                                "kind": "heartbeat",
+                                "plane": "underlay"
+                            }
+                        }
+                    },
+                    {
+                        "id": "overlay",
+                        "name": "Overlay",
+                        "layer": "physical",
+                        "source_port": "p1",
+                        "target_port": "p2",
+                        "direction": "forward",
+                        "status": "up",
+                        "extensions": {
+                            "cn.easytopo.datacom": {
+                                "kind": "peer_link",
+                                "plane": "overlay"
+                            }
+                        }
+                    },
+                    {
+                        "id": "control",
+                        "name": "Control",
+                        "layer": "physical",
+                        "source_port": "p2",
+                        "target_port": "p3",
+                        "direction": "forward",
+                        "status": "up",
+                        "extensions": {
+                            "cn.easytopo.datacom": {
+                                "kind": "keepalive",
+                                "plane": "control"
+                            }
+                        }
+                    }
+                ]
+            }),
+            &[
+                WorldPoint::new(10.0, 10.0),
+                WorldPoint::new(20.0, 10.0),
+                WorldPoint::new(30.0, 10.0),
+                WorldPoint::new(40.0, 10.0),
+            ],
+        )
+    }
+
+    fn incident_for_affected_links(
+        scene: &Scene,
+        source: IncidentSource,
+        affected_links: Vec<LinkIndex>,
+    ) -> IncidentAnalysis {
+        let mut link_distances = vec![None; scene.snapshot().links.len()];
+        for &link_index in &affected_links {
+            link_distances[link_index as usize] = Some(1);
+        }
+        IncidentAnalysis {
+            source,
+            source_control_only: false,
+            radius: 2,
+            direction: IncidentDirection::Both,
+            layers: LayerMask::from_bits(0b111),
+            source_nodes: Vec::new(),
+            node_distances: vec![None; scene.snapshot().nodes.len()],
+            link_distances,
+            affected_nodes: Vec::new(),
+            affected_links,
+            neighborhood_links: Vec::new(),
+            support_links: Vec::new(),
+            support_depths: Vec::new(),
+            support_only_nodes: Vec::new(),
+            support_only_groups: Vec::new(),
+            affected_groups: Vec::new(),
+            affected_business_links: Vec::new(),
+            boundary_nodes: Vec::new(),
+            upstream_dependencies: Vec::new(),
+            downstream_dependencies: Vec::new(),
+            bypass_candidates: Vec::new(),
+        }
     }
 
     #[test]
@@ -4793,8 +4875,8 @@ mod tests {
         let overview = projection_for(&scene, 0.2, excluded_config.clone());
         assert!(!overview.node_draw_visible(0));
         assert!(!overview.node_draw_visible(1));
-        assert!(node_group_visible(&scene, &overview, 0));
-        assert!(node_group_visible(&scene, &overview, 1));
+        assert!(node_group_visible(&overview, 0));
+        assert!(node_group_visible(&overview, 1));
         assert!(!group_outline_visible(
             &scene,
             &overview,
@@ -5503,40 +5585,325 @@ mod tests {
             ..ProjectionConfig::default()
         };
         let projection = projection_for(&scene, 1.0, config);
-        let snapshot = scene.snapshot();
-
+        assert!(projection.node_filter_visible(0));
         assert!(!projection.node_draw_visible(0));
-        assert!(layer_view_allows_node(
-            snapshot.nodes[0].layers,
-            projection.config().layers
+        assert!(!projection.node_filter_visible(2));
+        assert!(!projection.node_draw_visible(2));
+
+        let visible_link = scene.link_index("l0").expect("l0 exists");
+        assert!(projection.link_filter_visible(visible_link));
+        assert!(!projection.link_draw_visible(&scene, visible_link));
+        let hidden_link = scene.link_index("l1").expect("l1 exists");
+        assert!(!projection.link_filter_visible(hidden_link));
+        assert!(!projection.link_draw_visible(&scene, hidden_link));
+    }
+
+    #[test]
+    fn canvas_link_planes_filter_upper_draw_paths_without_hiding_nodes() {
+        let scene = Arc::new(multi_plane_link_scene());
+        let underlay = scene.link_index("underlay").expect("underlay link exists");
+        let overlay = scene.link_index("overlay").expect("overlay link exists");
+        let control = scene.link_index("control").expect("control link exists");
+        let unfiltered = projection_for(&scene, 1.0, ProjectionConfig::default());
+        for link_index in [underlay, overlay, control] {
+            assert!(unfiltered.link_filter_visible(link_index));
+            assert!(unfiltered.link_draw_visible(&scene, link_index));
+        }
+        let overlay_static = Arc::new(projection_for(
+            &scene,
+            1.0,
+            ProjectionConfig {
+                link_plane: Some("overlay".to_owned()),
+                ..ProjectionConfig::default()
+            },
         ));
-        assert!(!layer_view_allows_node(
-            snapshot.nodes[2].layers,
-            projection.config().layers
-        ));
-        let physical = LayerMask::from_bits(LayerMask::PHYSICAL_BIT);
-        let l2 = LayerMask::from_bits(LayerMask::L2_BIT);
-        assert!(!layer_view_allows_link(
-            Layer::Physical,
-            physical,
-            l2,
-            physical
+        let control_static = Arc::new(projection_for(
+            &scene,
+            1.0,
+            ProjectionConfig {
+                link_plane: Some("control".to_owned()),
+                ..ProjectionConfig::default()
+            },
         ));
 
-        let visible_geometry = scene.link_geometry_by_id("l0").expect("l0 geometry");
-        assert!(drag_link_layer_visible(
+        assert!(overlay_static.link_filter_visible(overlay));
+        assert!(!overlay_static.link_filter_visible(underlay));
+        assert!(!overlay_static.link_filter_visible(control));
+        assert!(control_static.link_filter_visible(control));
+        assert!(!control_static.link_filter_visible(overlay));
+        for projection in [&overlay_static, &control_static] {
+            for node_index in 0..4 {
+                assert!(projection.node_filter_visible(node_index));
+                assert!(projection.node_draw_visible(node_index));
+                assert!(node_group_visible(projection, node_index));
+            }
+        }
+
+        let overlay_transform = ViewTransform::from_projection(&overlay_static);
+        let renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.0.into());
+        let hidden_selection = Selection::Link {
+            id: "underlay".to_owned(),
+        };
+        let hidden_hover = Hover::Link {
+            id: "underlay".to_owned(),
+        };
+        let mut frame = canvas::Frame::new(&renderer, Size::new(800.0, 600.0));
+        draw_link_overlays(
+            &mut frame,
             &scene,
-            &projection,
-            &snapshot.links[visible_geometry.link_index as usize],
-            visible_geometry,
-        ));
-        let hidden_geometry = scene.link_geometry_by_id("l1").expect("l1 geometry");
-        assert!(!drag_link_layer_visible(
+            &overlay_static,
+            overlay_transform,
+            &hidden_selection,
+            &hidden_hover,
+            None,
+        );
+        let geometry = frame.into_geometry();
+        assert!(live_primitives(&geometry).is_empty());
+
+        let visible_selection = Selection::Link {
+            id: "overlay".to_owned(),
+        };
+        let visible_hover = Hover::Link {
+            id: "overlay".to_owned(),
+        };
+        let mut frame = canvas::Frame::new(&renderer, Size::new(800.0, 600.0));
+        draw_link_overlays(
+            &mut frame,
             &scene,
-            &projection,
-            &snapshot.links[hidden_geometry.link_index as usize],
-            hidden_geometry,
+            &overlay_static,
+            overlay_transform,
+            &visible_selection,
+            &visible_hover,
+            None,
+        );
+        let geometry = frame.into_geometry();
+        let primitives = live_primitives(&geometry);
+        assert_eq!(primitives.len(), 3);
+        assert_eq!(stroke_width(&primitives[0]), Some(2.2));
+        assert_eq!(stroke_width(&primitives[1]), Some(8.8));
+        assert_eq!(stroke_width(&primitives[2]), Some(2.4));
+
+        let drag = DragOverlay {
+            group_id: None,
+            moving_nodes: vec![1],
+            moving_links: vec![underlay, overlay],
+            delta_world: WorldPoint::new(12.0, -6.0),
+        };
+        let overlay_drag = projection_for(
+            &scene,
+            1.0,
+            ProjectionConfig {
+                link_plane: Some("overlay".to_owned()),
+                drag_excluded_nodes: vec!["n1".to_owned()],
+                ..ProjectionConfig::default()
+            },
+        );
+        let overlay_drag_transform = ViewTransform::from_projection(&overlay_drag);
+        let prepared = prepare_drag_links(
+            &scene,
+            &overlay_drag,
+            overlay_drag_transform,
+            &drag,
+            800.0,
+            600.0,
+        );
+        assert!(prepared.runs_for(underlay).is_none());
+        assert!(prepared.runs_for(overlay).is_some());
+        assert!(overlay_drag.node_filter_visible(1));
+        assert!(!overlay_drag.node_draw_visible(1));
+
+        let all_drag = projection_for(
+            &scene,
+            1.0,
+            ProjectionConfig {
+                drag_excluded_nodes: vec!["n1".to_owned()],
+                ..ProjectionConfig::default()
+            },
+        );
+        let all_drag_transform = ViewTransform::from_projection(&all_drag);
+        let all_prepared =
+            prepare_drag_links(&scene, &all_drag, all_drag_transform, &drag, 800.0, 600.0);
+        assert!(all_prepared.runs_for(underlay).is_some());
+        assert!(all_prepared.runs_for(overlay).is_some());
+
+        let mut frame = canvas::Frame::new(&renderer, Size::new(800.0, 600.0));
+        draw_link_overlays(
+            &mut frame,
+            &scene,
+            &overlay_drag,
+            overlay_drag_transform,
+            &hidden_selection,
+            &hidden_hover,
+            Some(&all_prepared),
+        );
+        let geometry = frame.into_geometry();
+        assert!(live_primitives(&geometry).is_empty());
+
+        let mut frame = canvas::Frame::new(&renderer, Size::new(800.0, 600.0));
+        draw_drag_nodes(
+            &mut frame,
+            &scene,
+            &overlay_drag,
+            overlay_drag_transform,
+            &drag,
+        );
+        let geometry = frame.into_geometry();
+        assert!(!live_primitives(&geometry).is_empty());
+
+        let hidden_incident = incident_for_affected_links(
+            &scene,
+            IncidentSource::Link("underlay".to_owned()),
+            vec![underlay],
+        );
+        let visible_incident = incident_for_affected_links(
+            &scene,
+            IncidentSource::Link("overlay".to_owned()),
+            vec![overlay],
+        );
+        let mut frame = canvas::Frame::new(&renderer, Size::new(800.0, 600.0));
+        draw_incident_links(
+            &mut frame,
+            &scene,
+            &overlay_static,
+            overlay_transform,
+            &hidden_incident,
+            false,
+            None,
+        );
+        let geometry = frame.into_geometry();
+        assert!(live_primitives(&geometry).is_empty());
+
+        let mut frame = canvas::Frame::new(&renderer, Size::new(800.0, 600.0));
+        draw_incident_links(
+            &mut frame,
+            &scene,
+            &overlay_static,
+            overlay_transform,
+            &visible_incident,
+            false,
+            None,
+        );
+        let geometry = frame.into_geometry();
+        assert!(!live_primitives(&geometry).is_empty());
+
+        let mut frame = canvas::Frame::new(&renderer, Size::new(800.0, 600.0));
+        draw_incident_links(
+            &mut frame,
+            &scene,
+            &overlay_drag,
+            overlay_drag_transform,
+            &hidden_incident,
+            false,
+            Some(&all_prepared),
+        );
+        let geometry = frame.into_geometry();
+        assert!(live_primitives(&geometry).is_empty());
+
+        let mut frame = canvas::Frame::new(&renderer, Size::new(800.0, 600.0));
+        draw_incident_source_link(
+            &mut frame,
+            &scene,
+            &overlay_static,
+            overlay_transform,
+            &hidden_incident,
+            &hidden_selection,
+            None,
+        );
+        let geometry = frame.into_geometry();
+        assert!(live_primitives(&geometry).is_empty());
+
+        let mut frame = canvas::Frame::new(&renderer, Size::new(800.0, 600.0));
+        draw_incident_source_link(
+            &mut frame,
+            &scene,
+            &overlay_drag,
+            overlay_drag_transform,
+            &hidden_incident,
+            &hidden_selection,
+            Some(&all_prepared),
+        );
+        let geometry = frame.into_geometry();
+        assert!(live_primitives(&geometry).is_empty());
+
+        let mut frame = canvas::Frame::new(&renderer, Size::new(800.0, 600.0));
+        draw_incident_source_link(
+            &mut frame,
+            &scene,
+            &overlay_static,
+            overlay_transform,
+            &visible_incident,
+            &visible_selection,
+            None,
+        );
+        let geometry = frame.into_geometry();
+        assert!(!live_primitives(&geometry).is_empty());
+
+        assert!(incident_source_logical_center(
+            &scene,
+            &overlay_static,
+            overlay_transform,
+            &hidden_incident,
+            None,
+        )
+        .is_none());
+        assert!(incident_source_logical_center(
+            &scene,
+            &overlay_drag,
+            overlay_drag_transform,
+            &hidden_incident,
+            Some(&drag),
+        )
+        .is_none());
+        assert!(incident_source_logical_center(
+            &scene,
+            &overlay_static,
+            overlay_transform,
+            &visible_incident,
+            None,
+        )
+        .is_some());
+        assert!(incident_source_logical_center(
+            &scene,
+            &overlay_drag,
+            overlay_drag_transform,
+            &visible_incident,
+            Some(&drag),
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn canvas_aggregate_cache_tracks_projection_identity_for_same_generation() {
+        let scene = Arc::new(multi_plane_link_scene());
+        let overlay_projection = Arc::new(projection_for(
+            &scene,
+            0.2,
+            ProjectionConfig {
+                link_plane: Some("overlay".to_owned()),
+                ..ProjectionConfig::default()
+            },
         ));
+        let control_projection = Arc::new(projection_for(
+            &scene,
+            0.2,
+            ProjectionConfig {
+                link_plane: Some("control".to_owned()),
+                ..ProjectionConfig::default()
+            },
+        ));
+        let state = CanvasState::default();
+
+        let overlay_view = aggregate_view_cached(&state, &scene, &overlay_projection, 41)
+            .expect("overlay aggregate view builds");
+        assert_eq!(overlay_view.member_link_ids(), vec!["overlay".to_owned()]);
+
+        let control_view = aggregate_view_cached(&state, &scene, &control_projection, 41)
+            .expect("control aggregate view builds");
+        assert_eq!(control_view.member_link_ids(), vec!["control".to_owned()]);
+
+        let overlay_again = aggregate_view_cached(&state, &scene, &overlay_projection, 41)
+            .expect("overlay aggregate view rebuilds");
+        assert_eq!(overlay_again.member_link_ids(), vec!["overlay".to_owned()]);
     }
 
     #[test]

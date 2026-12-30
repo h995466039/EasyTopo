@@ -19,8 +19,8 @@ use topo_render::{
 };
 
 use crate::analysis::{
-    circular_positions, hierarchical_positions, original_positions, FocusTarget, IncidentAnalysis,
-    IncidentDirection, IncidentSource, LayoutMode, NetworkSummary, ViewMode,
+    original_positions, FocusTarget, IncidentAnalysis, IncidentDirection, IncidentSource,
+    LayoutMode, NetworkSummary, ViewMode,
 };
 use crate::canvas::{
     CanvasEvent, CanvasModel, DragOverlay, Hover, MarqueeMode, PreviewModel, Selection,
@@ -44,6 +44,7 @@ use crate::replay::{
 use crate::ui;
 use crate::worker::{TileJob, TilePool, MAX_INFLIGHT_TILES};
 
+mod arrange;
 mod history;
 mod search_shortcuts;
 mod selection;
@@ -141,6 +142,7 @@ fn boot(options: CliOptions) -> (AppState, Task<Message>) {
         hierarchical_positions: None,
         circular_positions: None,
         original_positions: None,
+        solution_positions: None,
         left_panel_open: true,
         right_panel_open: true,
         right_tab: RightTab::Details,
@@ -174,6 +176,8 @@ fn boot(options: CliOptions) -> (AppState, Task<Message>) {
         load_request: None,
         load_cancel: None,
         retry_request: None,
+        layout_request_seq: 0,
+        pending_layout: None,
         geometry_history: history::GeometryHistory::default(),
         saved_positions: Vec::new(),
         document_generation: 0,
@@ -204,6 +208,8 @@ fn boot(options: CliOptions) -> (AppState, Task<Message>) {
             .map(|config| BenchController::new(config, boot_instant, boot_unix_ms)),
         pending_screenshot: None,
         normal_capture_done: false,
+        #[cfg(test)]
+        layout_force_async: false,
         smoke_deadline: options
             .smoke_exit_ms
             .map(|ms| boot_instant + Duration::from_millis(ms)),
@@ -414,6 +420,8 @@ fn search_focused_message(
 
 #[derive(Clone)]
 struct RevealReturn {
+    kind: RevealReturnKind,
+    right_tab: RightTab,
     view_mode: ViewMode,
     layers: LayerMask,
     selection: Selection,
@@ -423,8 +431,15 @@ struct RevealReturn {
     group_tree_page: usize,
     group_tree_scroll_y: f32,
     pages: workbench::PageSnapshot,
+    navigation_category: NavigationCategory,
     left_panel_open: bool,
     drawer: Option<DrawerSide>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RevealReturnKind {
+    Locate,
+    Navigation,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -461,6 +476,49 @@ pub enum PanelPage {
     IncidentDownstream,
     IncidentBypass,
     IncidentGroups,
+    NavigationLevels,
+    NavigationRoles,
+    NavigationDevices,
+    NavigationRedundancy,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum NavigationCategory {
+    #[default]
+    Levels,
+    Roles,
+    Devices,
+    Redundancy,
+}
+
+impl NavigationCategory {
+    pub const ALL: [Self; 4] = [Self::Levels, Self::Roles, Self::Devices, Self::Redundancy];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Levels => "层级",
+            Self::Roles => "角色",
+            Self::Devices => "设备",
+            Self::Redundancy => "双机",
+        }
+    }
+
+    pub const fn page(self) -> PanelPage {
+        match self {
+            Self::Levels => PanelPage::NavigationLevels,
+            Self::Roles => PanelPage::NavigationRoles,
+            Self::Devices => PanelPage::NavigationDevices,
+            Self::Redundancy => PanelPage::NavigationRedundancy,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlignmentAction {
+    Left,
+    Top,
+    DistributeHorizontally,
+    DistributeVertically,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -486,6 +544,7 @@ struct AppState {
     hierarchical_positions: Option<Vec<WorldPoint>>,
     circular_positions: Option<Vec<WorldPoint>>,
     original_positions: Option<Vec<WorldPoint>>,
+    solution_positions: Option<Vec<WorldPoint>>,
     left_panel_open: bool,
     right_panel_open: bool,
     right_tab: RightTab,
@@ -519,6 +578,8 @@ struct AppState {
     load_request: Option<LoadRequest>,
     load_cancel: Option<Arc<AtomicBool>>,
     retry_request: Option<LoadRequest>,
+    layout_request_seq: u64,
+    pending_layout: Option<arrange::PendingLayout>,
     geometry_history: history::GeometryHistory,
     saved_positions: Vec<WorldPoint>,
     document_generation: u64,
@@ -546,6 +607,8 @@ struct AppState {
     bench: Option<BenchController>,
     pending_screenshot: Option<ScreenshotTarget>,
     normal_capture_done: bool,
+    #[cfg(test)]
+    layout_force_async: bool,
     smoke_deadline: Option<Instant>,
     closing: bool,
     exit_code_error: bool,
@@ -686,6 +749,10 @@ pub enum Message {
         request_seq: u64,
         result: Box<Result<LoadedScene, LoadFailure>>,
     },
+    LayoutReady {
+        request_id: u64,
+        result: Box<arrange::LayoutTaskResult>,
+    },
     PickedFile(Option<PathBuf>),
     Screenshot(window::Screenshot),
     OpenFile,
@@ -694,6 +761,7 @@ pub enum Message {
     ToggleViewMenu,
     ToggleDiagnostics,
     CancelLoad,
+    CancelLayout,
     DismissLoadError,
     RetryLoad,
     SaveLayout,
@@ -717,6 +785,8 @@ pub enum Message {
     ZoomOut,
     SetView(ViewMode),
     SetLayout(LayoutMode),
+    RearrangeSolution,
+    AlignSelection(AlignmentAction),
     UndoGeometry,
     RedoGeometry,
     ToggleLeftPanel,
@@ -734,6 +804,8 @@ pub enum Message {
     SetIncidentRadius(u8),
     SetIncidentDirection(IncidentDirection),
     ClearIncident,
+    SelectNavigationCategory(NavigationCategory),
+    SelectNavigationBucket(usize),
     SelectPage(PanelPage, usize),
     SearchFocus,
     SearchChanged(String),
@@ -827,6 +899,8 @@ fn keeps_search_focus(message: &Message) -> bool {
             | Message::Tick(_)
             | Message::WindowEvent(_, _)
             | Message::Loaded { .. }
+            | Message::LayoutReady { .. }
+            | Message::CancelLayout
             | Message::Screenshot(_)
             | Message::LayoutSaved { .. }
             | Message::CloseWindow
@@ -866,6 +940,22 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
     {
         return Task::none();
     }
+    if state.pending_layout.is_some()
+        && !matches!(
+            &message,
+            Message::LayoutReady { .. }
+                | Message::CancelLayout
+                | Message::WindowEvent(_, _)
+                | Message::Frame(_)
+                | Message::Tick(_)
+                | Message::Keyboard(_)
+                | Message::CanvasSize { .. }
+                | Message::Screenshot(_)
+                | Message::CloseWindow
+        )
+    {
+        return Task::none();
+    }
     match message {
         Message::WindowEvent(id, event) => state.handle_window_event(id, event),
         Message::Frame(at) => state.handle_frame(at),
@@ -883,6 +973,10 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
             request_seq,
             result,
         } => state.handle_loaded(request_seq, *result),
+        Message::LayoutReady { request_id, result } => {
+            state.handle_layout_ready(request_id, *result);
+            Task::none()
+        }
         Message::PickedFile(path) => request_picked_file(state, path),
         Message::Screenshot(screenshot) => state.handle_screenshot(screenshot),
         Message::OpenFile => {
@@ -909,6 +1003,10 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::CancelLoad => {
             state.cancel_active_load();
+            Task::none()
+        }
+        Message::CancelLayout => {
+            state.cancel_pending_layout();
             Task::none()
         }
         Message::DismissLoadError => {
@@ -972,8 +1070,10 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
             state.set_view(view);
             Task::none()
         }
-        Message::SetLayout(layout) => {
-            state.set_layout(layout);
+        Message::SetLayout(layout) => state.set_layout(layout),
+        Message::RearrangeSolution => state.rearrange_solution_layout(),
+        Message::AlignSelection(action) => {
+            state.align_selection(action);
             Task::none()
         }
         Message::UndoGeometry => {
@@ -1045,6 +1145,14 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::ClearIncident => {
             state.clear_incident();
+            Task::none()
+        }
+        Message::SelectNavigationCategory(category) => {
+            state.workbench.set_navigation_category(category);
+            Task::none()
+        }
+        Message::SelectNavigationBucket(index) => {
+            state.select_navigation_bucket(index);
             Task::none()
         }
         Message::SelectPage(page, value) => {
@@ -1142,6 +1250,7 @@ impl AppState {
 
     fn needs_tick(&self) -> bool {
         self.loading
+            || self.pending_layout.is_some()
             || self.bench_active()
             || self.zoom_preview.is_some()
             || self.pan_gesture.is_some()
@@ -1305,7 +1414,7 @@ impl AppState {
     }
 
     fn request_normal_load(&mut self, path: PathBuf) -> Task<Message> {
-        if self.pending_replacement.is_some() {
+        if self.pending_replacement.is_some() || self.pending_layout.is_some() {
             return Task::none();
         }
         if self.modified && self.bench.is_none() {
@@ -1322,7 +1431,7 @@ impl AppState {
     }
 
     fn request_builtin_load(&mut self, entry: BuiltinNetwork) -> Task<Message> {
-        if self.pending_replacement.is_some() {
+        if self.pending_replacement.is_some() || self.pending_layout.is_some() {
             return Task::none();
         }
         if self.modified && self.bench.is_none() {
@@ -1339,6 +1448,9 @@ impl AppState {
     }
 
     fn begin_load(&mut self, request: LoadRequest) -> Task<Message> {
+        if self.pending_layout.is_some() {
+            return Task::none();
+        }
         if let Some(cancel) = self.load_cancel.take() {
             cancel.store(true, Ordering::Release);
         }
@@ -1407,6 +1519,9 @@ impl AppState {
     }
 
     fn retry_last_load(&mut self) -> Task<Message> {
+        if self.pending_layout.is_some() {
+            return Task::none();
+        }
         let request = self
             .retry_request
             .take()
@@ -1491,6 +1606,7 @@ impl AppState {
     }
 
     fn accept_normal_loaded(&mut self, loaded: LoadedScene, origin: Option<SceneOrigin>) {
+        self.abandon_pending_layout();
         self.tile_pool.cancel_all();
         self.tile_cache.clear();
         self.handle_cache.clear();
@@ -1535,6 +1651,7 @@ impl AppState {
         self.original_positions = Some(original);
         self.hierarchical_positions = None;
         self.circular_positions = None;
+        self.solution_positions = None;
         self.summary = Some(summary);
         self.package = Some(package);
         self.scene = Some(Arc::new(scene));
@@ -1564,10 +1681,16 @@ impl AppState {
             self.rebuild_projection(self.base_projection_config(), None);
         }
         self.workbench.reset_scene();
+        if let Some(summary) = self.summary.as_ref() {
+            self.workbench.rebuild_navigation(summary);
+        }
         self.rebuild_group_tree_index();
     }
 
     fn begin_save_layout(&mut self, resume: bool) -> Task<Message> {
+        if self.pending_layout.is_some() {
+            return Task::none();
+        }
         if self.save_in_flight.is_some() {
             if resume {
                 if let Some(pending) = self.pending_replacement.as_mut() {
@@ -2309,7 +2432,7 @@ impl AppState {
                 Task::none()
             }
             window::Event::FileDropped(path) => {
-                if self.bench.is_some() {
+                if self.bench.is_some() || self.pending_layout.is_some() {
                     Task::none()
                 } else {
                     self.request_normal_load(path)
@@ -2317,6 +2440,7 @@ impl AppState {
             }
             window::Event::CloseRequested => self.request_close(),
             window::Event::Closed => {
+                self.abandon_pending_layout();
                 self.closing = true;
                 Task::none()
             }
@@ -2327,6 +2451,9 @@ impl AppState {
     fn request_close(&mut self) -> Task<Message> {
         if self.closing {
             return Task::none();
+        }
+        if self.pending_layout.is_some() {
+            self.cancel_pending_layout();
         }
         if self.pending_replacement.is_some() {
             return Task::none();
@@ -2384,6 +2511,27 @@ impl AppState {
                         }
                     }
                 }
+            }
+            return Task::none();
+        }
+        if self.pending_layout.is_some() {
+            if let keyboard::Event::KeyPressed {
+                key, repeat: false, ..
+            } = event
+            {
+                if matches!(
+                    key.as_ref(),
+                    keyboard::Key::Named(keyboard::key::Named::Escape)
+                ) {
+                    return self.handle_escape();
+                }
+            }
+            if matches!(
+                event,
+                keyboard::Event::KeyReleased { key, .. }
+                    if matches!(key.as_ref(), keyboard::Key::Named(keyboard::key::Named::Space))
+            ) {
+                self.space_down = false;
             }
             return Task::none();
         }
@@ -2524,7 +2672,9 @@ impl AppState {
     }
 
     fn handle_escape(&mut self) -> Task<Message> {
-        if self.workbench.search_focused {
+        if self.pending_layout.is_some() {
+            self.cancel_pending_layout();
+        } else if self.workbench.search_focused {
             self.workbench.dismiss_and_clear();
         } else if self.cancel_active_pointer_interaction() {
         } else if self.load_error.is_some() {
@@ -3438,89 +3588,6 @@ impl AppState {
         }
     }
 
-    fn positions_for_layout(&mut self, mode: LayoutMode) -> Option<Vec<WorldPoint>> {
-        let snapshot = self.scene.as_ref()?.snapshot().clone();
-        match mode {
-            LayoutMode::Auto => Some(self.initial_positions.clone()),
-            LayoutMode::Hierarchical => {
-                if self.hierarchical_positions.is_none() {
-                    self.hierarchical_positions =
-                        Some(hierarchical_positions(&snapshot, &self.initial_positions));
-                }
-                self.hierarchical_positions.clone()
-            }
-            LayoutMode::Circular => {
-                if self.circular_positions.is_none() {
-                    self.circular_positions = Some(circular_positions(&snapshot));
-                }
-                self.circular_positions.clone()
-            }
-            LayoutMode::Original => {
-                if self.original_positions.is_none() {
-                    self.original_positions =
-                        Some(original_positions(&snapshot, &self.initial_positions));
-                }
-                self.original_positions.clone()
-            }
-        }
-    }
-
-    fn set_layout(&mut self, mode: LayoutMode) {
-        if self.layout_mode == mode {
-            return;
-        }
-        let Some(package) = self.package.clone() else {
-            self.layout_mode = mode;
-            return;
-        };
-        let Some(positions) = self.positions_for_layout(mode) else {
-            return;
-        };
-        let Ok(scene) = Scene::from_validated(&package, &positions, &|| false) else {
-            return;
-        };
-        let before_snapshot = self.geometry_snapshot();
-        let geometry_changed = self
-            .scene
-            .as_ref()
-            .is_some_and(|current| current.positions() != positions.as_slice());
-        self.tile_pool.cancel_all();
-        self.tile_cache.clear();
-        self.handle_cache.clear();
-        self.tiles.clear();
-        self.visible_tile_keys = None;
-        self.session_id = self.session_id.wrapping_add(1).max(1);
-        self.zoom_preview = None;
-        let _ = self.discard_pointer_interaction();
-        self.hover = Hover::None;
-        self.scene = Some(Arc::new(scene));
-        self.layout_mode = mode;
-        self.reveal_return = None;
-        if geometry_changed {
-            if let Some(snapshot) = before_snapshot {
-                self.record_geometry_snapshot(snapshot);
-            }
-            self.edit_version = self.edit_version.wrapping_add(1).max(1);
-            self.refresh_modified();
-            self.notice = Some(WorkbenchNotice {
-                text: format!("已切换为{}布局 · ⌘Z 可撤销", mode.label()),
-                tone: NoticeTone::Success,
-            });
-        } else {
-            self.notice = Some(WorkbenchNotice {
-                text: format!("已切换为{}布局", mode.label()),
-                tone: NoticeTone::Neutral,
-            });
-        }
-        self.rebuild_groups();
-        self.fit_all();
-        if self.projection.is_none() {
-            self.rebuild_labels();
-            self.bump_revision();
-            self.sync_model();
-        }
-    }
-
     fn recompute_incident(&mut self) {
         let Some(state) = self.incident.as_ref() else {
             return;
@@ -3777,6 +3844,8 @@ impl AppState {
             .is_some_and(|id| self.group_tree_reveal_requires_return(id));
         if (hidden_in_current_layer || group_tree_reveal) && self.reveal_return.is_none() {
             self.reveal_return = Some(RevealReturn {
+                kind: RevealReturnKind::Locate,
+                right_tab: self.right_tab,
                 view_mode: self.view_mode,
                 layers: self.layers,
                 selection: self.selection.clone(),
@@ -3786,6 +3855,7 @@ impl AppState {
                 group_tree_page: self.workbench.page(PanelPage::GroupTree),
                 group_tree_scroll_y: self.workbench.group_tree_scroll_y(),
                 pages: self.workbench.page_snapshot(),
+                navigation_category: self.workbench.navigation_category(),
                 left_panel_open: self.left_panel_open,
                 drawer: self.workbench.drawer,
             });
@@ -3900,6 +3970,8 @@ impl AppState {
             return Task::none();
         };
         let RevealReturn {
+            kind,
+            right_tab,
             view_mode,
             layers,
             selection,
@@ -3909,17 +3981,20 @@ impl AppState {
             group_tree_page,
             group_tree_scroll_y,
             pages,
+            navigation_category,
             left_panel_open,
             drawer,
         } = previous;
         self.zoom_preview = None;
         let _ = self.discard_pointer_interaction();
+        self.right_tab = right_tab;
         self.view_mode = view_mode;
         self.layers = layers;
         self.selection = selection;
         self.workbench.restore_page_snapshot(pages);
         self.selection_sources = selection_sources;
         self.camera = camera;
+        self.workbench.set_navigation_category(navigation_category);
         self.collapsed_groups = collapsed_groups;
         self.rebuild_group_tree_index();
         self.workbench
@@ -3938,10 +4013,16 @@ impl AppState {
         } else if self.incident.is_some() {
             self.recompute_incident();
         }
-        self.notice = Some(WorkbenchNotice {
-            text: "已返回定位前的视图与分组树".to_owned(),
-            tone: NoticeTone::Neutral,
-        });
+        let (text, tone) = match kind {
+            RevealReturnKind::Locate => {
+                ("已返回定位前的视图与分组树".to_owned(), NoticeTone::Neutral)
+            }
+            RevealReturnKind::Navigation => (
+                "已返回网元导航并恢复之前视图与镜头".to_owned(),
+                NoticeTone::Neutral,
+            ),
+        };
+        self.notice = Some(WorkbenchNotice { text, tone });
         self.view_generation = self.view_generation.wrapping_add(1).max(1);
         if self.scene.is_some() && self.canvas_logical_size.is_some() {
             self.rebuild_projection(self.base_projection_config(), None);
@@ -4023,6 +4104,7 @@ impl AppState {
     }
 
     fn handle_tick(&mut self, now: Instant) -> Task<Message> {
+        self.expire_layout_task_if_due(now);
         if let Some(deadline) = self.smoke_deadline {
             if now >= deadline && !self.closing {
                 self.closing = true;
@@ -4155,6 +4237,7 @@ impl AppState {
     }
 
     fn accept_bench_loaded(&mut self, loaded: LoadedScene) {
+        self.abandon_pending_layout();
         self.tile_pool.cancel_all();
         self.tile_cache.clear();
         self.handle_cache.clear();
@@ -4200,6 +4283,7 @@ impl AppState {
         self.original_positions = Some(original);
         self.hierarchical_positions = None;
         self.circular_positions = None;
+        self.solution_positions = None;
         self.summary = Some(summary);
         self.diagnostics = loaded.package.diagnostics.records.clone();
         self.package = Some(Arc::new(loaded.package));
@@ -4207,6 +4291,9 @@ impl AppState {
         self.view_generation = self.view_generation.wrapping_add(1).max(1);
         self.rebuild_groups();
         self.workbench.reset_scene();
+        if let Some(summary) = self.summary.as_ref() {
+            self.workbench.rebuild_navigation(summary);
+        }
         self.rebuild_group_tree_index();
 
         let fixture_path = loaded.path.to_string_lossy().into_owned();
@@ -4404,6 +4491,7 @@ impl AppState {
     }
 
     fn prepare_track(&mut self, index: usize) {
+        self.abandon_pending_layout();
         let Some(kind) = self
             .bench
             .as_ref()
@@ -5046,6 +5134,7 @@ impl AppState {
     }
 
     fn clear_loaded_state(&mut self) {
+        self.abandon_pending_layout();
         self.tile_pool.cancel_all();
         self.tile_cache.clear();
         self.handle_cache.clear();
@@ -5082,6 +5171,7 @@ impl AppState {
         self.hierarchical_positions = None;
         self.circular_positions = None;
         self.original_positions = None;
+        self.solution_positions = None;
         self.right_tab = RightTab::Details;
         self.left_panel_open = true;
         self.right_panel_open = true;
@@ -5957,7 +6047,7 @@ mod tests {
 
         state.update_zoom_preview(1.15, LogicalPoint::new(420.0, 280.0), true);
         let layout_deadline = state.zoom_preview.as_ref().unwrap().deadline;
-        state.set_layout(LayoutMode::Hierarchical);
+        let _ = state.set_layout(LayoutMode::Hierarchical);
         assert!(state.zoom_preview.is_none());
         assert_eq!(state.layout_mode, LayoutMode::Hierarchical);
         let layout_camera = state.camera.unwrap();
@@ -6917,7 +7007,7 @@ mod tests {
     fn layout_undo_redo_restores_positions_and_mode_without_rewinding_camera() {
         let mut state = app_state();
         let initial = state.scene.as_ref().unwrap().positions().to_vec();
-        state.set_layout(LayoutMode::Circular);
+        let _ = state.set_layout(LayoutMode::Circular);
         let circular = state.scene.as_ref().unwrap().positions().to_vec();
         assert_ne!(circular, initial);
         assert_eq!(state.layout_mode, LayoutMode::Circular);

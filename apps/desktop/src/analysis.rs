@@ -1167,6 +1167,51 @@ pub struct IncidentAnalysis {
     pub bypass_candidates: Vec<LinkIndex>,
 }
 
+#[derive(Clone, Copy)]
+enum IncidentSourcePolicy {
+    LegacyExplicit,
+    RequireVisible,
+}
+
+#[derive(Clone, Copy)]
+enum ResolvedIncidentSource {
+    Node(NodeIndex),
+    Link(LinkIndex),
+}
+
+fn resolve_incident_source(
+    scene: &Scene,
+    source: &IncidentSource,
+    layers: LayerMask,
+    link_plane: Option<&str>,
+    policy: IncidentSourcePolicy,
+) -> Option<ResolvedIncidentSource> {
+    let snapshot = scene.snapshot();
+    let index = scene.network_index();
+    match source {
+        IncidentSource::Node(id) => {
+            let node = index.node_index(id)?;
+            snapshot.nodes.get(node as usize)?;
+            if matches!(policy, IncidentSourcePolicy::RequireVisible)
+                && !node_visible_in_layers(snapshot, node, layers)
+            {
+                return None;
+            }
+            Some(ResolvedIncidentSource::Node(node))
+        }
+        IncidentSource::Link(id) => {
+            let link = index.link_index(id)?;
+            index.link_edges.get(link as usize)?;
+            if matches!(policy, IncidentSourcePolicy::RequireVisible)
+                && !link_visible_in_layers(scene, link, layers, link_plane)
+            {
+                return None;
+            }
+            Some(ResolvedIncidentSource::Link(link))
+        }
+    }
+}
+
 impl IncidentAnalysis {
     pub fn compute(
         scene: &Scene,
@@ -1175,7 +1220,15 @@ impl IncidentAnalysis {
         direction: IncidentDirection,
         layers: LayerMask,
     ) -> Option<Self> {
-        Self::compute_filtered(scene, source, radius, direction, layers, None)
+        Self::compute_with_source_policy(
+            scene,
+            source,
+            radius,
+            direction,
+            layers,
+            None,
+            IncidentSourcePolicy::LegacyExplicit,
+        )
     }
 
     pub fn compute_filtered(
@@ -1186,6 +1239,28 @@ impl IncidentAnalysis {
         layers: LayerMask,
         link_plane: Option<&str>,
     ) -> Option<Self> {
+        Self::compute_with_source_policy(
+            scene,
+            source,
+            radius,
+            direction,
+            layers,
+            link_plane,
+            IncidentSourcePolicy::RequireVisible,
+        )
+    }
+
+    fn compute_with_source_policy(
+        scene: &Scene,
+        source: IncidentSource,
+        radius: u8,
+        direction: IncidentDirection,
+        layers: LayerMask,
+        link_plane: Option<&str>,
+        source_policy: IncidentSourcePolicy,
+    ) -> Option<Self> {
+        let resolved_source =
+            resolve_incident_source(scene, &source, layers, link_plane, source_policy)?;
         let snapshot = scene.snapshot();
         let index = scene.network_index();
         let radius = radius.clamp(1, 4);
@@ -1212,29 +1287,21 @@ impl IncidentAnalysis {
         let mut neighborhood_link_flags = vec![false; link_count];
         let mut support_link_flags = vec![false; link_count];
         let mut support_depths = vec![None; link_count];
-        let source_link = match &source {
-            IncidentSource::Link(id) => Some(index.link_index(id)?),
-            IncidentSource::Node(_) => None,
+        let source_link = match resolved_source {
+            ResolvedIncidentSource::Node(_) => None,
+            ResolvedIncidentSource::Link(link) => Some(link),
         };
-        if link_plane.is_some()
-            && source_link
-                .is_some_and(|link| !link_visible_in_layers(scene, link, layers, link_plane))
-        {
-            return None;
-        }
         let source_control_only = source_link.is_some_and(is_control_only);
         let mut queue = VecDeque::new();
         let mut source_nodes = Vec::new();
 
-        match &source {
-            IncidentSource::Node(id) => {
-                let node = index.node_index(id)?;
+        match resolved_source {
+            ResolvedIncidentSource::Node(node) => {
                 node_distances[node as usize] = Some(0);
                 source_nodes.push(node);
                 queue.push_back(node);
             }
-            IncidentSource::Link(id) => {
-                let link = index.link_index(id)?;
+            ResolvedIncidentSource::Link(link) => {
                 let edge = index.link_edges.get(link as usize)?;
                 link_distances[link as usize] = Some(0);
                 affected_link_flags[link as usize] = true;
@@ -2061,6 +2128,8 @@ impl RelationDirectory {
                         );
                     }
                 }
+                // Declared dependencies remain followable across the active plane, including
+                // control links; incident propagation applies endpoint-only rules separately.
                 for &support in index.supports_of(link_index) {
                     if directory.total(RelationSection::Supports) >= take_limit {
                         break;

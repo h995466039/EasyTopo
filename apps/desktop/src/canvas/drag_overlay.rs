@@ -3,9 +3,7 @@ use iced::Point;
 use topo_core::{Layer, LinkIndex, Point as WorldPoint, Status};
 use topo_render::{LinkGeometry, LinkLineStyle, Projection, Scene};
 
-use super::{
-    clip_segment_to_frame, drag_link_layer_visible, status_color, DragOverlay, ViewTransform,
-};
+use super::{clip_segment_to_frame, status_color, DragOverlay, ViewTransform};
 
 pub(super) const HIGH_FANOUT_LINK_THRESHOLD: usize = 24;
 // Kept in sync with topo-render's LINK_WIDTH_LOGICAL, which is not exported
@@ -93,8 +91,7 @@ pub(super) fn prepare_drag_links(
         let Some(geometry) = scene.link_geometry(link_index) else {
             continue;
         };
-        if geometry.points.len() < 2 || !drag_link_layer_visible(scene, projection, link, geometry)
-        {
+        if geometry.points.len() < 2 || !projection.link_filter_visible(link_index) {
             continue;
         }
         visible_link_count += 1;

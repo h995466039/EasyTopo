@@ -301,6 +301,11 @@ pub(super) fn canvas_legend(state: &AppState) -> Element<'static, Message> {
             .align_y(Alignment::Center)
             .into(),
         );
+        rows.push(legend_line_row(
+            LineSwatch::Dashed,
+            "承载关联端点",
+            ui::INCIDENT_PURPLE,
+        ));
     }
     let legend = container(Column::with_children(rows).spacing(5))
         .padding(9)
