@@ -62,6 +62,10 @@ pub struct TilePool {
 
 impl TilePool {
     pub fn new() -> Self {
+        Self::with_worker_count(MAX_TILE_WORKERS)
+    }
+
+    fn with_worker_count(worker_count: usize) -> Self {
         let (result_tx, result_rx) = mpsc::channel();
         let shared = Arc::new(PoolShared {
             state: Mutex::new(PoolState {
@@ -75,7 +79,7 @@ impl TilePool {
             }),
             ready: Condvar::new(),
         });
-        let workers = (0..MAX_TILE_WORKERS)
+        let workers = (0..worker_count)
             .map(|index| {
                 let shared = Arc::clone(&shared);
                 let result_tx = result_tx.clone();
@@ -90,6 +94,11 @@ impl TilePool {
             result_rx,
             workers,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn without_workers() -> Self {
+        Self::with_worker_count(0)
     }
 
     pub fn submit(&self, job: TileJob) -> bool {
@@ -144,6 +153,16 @@ impl TilePool {
     pub fn inflight_count(&self) -> usize {
         let state = lock_state(&self.shared);
         state.queued_keys.len() + state.running_keys.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn queued_jobs(&self) -> Vec<(u64, TileContentKey)> {
+        let state = lock_state(&self.shared);
+        state
+            .queue
+            .iter()
+            .map(|queued| (queued.job.projection_generation, queued.job.key.clone()))
+            .collect()
     }
 }
 

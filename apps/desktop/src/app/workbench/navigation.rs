@@ -140,6 +140,7 @@ impl AppState {
             pages: self.workbench.page_snapshot(),
             navigation_category: self.workbench.navigation_category(),
             left_panel_open: self.left_panel_open,
+            right_panel_open: self.right_panel_open,
             drawer: self.workbench.drawer,
         };
         self.reveal_return = Some(previous);
@@ -905,11 +906,14 @@ mod tests {
             .workbench
             .set_navigation_category(NavigationCategory::Roles);
         state.workbench.set_page(PanelPage::NavigationRoles, 1);
+        state.right_panel_open = false;
         let before_camera = state.camera.unwrap();
         let _ = update(&mut state, Message::SelectNavigationBucket(5));
+        state.right_panel_open = true;
         let _ = update(&mut state, Message::ReturnFromLocate);
         assert_eq!(state.selection, Selection::None);
         assert_eq!(state.camera, Some(before_camera));
+        assert!(!state.right_panel_open);
         assert_eq!(
             state.workbench.navigation_category(),
             NavigationCategory::Roles
@@ -918,6 +922,7 @@ mod tests {
 
         state.set_link_plane(Some("control".to_owned()));
         state.set_view(ViewMode::L3);
+        state.right_panel_open = false;
         let layers_before = state.layers;
         let plane_before = state.link_plane.clone();
         assert_eq!(plane_before.as_deref(), Some("control"));
@@ -935,6 +940,7 @@ mod tests {
         assert_eq!(state.link_plane, None);
         assert_eq!(selected_ids(&state), HashSet::from(["n06".to_owned()]));
         assert_ne!(state.camera, Some(camera_before));
+        state.right_panel_open = true;
 
         let _ = state.handle_escape();
         assert_eq!(state.selection, Selection::None);
@@ -942,6 +948,7 @@ mod tests {
         assert_eq!(state.layers, layers_before);
         assert_eq!(state.link_plane, plane_before);
         assert_eq!(state.camera, Some(camera_before));
+        assert!(!state.right_panel_open);
     }
 
     #[test]
@@ -954,6 +961,9 @@ mod tests {
             .workbench
             .set_navigation_category(NavigationCategory::Roles);
         state.workbench.set_page(PanelPage::NavigationRoles, 1);
+        state.workbench.set_page(PanelPage::RelationDirect, 2);
+        state.workbench.set_page(PanelPage::IncidentLinks, 1);
+        state.workbench.move_plane_page(1, 7);
         state.accept_normal_loaded(
             load_builtin(BuiltinNetwork::ProviderWan).unwrap(),
             Some(SceneOrigin::Builtin(BuiltinNetwork::ProviderWan)),
@@ -963,6 +973,9 @@ mod tests {
             NavigationCategory::Levels
         );
         assert_eq!(state.workbench.page(PanelPage::NavigationRoles), 0);
+        assert_eq!(state.workbench.page(PanelPage::RelationDirect), 0);
+        assert_eq!(state.workbench.page(PanelPage::IncidentLinks), 0);
+        assert_eq!(state.workbench.plane_page(7), 0);
         assert!(state.reveal_return.is_none());
         assert!(state.workbench.navigation_has_semantics());
     }

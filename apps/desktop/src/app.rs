@@ -436,6 +436,7 @@ struct RevealReturn {
     pages: workbench::PageSnapshot,
     navigation_category: NavigationCategory,
     left_panel_open: bool,
+    right_panel_open: bool,
     drawer: Option<DrawerSide>,
 }
 
@@ -3610,6 +3611,19 @@ impl AppState {
         }
     }
 
+    fn reconcile_incident_with_filters(&mut self) {
+        if self
+            .incident
+            .as_ref()
+            .is_some_and(|incident| !self.incident_source_visible(&incident.source))
+        {
+            self.incident = None;
+            self.workbench.reset_incident_pages();
+        } else if self.incident.is_some() {
+            self.recompute_incident();
+        }
+    }
+
     fn recompute_incident(&mut self) {
         let Some(state) = self.incident.as_ref() else {
             return;
@@ -3919,6 +3933,7 @@ impl AppState {
                 pages: self.workbench.page_snapshot(),
                 navigation_category: self.workbench.navigation_category(),
                 left_panel_open: self.left_panel_open,
+                right_panel_open: self.right_panel_open,
                 drawer: self.workbench.drawer,
             });
         }
@@ -4064,6 +4079,7 @@ impl AppState {
             pages,
             navigation_category,
             left_panel_open,
+            right_panel_open,
             drawer,
         } = previous;
         self.zoom_preview = None;
@@ -4083,19 +4099,11 @@ impl AppState {
             .set_page(PanelPage::GroupTree, group_tree_page);
         self.workbench.set_group_tree_scroll_y(group_tree_scroll_y);
         self.left_panel_open = left_panel_open;
+        self.right_panel_open = right_panel_open;
         self.workbench.drawer = drawer;
         self.hover = Hover::None;
         self.tile_pool.cancel_all();
-        if self
-            .incident
-            .as_ref()
-            .is_some_and(|incident| !self.incident_source_visible(&incident.source))
-        {
-            self.incident = None;
-            self.workbench.reset_incident_pages();
-        } else if self.incident.is_some() {
-            self.recompute_incident();
-        }
+        self.reconcile_incident_with_filters();
         let (text, tone) = match kind {
             RevealReturnKind::Locate => {
                 ("已返回定位前的视图与分组树".to_owned(), NoticeTone::Neutral)
@@ -6479,6 +6487,7 @@ mod tests {
         state.workbench.set_page(PanelPage::NodePorts, 2);
         state.workbench.set_page(PanelPage::RelationDirect, 2);
         state.workbench.set_page(PanelPage::IncidentLinks, 1);
+        state.workbench.move_plane_page(1, 7);
         state
             .workbench
             .set_navigation_category(NavigationCategory::Roles);
@@ -6513,10 +6522,15 @@ mod tests {
         assert_eq!(saved.selection, saved_selection);
         assert_eq!(saved.camera, Some(saved_camera));
         assert_eq!(saved.right_tab, RightTab::Relations);
+        assert!(saved.right_panel_open);
         assert_eq!(saved.pages, saved_pages);
+        assert_eq!(saved.pages.plane_page, 1);
         assert_eq!(state.view_mode, ViewMode::Comprehensive);
         assert_eq!(state.layers, ViewMode::Comprehensive.layer_mask());
         assert_eq!(state.link_plane, None);
+        state.workbench.move_plane_page(-1, 7);
+        state.right_panel_open = false;
+        assert_eq!(state.workbench.plane_page(7), 0);
         assert_eq!(
             state
                 .projection
@@ -6541,10 +6555,12 @@ mod tests {
         assert_eq!(state.workbench.page(PanelPage::NodePorts), 2);
         assert_eq!(state.workbench.page(PanelPage::RelationDirect), 2);
         assert_eq!(state.workbench.page(PanelPage::IncidentLinks), 1);
+        assert_eq!(state.workbench.plane_page(7), 1);
         assert_eq!(
             state.workbench.navigation_category(),
             NavigationCategory::Roles
         );
+        assert!(state.right_panel_open);
         assert!(!state.left_panel_open);
         assert_eq!(state.workbench.drawer, Some(DrawerSide::Right));
         assert_eq!(

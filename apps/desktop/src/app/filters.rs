@@ -106,16 +106,7 @@ impl AppState {
         self.link_plane = link_plane;
         self.view_mode = view_mode;
         self.hover = crate::canvas::Hover::None;
-        if self
-            .incident
-            .as_ref()
-            .is_some_and(|incident| !self.incident_source_visible(&incident.source))
-        {
-            self.incident = None;
-            self.workbench.reset_incident_pages();
-        } else if self.incident.is_some() {
-            self.recompute_incident();
-        }
+        self.reconcile_incident_with_filters();
         self.view_generation = self.view_generation.wrapping_add(1).max(1);
         if self.scene.is_some() && self.canvas_logical_size.is_some() {
             self.rebuild_projection(self.base_projection_config(), None);
@@ -129,12 +120,13 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{boot, update, AppState, Message, SceneOrigin};
-    use crate::analysis::ViewMode;
+    use super::super::{boot, update, AppState, Message, PanelPage, SceneOrigin};
+    use crate::analysis::{FocusTarget, IncidentDirection, ViewMode};
     use crate::cli::CliOptions;
     use crate::pipeline::{load_builtin, BuiltinNetwork};
-    use crate::worker::TileJob;
+    use crate::worker::{TileJob, TilePool, MAX_INFLIGHT_TILES};
     use iced::Size;
+    use std::collections::HashSet;
     use std::sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -268,37 +260,132 @@ mod tests {
     }
 
     #[test]
+    fn plane_filter_reconciles_incident_sources_controls_and_supports() {
+        let mut state = state_for(BuiltinNetwork::ProviderWan);
+        let (lsp, vpn, bgp) = {
+            let links = &state.scene.as_ref().unwrap().snapshot().links;
+            let index_for_port = |port: &str| {
+                links
+                    .iter()
+                    .position(|link| link.source_port == port)
+                    .unwrap() as u32
+            };
+            (
+                index_for_port("w01:mpls0"),
+                index_for_port("w03:vpn0"),
+                index_for_port("w01:bgp0"),
+            )
+        };
+
+        let physical_source = FocusTarget::Link("wan-phy-p1-p2".to_owned());
+        let _ = update(&mut state, Message::SetIncidentSource(physical_source));
+        let _ = update(&mut state, Message::SetIncidentRadius(1));
+        let _ = update(
+            &mut state,
+            Message::SetIncidentDirection(IncidentDirection::Upstream),
+        );
+        state.workbench.set_page(PanelPage::IncidentLinks, 2);
+        let old_analysis = Arc::clone(&state.incident.as_ref().unwrap().analysis);
+
+        state.set_link_plane(Some("underlay".to_owned()));
+        let incident = state
+            .incident
+            .as_ref()
+            .expect("visible source stays active");
+        assert!(!Arc::ptr_eq(&old_analysis, &incident.analysis));
+        assert_eq!(incident.radius, 1);
+        assert_eq!(incident.direction, IncidentDirection::Upstream);
+        assert!(!incident.analysis.source_control_only);
+        assert!(incident.analysis.support_links.contains(&lsp));
+        assert!(incident.analysis.support_links.contains(&vpn));
+        assert!(!incident.analysis.support_links.contains(&bgp));
+        assert_eq!(incident.analysis.support_depths[lsp as usize], Some(1));
+        assert_eq!(incident.analysis.support_depths[vpn as usize], Some(1));
+
+        state.set_link_plane(Some("control".to_owned()));
+        assert!(state.incident.is_none());
+        assert_eq!(state.workbench.page(PanelPage::IncidentLinks), 0);
+
+        let control_source = FocusTarget::Link("wan-bgp-pe".to_owned());
+        let _ = update(&mut state, Message::SetIncidentSource(control_source));
+        let incident = state.incident.as_ref().expect("visible control source");
+        assert!(incident.analysis.source_control_only);
+        assert!(incident.analysis.support_links.is_empty());
+        assert_eq!(incident.analysis.affected_links, vec![bgp]);
+        state.workbench.set_page(PanelPage::IncidentLinks, 2);
+
+        state.set_link_plane(Some("underlay".to_owned()));
+        assert!(state.incident.is_none());
+        assert_eq!(state.workbench.page(PanelPage::IncidentLinks), 0);
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
     fn changing_filters_cancels_old_render_jobs_and_keeps_the_camera() {
         let mut state = state_for(BuiltinNetwork::BranchHa);
+        state.tile_pool = TilePool::without_workers();
         let camera = state.camera;
-        let cancel = Arc::new(AtomicBool::new(false));
         let scene = Arc::clone(state.scene.as_ref().unwrap());
         let projection = Arc::clone(state.projection.as_ref().unwrap());
-        for offset in 0..64 {
-            let coord = TileCoord::new(offset, 0);
+        let mut old_jobs = Vec::with_capacity(MAX_INFLIGHT_TILES);
+        for offset in 0..MAX_INFLIGHT_TILES {
+            let coord = TileCoord::new(offset as i32, 0);
             let key = projection.tile_key(&scene, coord);
+            let cancel = Arc::new(AtomicBool::new(false));
             assert!(state.tile_pool.submit(TileJob {
                 session_id: state.session_id,
                 projection_generation: state.projection_generation,
-                key,
+                key: key.clone(),
                 coord,
                 scene: Arc::clone(&scene),
                 projection: Arc::clone(&projection),
                 cancel: Arc::clone(&cancel),
             }));
+            old_jobs.push((key, cancel));
         }
+        assert_eq!(state.tile_pool.inflight_count(), MAX_INFLIGHT_TILES);
+
+        let overflow_coord = TileCoord::new(MAX_INFLIGHT_TILES as i32, 0);
+        let overflow_key = projection.tile_key(&scene, overflow_coord);
+        assert!(!state.tile_pool.is_inflight(&overflow_key));
+        assert!(!state.tile_pool.submit(TileJob {
+            session_id: state.session_id,
+            projection_generation: state.projection_generation,
+            key: overflow_key,
+            coord: overflow_coord,
+            scene: Arc::clone(&scene),
+            projection: Arc::clone(&projection),
+            cancel: Arc::new(AtomicBool::new(false)),
+        }));
+        assert_eq!(state.tile_pool.inflight_count(), MAX_INFLIGHT_TILES);
 
         state.select_layer(Layer::Physical);
-        assert!(
-            cancel.load(Ordering::Acquire),
-            "filtering must cancel queued and running old tile jobs"
-        );
+        for (key, cancel) in &old_jobs {
+            assert!(
+                cancel.load(Ordering::Acquire),
+                "filtering must cancel every queued old tile job"
+            );
+            assert!(!state.tile_pool.is_inflight(key));
+        }
+
+        let new_projection = state.projection.as_ref().unwrap();
+        let expected_keys = new_projection
+            .visible_tiles()
+            .iter()
+            .map(|&coord| new_projection.tile_key(&scene, coord))
+            .collect::<HashSet<_>>();
+        let queued = state.tile_pool.queued_jobs();
+        assert!(!queued.is_empty());
+        assert!(queued.iter().all(|(generation, key)| {
+            *generation == state.projection_generation && expected_keys.contains(key)
+        }));
         assert_eq!(state.camera, camera);
         assert_eq!(
-            state.projection.as_ref().unwrap().config().layers,
+            new_projection.config().layers,
             ViewMode::Physical.layer_mask()
         );
         state.tile_pool.cancel_all();
+        assert_eq!(state.tile_pool.inflight_count(), 0);
     }
 
     #[test]

@@ -134,6 +134,7 @@ impl GroupTreeIndex {
 pub(super) struct PageSnapshot {
     pub(super) panel_pages: HashMap<PanelPage, usize>,
     pub(super) relation_pages: HashMap<PanelPage, usize>,
+    pub(super) plane_page: usize,
 }
 
 pub(super) struct WorkbenchState {
@@ -371,12 +372,14 @@ impl WorkbenchState {
         PageSnapshot {
             panel_pages: self.panel_pages.clone(),
             relation_pages: self.relations.pages_snapshot(),
+            plane_page: self.plane_page,
         }
     }
 
     pub(super) fn restore_page_snapshot(&mut self, snapshot: PageSnapshot) {
         self.panel_pages = snapshot.panel_pages;
         self.relations.restore_pages(snapshot.relation_pages);
+        self.plane_page = snapshot.plane_page;
     }
 
     pub(super) fn reset_selection_pages(&mut self) {
@@ -3968,6 +3971,7 @@ mod tests {
         GROUP_TREE_PAGE_SIZE, GROUP_TREE_ROW_PITCH, SEARCH_PREVIOUS_GLYPH,
     };
     use crate::analysis::{FocusTarget, GroupTreeEntry, NetworkSummary, ViewMode};
+    use crate::app::search_shortcuts::PointerRegion;
     use crate::app::{
         boot, update, AppState, DrawerSide, Message, PanelPage, SceneOrigin, LEFT_PANEL_WIDTH,
         TOP_BAR_HEIGHT,
@@ -5135,6 +5139,31 @@ mod tests {
         }
         assert_eq!(state.workbench.plane_page(7), 1);
 
+        let layer = super::filters::canvas_filter_layer(&state).expect("active filter panel layer");
+        let outer: Element<'static, Message> =
+            PointerRegion::new(layer, Message::WorkbenchPointerPressed).into();
+        let mut outer = OverlayHarness::new_sized(outer, Size::new(900.0, 820.0));
+        outer.clear_probe_events();
+        let outside = Point::new(20.0, 780.0);
+        let (collapse, status) = outer.press(outside, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(matches!(
+            collapse.as_slice(),
+            [Message::WorkbenchPointerPressed]
+        ));
+        assert!(outer.probe_events().is_empty());
+        assert_eq!(state.selection, Selection::None);
+        for message in collapse {
+            let _ = update(&mut state, message);
+        }
+        assert!(!state.workbench.filter_panel_open);
+        assert_eq!(state.selection, Selection::None);
+        let (collapse_release, status) = outer.release(outside, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(collapse_release.is_empty());
+        assert!(outer.probe_events().is_empty());
+
+        state.workbench.toggle_filter_panel();
         let _ = state.handle_escape();
         assert!(!state.workbench.filter_panel_open);
     }
