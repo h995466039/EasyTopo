@@ -105,9 +105,11 @@ pub struct SoftwarePresentRecord {
 pub struct GlyphRasterizationStats {
     /// Number of `get_image_uncached` calls.
     pub uncached_calls: u64,
-    /// Total wall time spent inside `get_image_uncached`.
+    /// Total wall time from immediately before `get_image_uncached` through
+    /// checking whether its result is `None` or has a zero width or height.
     pub uncached_ns: u64,
-    /// Wall time of the first uncached call in this batch.
+    /// Wall time of the first uncached call in this batch, covering both
+    /// `get_image_uncached` and the `None`/zero-size result check.
     ///
     /// This is `None` when no uncached call occurred.
     pub first_uncached_ns: Option<u64>,
@@ -167,14 +169,18 @@ pub fn renderer_timings() -> RendererTimings {
 ///
 /// Returns `true` when a new probe was started and `false` when the current
 /// thread was already being probed. A new probe starts with empty records and
-/// fresh glyph statistics; the present sequence counter is not reset.
+/// fresh glyph statistics; the present sequence counter is not reset. Only
+/// presents begun after this call can join the new probe session.
 pub fn begin_present_probe() -> bool {
     if PRESENT_PROBE_ENABLED.with(Cell::get) {
         return false;
     }
 
+    let sequence_lower_bound =
+        NEXT_PRESENT_SEQUENCE.with(|next| next.get().saturating_add(1));
     PRESENT_PROBE_STATE.with(|state| {
-        *state.borrow_mut() = Some(PresentProbeState::new());
+        *state.borrow_mut() =
+            Some(PresentProbeState::new(sequence_lower_bound));
     });
     PRESENT_PROBE_ENABLED.with(|enabled| enabled.set(true));
 
@@ -184,7 +190,9 @@ pub fn begin_present_probe() -> bool {
 /// Drains records, overflow count, and glyph statistics without stopping.
 ///
 /// The probe remains enabled and future records retain the bounded queue and
-/// monotonic sequence. Calling this while inactive returns an empty batch.
+/// monotonic sequence. Draining does not start a new session, so an in-flight
+/// present from the active session may finish into a later batch. Calling this
+/// while inactive returns an empty batch.
 pub fn drain_present_probe() -> PresentProbeBatch {
     if !PRESENT_PROBE_ENABLED.with(Cell::get) {
         return PresentProbeBatch::default();
@@ -203,7 +211,9 @@ pub fn drain_present_probe() -> PresentProbeBatch {
 /// Disables probing on the current thread and returns all remaining data.
 ///
 /// Calling this while inactive returns an empty batch. Sequence numbers for
-/// later probes on this thread continue from the last assigned value.
+/// later probes on this thread continue from the last assigned value. A
+/// present still in flight when this function is called is abandoned, even if
+/// probing is started again before that present completes.
 pub fn stop_present_probe() -> PresentProbeBatch {
     PRESENT_PROBE_ENABLED.with(|enabled| enabled.set(false));
 
@@ -255,14 +265,16 @@ pub(crate) fn record(stage: Stage, duration: Duration) {
 
 #[derive(Debug)]
 struct PresentProbeState {
+    sequence_lower_bound: u64,
     records: VecDeque<SoftwarePresentRecord>,
     overflowed_records: u64,
     glyphs: GlyphRasterizationStats,
 }
 
 impl PresentProbeState {
-    fn new() -> Self {
+    fn new(sequence_lower_bound: u64) -> Self {
         Self {
+            sequence_lower_bound,
             records: VecDeque::with_capacity(PRESENT_PROBE_CAPACITY),
             overflowed_records: 0,
             glyphs: GlyphRasterizationStats::default(),
@@ -389,6 +401,10 @@ pub(crate) fn finish_present_frame(
         let Some(state) = state.as_mut() else {
             return;
         };
+
+        if frame.sequence < state.sequence_lower_bound {
+            return;
+        }
 
         if state.records.len() >= PRESENT_PROBE_CAPACITY {
             state.overflowed_records =
@@ -831,6 +847,82 @@ mod tests {
         assert_eq!(main_batch.records[0].physical_width, 320);
         assert_eq!(main_batch.records[0].physical_height, 200);
         assert_eq!(main_batch.glyphs.uncached_calls, 0);
+    }
+
+    #[test]
+    fn reentrant_stop_and_begin_abandons_inflight_present() {
+        let _ = stop_present_probe();
+        assert!(begin_present_probe());
+
+        let old_frame = begin_present_frame(320, 200).expect("active probe");
+        let old_sequence = old_frame.sequence;
+        assert_eq!(stop_present_probe(), PresentProbeBatch::default());
+        assert!(begin_present_probe());
+
+        finish_present_frame(
+            old_frame,
+            PresentProbeCompletion {
+                completed_at: Instant::now(),
+                pre_present: Duration::ZERO,
+                buffer_present: Duration::ZERO,
+                damage_drawn: true,
+                full_window_composite: true,
+                success: true,
+            },
+        );
+        let after_old_frame = drain_present_probe();
+        assert!(after_old_frame.records.is_empty());
+        assert_eq!(after_old_frame.overflowed_records, 0);
+
+        let new_frame =
+            begin_present_frame(640, 480).expect("new probe active");
+        assert_eq!(new_frame.sequence, old_sequence + 1);
+        finish_present_frame(
+            new_frame,
+            PresentProbeCompletion {
+                completed_at: Instant::now(),
+                pre_present: Duration::ZERO,
+                buffer_present: Duration::ZERO,
+                damage_drawn: true,
+                full_window_composite: true,
+                success: true,
+            },
+        );
+
+        let new_session = stop_present_probe();
+        assert_eq!(new_session.records.len(), 1);
+        assert_eq!(new_session.records[0].sequence, old_sequence + 1);
+        assert_eq!(new_session.records[0].physical_width, 640);
+        assert_eq!(new_session.records[0].physical_height, 480);
+    }
+
+    #[test]
+    fn drain_does_not_split_an_active_session() {
+        let _ = stop_present_probe();
+        assert!(begin_present_probe());
+
+        let frame = begin_present_frame(640, 480).expect("active probe");
+        let sequence = frame.sequence;
+        let completed_at = Instant::now();
+
+        assert_eq!(drain_present_probe(), PresentProbeBatch::default());
+
+        finish_present_frame(
+            frame,
+            PresentProbeCompletion {
+                completed_at,
+                pre_present: Duration::ZERO,
+                buffer_present: Duration::ZERO,
+                damage_drawn: true,
+                full_window_composite: false,
+                success: true,
+            },
+        );
+
+        let batch = stop_present_probe();
+        assert_eq!(batch.records.len(), 1);
+        assert_eq!(batch.records[0].sequence, sequence);
+        assert_eq!(batch.records[0].completed_at, completed_at);
     }
 
     #[test]
