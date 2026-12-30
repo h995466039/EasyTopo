@@ -452,18 +452,11 @@ fn parallel_sections(
 }
 
 fn parallel_group_row(scene: &Scene, group: &ParallelLinkGroup) -> Element<'static, Message> {
-    let snapshot = scene.snapshot();
-    let name = |node: NodeIndex| {
-        snapshot
-            .nodes
-            .get(node as usize)
-            .map_or_else(|| "未知网元".to_owned(), |node| node.name.clone())
-    };
     container(
         row![
             ui::icon(link_icon(group.layer), 14.0, ui::PRIMARY),
             iced::widget::Column::with_children(vec![
-                iced::widget::text(format!("{} ↔ {}", name(group.node_a), name(group.node_b)))
+                iced::widget::text(parallel_group_title(scene, group))
                     .size(13)
                     .font(ui::medium_font())
                     .color(ui::TEXT)
@@ -488,6 +481,17 @@ fn parallel_group_row(scene: &Scene, group: &ParallelLinkGroup) -> Element<'stat
     .width(Length::Fill)
     .style(|_| ui::soft_group_style())
     .into()
+}
+
+fn parallel_group_title(scene: &Scene, group: &ParallelLinkGroup) -> String {
+    let snapshot = scene.snapshot();
+    let name = |node: NodeIndex| {
+        snapshot
+            .nodes
+            .get(node as usize)
+            .map_or_else(|| "未知网元".to_owned(), |node| node.name.clone())
+    };
+    format!("{} — {}", name(group.node_a), name(group.node_b))
 }
 
 fn relation_button(item: &RelationItem) -> Element<'static, Message> {
@@ -544,7 +548,7 @@ fn relation_button(item: &RelationItem) -> Element<'static, Message> {
 
 #[cfg(test)]
 mod tests {
-    use super::RelationCache;
+    use super::{parallel_group_title, RelationCache};
     use crate::analysis::{FocusTarget, RelationSection, ViewMode};
     use crate::app::{boot, update, Message, SceneOrigin};
     use crate::cli::CliOptions;
@@ -564,6 +568,13 @@ mod tests {
         crate::pipeline::load_pipeline(&fixture_path(file))
             .unwrap()
             .scene
+    }
+
+    fn scene_from_value(value: serde_json::Value) -> Scene {
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let package = topo_core::validate_bytes(&bytes, &Limits::default(), &|| false).unwrap();
+        let positions = vec![Point::new(0.0, 0.0); package.snapshot.nodes.len()];
+        Scene::from_validated(&package, &positions, &|| false).unwrap()
     }
 
     fn ensure_filtered(
@@ -621,6 +632,57 @@ mod tests {
         ));
         assert_eq!(cache.builds(), 4);
         assert_eq!(cache.page(super::PanelPage::RelationDirect), 0);
+    }
+
+    #[test]
+    fn parallel_group_title_uses_a_neutral_endpoint_separator() {
+        let scene = scene_from_value(json!({
+            "schema_version": "1.0",
+            "network_id": "relation-compass",
+            "name": "Relation compass",
+            "nodes": [
+                {"id": "a", "name": "A", "layers": ["physical"]},
+                {"id": "b", "name": "B", "layers": ["physical"]}
+            ],
+            "ports": [
+                {"id": "a:p1", "node_id": "a", "name": "P1", "status": "up"},
+                {"id": "b:p1", "node_id": "b", "name": "P1", "status": "up"},
+                {"id": "a:p2", "node_id": "a", "name": "P2", "status": "up"},
+                {"id": "b:p2", "node_id": "b", "name": "P2", "status": "up"}
+            ],
+            "links": [
+                {
+                    "id": "forward-link",
+                    "name": "Declared forward",
+                    "layer": "physical",
+                    "source_port": "b:p1",
+                    "target_port": "a:p1",
+                    "direction": "forward",
+                    "status": "up"
+                },
+                {
+                    "id": "both-link",
+                    "name": "Declared both",
+                    "layer": "physical",
+                    "source_port": "a:p2",
+                    "target_port": "b:p2",
+                    "direction": "both",
+                    "status": "up"
+                }
+            ]
+        }));
+        let directory = crate::analysis::RelationDirectory::for_layers(
+            &scene,
+            &FocusTarget::Node("a".to_owned()),
+            LayerMask::from_bits(0b111),
+            None,
+        );
+        let groups = directory.parallel_group_page(0, 10);
+        assert_eq!(groups.len(), 1);
+        let title = parallel_group_title(&scene, &groups[0]);
+        assert_eq!(title, "A — B");
+        assert!(!title.contains('↔'));
+        assert!(!title.contains('→'));
     }
 
     #[test]

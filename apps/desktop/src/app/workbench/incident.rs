@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use iced::widget::text::Wrapping;
 use iced::widget::{button, container, row, space, text, Column, Row};
 use iced::{Alignment, Element, Length};
-use topo_core::{LinkIndex, NodeIndex, Snapshot, Status};
+use topo_core::{Direction, Link, LinkIndex, NodeIndex, Snapshot, Status};
 use topo_render::{DetailLevel, Scene};
 
 use super::{
@@ -16,8 +16,49 @@ use crate::icons::Icon;
 use crate::ui;
 
 mod path;
+mod ports;
 
 const QUICK_SOURCE_PAGE_SIZE: usize = 3;
+
+fn display_name<'a>(name: &'a str, id: &'a str) -> &'a str {
+    if name.trim().is_empty() {
+        id
+    } else {
+        name
+    }
+}
+
+fn endpoint_display_name(endpoint: &super::EndpointView) -> &str {
+    if endpoint.node_name.trim().is_empty() {
+        endpoint.node_id.as_deref().unwrap_or("未解析网元")
+    } else {
+        &endpoint.node_name
+    }
+}
+
+const fn direction_glyph(direction: Direction) -> &'static str {
+    match direction {
+        Direction::Both => "↔",
+        Direction::Forward => "→",
+    }
+}
+
+fn link_endpoint_pair(scene: &Scene, link_index: LinkIndex) -> String {
+    let Some(link) = scene.snapshot().links.get(link_index as usize) else {
+        return "未解析端点".to_owned();
+    };
+    let (source, target) = link_endpoints(scene, link_index);
+    format!(
+        "{} {} {}",
+        endpoint_display_name(&source),
+        direction_glyph(link.direction),
+        endpoint_display_name(&target)
+    )
+}
+
+fn link_display_name(link: &Link) -> &str {
+    display_name(&link.name, &link.id)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct QuickSource {
@@ -101,34 +142,40 @@ fn build_quick_sources(scene: &Scene, summary: &NetworkSummary) -> Vec<QuickSour
                 let node = snapshot.nodes.get(*node_index as usize)?;
                 Some(QuickSource {
                     target: FocusTarget::Node(node.id.clone()),
-                    title: node.name.clone(),
+                    title: display_name(&node.name, &node.id).to_owned(),
                     detail: format!("网元 · {}", status_text(node.status)),
                     status: node.status,
                 })
             }
-            AnomalyRef::Link(link_index) => {
-                let link = snapshot.links.get(*link_index as usize)?;
-                let (source, target) = link_endpoints(scene, *link_index as LinkIndex);
-                Some(QuickSource {
-                    target: FocusTarget::Link(link.id.clone()),
-                    title: if link.name.is_empty() {
-                        link.id.clone()
-                    } else {
-                        link.name.clone()
-                    },
-                    detail: format!(
-                        "{} · {} → {} · {}",
-                        layer_label_cn(link.layer),
-                        source.node_name,
-                        target.node_name,
-                        status_text(link.status)
-                    ),
-                    status: link.status,
-                })
-            }
+            AnomalyRef::Link(link_index) => quick_source_for_link(scene, *link_index),
             AnomalyRef::Port(_) => None,
         })
         .collect()
+}
+
+fn quick_source_for_link(scene: &Scene, link_index: LinkIndex) -> Option<QuickSource> {
+    let link = scene.snapshot().links.get(link_index as usize)?;
+    Some(QuickSource {
+        target: FocusTarget::Link(link.id.clone()),
+        title: link_display_name(link).to_owned(),
+        detail: format!(
+            "{} · {} · {}",
+            layer_label_cn(link.layer),
+            link_endpoint_pair(scene, link_index),
+            status_text(link.status)
+        ),
+        status: link.status,
+    })
+}
+
+fn link_depth_label(key: PanelPage, depth: Option<u8>) -> Option<String> {
+    match (key, depth) {
+        (PanelPage::IncidentLinks, Some(0)) => Some("源链路".to_owned()),
+        (PanelPage::IncidentLinks, Some(distance)) => Some(format!("邻接 {distance} 跳")),
+        (PanelPage::IncidentSupport, Some(0)) => Some("同时属于邻接范围".to_owned()),
+        (PanelPage::IncidentSupport, Some(depth)) => Some(format!("依赖深度 {depth}")),
+        _ => None,
+    }
 }
 
 pub(super) fn panel(state: &AppState) -> Element<'static, Message> {
@@ -468,14 +515,26 @@ fn empty_panel(state: &AppState, scene: &Scene, snapshot: &Snapshot) -> Element<
         crate::canvas::Selection::Node { id } => scene
             .node_index(id)
             .and_then(|index| snapshot.nodes.get(index as usize))
-            .map(|node| (FocusTarget::Node(node.id.clone()), node.name.clone())),
+            .map(|node| {
+                (
+                    FocusTarget::Node(node.id.clone()),
+                    display_name(&node.name, &node.id).to_owned(),
+                )
+            }),
         crate::canvas::Selection::Link { id } => scene
             .link_index(id)
             .and_then(|index| snapshot.links.get(index as usize))
-            .map(|link| (FocusTarget::Link(link.id.clone()), link.name.clone())),
+            .map(|link| {
+                (
+                    FocusTarget::Link(link.id.clone()),
+                    link_display_name(link).to_owned(),
+                )
+            }),
         _ => None,
     };
-    if let Some((target, name)) = selected {
+    if let Some(port_children) = ports::selected_port_links(state, scene, snapshot) {
+        children.extend(port_children);
+    } else if let Some((target, name)) = selected {
         children.push(
             button(
                 row![
@@ -761,11 +820,11 @@ fn node_target_section(
         let mut row_children: Vec<Element<'static, Message>> = vec![
             ui::icon(Icon::Monitor, 14.0, ui::status_color(node.status)).into(),
             Column::with_children(vec![
-                text(node.name.clone())
+                text(display_name(&node.name, &node.id).to_owned())
                     .size(13)
                     .font(ui::medium_font())
                     .color(ui::TEXT)
-                    .wrapping(Wrapping::None)
+                    .wrapping(Wrapping::WordOrGlyph)
                     .into(),
                 text(format!("{}{}", status_text(node.status), suffix))
                     .size(12)
@@ -842,22 +901,13 @@ fn link_target_section(
         let Some(link) = snapshot.links.get(*link_index as usize) else {
             continue;
         };
-        let (source, target) = link_endpoints(scene, *link_index);
         let depth = depths
             .and_then(|depths| depths.get(*link_index as usize))
-            .and_then(|depth| *depth)
-            .map(|depth| {
-                if key == PanelPage::IncidentLinks && depth == 0 {
-                    "源链路".to_owned()
-                } else {
-                    format!("依赖深度 {depth}")
-                }
-            })
-            .unwrap_or_default();
+            .and_then(|depth| *depth);
+        let depth = link_depth_label(key, depth).unwrap_or_default();
         let mut subtitle = format!(
-            "{} → {} · {} · {}",
-            source.node_name,
-            target.node_name,
+            "{} · {} · {}",
+            link_endpoint_pair(scene, *link_index),
             layer_label_cn(link.layer),
             status_text(link.status)
         );
@@ -866,7 +916,7 @@ fn link_target_section(
             subtitle.push_str(&depth);
         }
         children.push(link_target_button(
-            link.name.clone(),
+            link_display_name(link).to_owned(),
             subtitle,
             FocusTarget::Link(link.id.clone()),
             link.status,
@@ -903,7 +953,10 @@ fn group_target_section(
         let name = index
             .group_index(id)
             .and_then(|group| snapshot.groups.get(group as usize))
-            .map_or_else(|| "未命名分组".to_owned(), |group| group.name.clone());
+            .map_or_else(
+                || "未命名分组".to_owned(),
+                |group| display_name(&group.name, &group.id).to_owned(),
+            );
         children.push(
             button(
                 row![
@@ -944,19 +997,26 @@ fn source_title(scene: &Scene, source: &IncidentSource) -> String {
         IncidentSource::Node(id) => index
             .node_index(id)
             .and_then(|node| snapshot.nodes.get(node as usize))
-            .map_or_else(|| "未知网元".to_owned(), |node| node.name.clone()),
+            .map_or_else(
+                || "未知网元".to_owned(),
+                |node| display_name(&node.name, &node.id).to_owned(),
+            ),
         IncidentSource::Link(id) => index
             .link_index(id)
             .and_then(|link| snapshot.links.get(link as usize))
-            .map_or_else(|| "未知链路".to_owned(), |link| link.name.clone()),
+            .map_or_else(
+                || "未知链路".to_owned(),
+                |link| link_display_name(link).to_owned(),
+            ),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        build_quick_sources, incident_controls, incident_direction_buttons,
-        incident_radius_buttons, quick_source_button, QuickSource, QuickSourceCache,
+        build_quick_sources, display_name, incident_controls, incident_direction_buttons,
+        incident_radius_buttons, link_depth_label, link_display_name, link_endpoint_pair,
+        quick_source_button, quick_source_for_link, PanelPage, QuickSource, QuickSourceCache,
     };
     use crate::analysis::{
         FocusTarget, IncidentAnalysis, IncidentDirection, IncidentSource, NetworkSummary, ViewMode,
@@ -968,13 +1028,22 @@ mod tests {
     use iced::advanced::{layout, widget::tree};
     use iced::widget::Row;
     use iced::{Element, Length, Size};
+    use serde_json::json;
     use std::path::PathBuf;
-    use topo_core::Status;
+    use topo_core::{Direction, Extensions, Layer, Limits, Link, Point, Status};
+    use topo_render::Scene;
 
     fn fixture_path(file: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/sample")
             .join(file)
+    }
+
+    fn scene_from_value(value: serde_json::Value) -> Scene {
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let package = topo_core::validate_bytes(&bytes, &Limits::default(), &|| false).unwrap();
+        let positions = vec![Point::new(0.0, 0.0); package.snapshot.nodes.len()];
+        Scene::from_validated(&package, &positions, &|| false).unwrap()
     }
 
     fn layout_max_right(layout: layout::Layout<'_>) -> f32 {
@@ -1068,6 +1137,143 @@ mod tests {
         assert_eq!(first.len(), 2);
         assert_eq!(second.len(), 1);
         assert_ne!(first[0].target, second[0].target);
+    }
+
+    #[test]
+    fn link_rows_follow_declared_direction_and_fallback_to_ids() {
+        let scene = scene_from_value(json!({
+            "schema_version": "1.0",
+            "network_id": "incident-link-direction",
+            "name": "Incident link direction",
+            "nodes": [
+                {"id": "edge-a", "name": "Edge A", "layers": ["physical"]},
+                {"id": "edge-b", "name": "Edge B", "layers": ["physical"]}
+            ],
+            "ports": [
+                {"id": "edge-a:p1", "node_id": "edge-a", "name": "P1", "status": "up"},
+                {"id": "edge-b:p1", "node_id": "edge-b", "name": "P1", "status": "up"},
+                {"id": "edge-a:p2", "node_id": "edge-a", "name": "P2", "status": "up"},
+                {"id": "edge-b:p2", "node_id": "edge-b", "name": "P2", "status": "up"}
+            ],
+            "links": [
+                {
+                    "id": "forward-link",
+                    "name": "Declared forward",
+                    "layer": "physical",
+                    "source_port": "edge-b:p1",
+                    "target_port": "edge-a:p1",
+                    "direction": "forward",
+                    "status": "degraded"
+                },
+                {
+                    "id": "both-link",
+                    "name": "Declared both",
+                    "layer": "physical",
+                    "source_port": "edge-a:p2",
+                    "target_port": "edge-b:p2",
+                    "direction": "both",
+                    "status": "up"
+                }
+            ]
+        }));
+        let forward = scene.link_index("forward-link").unwrap();
+        let both = scene.link_index("both-link").unwrap();
+        assert_eq!(link_endpoint_pair(&scene, forward), "Edge B → Edge A");
+        assert_eq!(link_endpoint_pair(&scene, both), "Edge A ↔ Edge B");
+
+        let quick = quick_source_for_link(&scene, forward).unwrap();
+        assert_eq!(quick.title, "Declared forward");
+        assert_eq!(quick.detail, "物理 · Edge B → Edge A · 劣化");
+        let quick_sources = build_quick_sources(&scene, &NetworkSummary::from_scene(&scene));
+        assert!(quick_sources.iter().any(|source| source.target
+            == FocusTarget::Link("forward-link".to_owned())
+            && source.detail == "物理 · Edge B → Edge A · 劣化"));
+
+        let fallback_link = Link {
+            id: "fallback-id".to_owned(),
+            name: String::new(),
+            layer: Layer::Physical,
+            source_port: String::new(),
+            target_port: String::new(),
+            direction: Direction::Forward,
+            status: Status::Up,
+            supports: Vec::new(),
+            extensions: Extensions::new(),
+        };
+        assert_eq!(link_display_name(&fallback_link), "fallback-id");
+        assert_eq!(display_name(" \t", "node-id"), "node-id");
+    }
+
+    #[test]
+    fn adjacency_and_support_labels_do_not_misstate_zero_dependency_depth() {
+        let scene = scene_from_value(json!({
+            "schema_version": "1.0",
+            "network_id": "incident-depth-labels",
+            "name": "Incident depth labels",
+            "nodes": [
+                {"id": "n0", "name": "N0", "layers": ["physical", "l3"]},
+                {"id": "n1", "name": "N1", "layers": ["physical", "l3"]},
+                {"id": "n2", "name": "N2", "layers": ["physical", "l3"]}
+            ],
+            "ports": [
+                {"id": "n0:p0", "node_id": "n0", "name": "P0", "status": "up"},
+                {"id": "n1:p0", "node_id": "n1", "name": "P0", "status": "up"},
+                {"id": "n1:p1", "node_id": "n1", "name": "P1", "status": "up"},
+                {"id": "n2:p1", "node_id": "n2", "name": "P1", "status": "up"}
+            ],
+            "links": [
+                {
+                    "id": "physical-source",
+                    "name": "Physical source",
+                    "layer": "physical",
+                    "source_port": "n0:p0",
+                    "target_port": "n1:p0",
+                    "direction": "both",
+                    "status": "up"
+                },
+                {
+                    "id": "adjacent-carrier",
+                    "name": "Adjacent carrier",
+                    "layer": "l3",
+                    "source_port": "n1:p1",
+                    "target_port": "n2:p1",
+                    "direction": "both",
+                    "status": "up",
+                    "supports": ["physical-source"]
+                }
+            ]
+        }));
+        let analysis = IncidentAnalysis::compute(
+            &scene,
+            IncidentSource::Link("physical-source".to_owned()),
+            2,
+            IncidentDirection::Both,
+            ViewMode::Comprehensive.layer_mask(),
+        )
+        .unwrap();
+        let source = scene.link_index("physical-source").unwrap();
+        let adjacent_carrier = scene.link_index("adjacent-carrier").unwrap();
+        assert_eq!(analysis.link_distances[source as usize], Some(0));
+        assert_eq!(analysis.link_distances[adjacent_carrier as usize], Some(1));
+        assert!(analysis.support_links.contains(&adjacent_carrier));
+        assert_eq!(analysis.support_depths[adjacent_carrier as usize], Some(0));
+
+        assert_eq!(
+            link_depth_label(PanelPage::IncidentLinks, Some(0)).as_deref(),
+            Some("源链路")
+        );
+        assert_eq!(
+            link_depth_label(PanelPage::IncidentLinks, Some(3)).as_deref(),
+            Some("邻接 3 跳")
+        );
+        assert_eq!(
+            link_depth_label(PanelPage::IncidentSupport, Some(0)).as_deref(),
+            Some("同时属于邻接范围")
+        );
+        assert_eq!(
+            link_depth_label(PanelPage::IncidentSupport, Some(2)).as_deref(),
+            Some("依赖深度 2")
+        );
     }
 
     #[test]
