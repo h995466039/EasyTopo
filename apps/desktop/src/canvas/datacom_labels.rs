@@ -9,7 +9,7 @@ use topo_core::datacom::{
     role_label, Datacom, LinkFacts, Membership,
 };
 use topo_core::{LinkIndex, NodeIndex, Point as WorldPoint};
-use topo_render::{DetailLevel, Projection, Scene};
+use topo_render::{DetailLevel, Projection, Scene, WorldRect};
 
 use super::datacom::{DATACOM_NAVY, DATACOM_NODE_BORDER};
 use super::drag_overlay::PreparedDragLinks;
@@ -57,6 +57,7 @@ const LINK_ARROW_FRACTION: f64 = 0.58;
 const LINK_ARROW_CLEARANCE: f64 = 7.0;
 const FOCUS_OCCUPANCY_RADIUS: f64 = 260.0;
 const LARGE_GRAPH_NODE_OCCUPANCY_BUDGET: usize = 96;
+const LARGE_GRAPH_LINK_NEIGHBOR_BUDGET: usize = 128;
 const LINK_ANCHOR_FRACTIONS: [f64; 11] = [
     0.28, 0.72, 0.20, 0.80, 0.34, 0.66, 0.42, 0.58, 0.46, 0.54, 0.50,
 ];
@@ -144,11 +145,17 @@ enum NodeAnnotationPhase {
 #[derive(Default)]
 struct OccupiedRects {
     rects: Vec<ScreenRect>,
+    leader_rects: Vec<ScreenRect>,
     segments: Vec<[Point; 2]>,
 }
 
 impl OccupiedRects {
     fn insert(&mut self, rect: ScreenRect) {
+        self.rects.push(rect);
+        self.leader_rects.push(rect);
+    }
+
+    fn insert_badge_only(&mut self, rect: ScreenRect) {
         self.rects.push(rect);
     }
 
@@ -167,7 +174,7 @@ impl OccupiedRects {
     }
 
     fn intersects_segment(&self, segment: [Point; 2], padding: f64) -> bool {
-        self.rects
+        self.leader_rects
             .iter()
             .any(|existing| segment_intersects_rect(segment, *existing, padding))
             || self
@@ -359,7 +366,7 @@ fn base_occupied_rects(
         let Some(anchor) = point_along_segments(&segments, LINK_ARROW_FRACTION) else {
             continue;
         };
-        occupied.insert(ScreenRect {
+        occupied.insert_badge_only(ScreenRect {
             min_x: f64::from(anchor.x) - LINK_ARROW_CLEARANCE,
             min_y: f64::from(anchor.y) - LINK_ARROW_CLEARANCE,
             max_x: f64::from(anchor.x) + LINK_ARROW_CLEARANCE,
@@ -954,7 +961,6 @@ fn draw_link_annotations(
         }
         seen_pairs.insert(pair);
 
-        let has_parallel_peer = bundle_indices.iter().any(|&index| index != path_index);
         let width = annotation_badge_width(&candidate.spec.text, LINK_ANNOTATION_FONT_SIZE);
         let mut placed = None;
         let orientation = segment_path_orientation(segments);
@@ -1003,11 +1009,7 @@ fn draw_link_annotations(
                                 && !bundle_indices.contains(&index)
                                 && path_intersects_rect(path, rect, COLLISION_PADDING)
                         });
-                    let leader = if !has_parallel_peer {
-                        None
-                    } else {
-                        link_annotation_leader(segment_anchor.point, rect)
-                    };
+                    let leader = link_annotation_leader(segment_anchor.point, rect);
                     if leader.is_some_and(|leader| {
                         segment_length(leader) > PARALLEL_LINK_MAX_LEADER_LENGTH
                             || occupied.intersects_segment(leader, 1.0)
@@ -1112,14 +1114,16 @@ fn rendered_link_paths(
     candidates: &[LinkCandidate],
     small_graph: bool,
 ) -> Vec<RenderedLinkPath> {
-    let link_indices = if small_graph {
+    let mut link_indices = if small_graph {
         (0..context.scene.snapshot().links.len() as LinkIndex).collect::<Vec<_>>()
     } else {
-        candidates
-            .iter()
-            .map(|candidate| candidate.link_index)
-            .collect::<Vec<_>>()
+        let Some(indices) = bounded_large_graph_link_neighbors(context, candidates) else {
+            return Vec::new();
+        };
+        indices
     };
+    link_indices.sort_unstable();
+    link_indices.dedup();
     link_indices
         .into_iter()
         .filter_map(|link_index| {
@@ -1137,6 +1141,129 @@ fn rendered_link_paths(
             })
         })
         .collect()
+}
+
+fn bounded_large_graph_link_neighbors(
+    context: &AnnotationContext<'_>,
+    candidates: &[LinkCandidate],
+) -> Option<Vec<LinkIndex>> {
+    let screen_bounds = large_graph_link_query_bounds(context, candidates)?;
+    let world_bounds = screen_bounds_to_world(context, screen_bounds)?;
+    let mut link_indices = context
+        .scene
+        .links_in_world_rect_bounded(world_bounds, LARGE_GRAPH_LINK_NEIGHBOR_BUDGET)?;
+    if let Some(prepared) = context.prepared_drag_links {
+        let mut scanned = 0usize;
+        for link_index in prepared.link_indices() {
+            scanned += 1;
+            if scanned > LARGE_GRAPH_LINK_NEIGHBOR_BUDGET {
+                return None;
+            }
+            let Some(runs) = prepared.runs_for(link_index) else {
+                continue;
+            };
+            let Some(bounds) = prepared_runs_bounds(runs) else {
+                continue;
+            };
+            if bounds.intersects_padded(screen_bounds, COLLISION_PADDING) {
+                link_indices.push(link_index);
+            }
+        }
+    }
+    link_indices.extend(candidates.iter().map(|candidate| candidate.link_index));
+    link_indices.sort_unstable();
+    link_indices.dedup();
+    (link_indices.len() <= LARGE_GRAPH_LINK_NEIGHBOR_BUDGET).then_some(link_indices)
+}
+
+fn large_graph_link_query_bounds(
+    context: &AnnotationContext<'_>,
+    candidates: &[LinkCandidate],
+) -> Option<ScreenRect> {
+    // Large graphs annotate at most the selected and hovered links, so reserve
+    // the two-lane placement envelope while discovering nearby peers.
+    let max_offset = link_annotation_offsets(ParallelLinkLane {
+        ordinal: 0,
+        count: 2,
+    })
+    .into_iter()
+    .map(f64::abs)
+    .fold(0.0_f64, f64::max);
+    let canvas_bounds = canvas_bounds(context.frame);
+    let mut query_bounds = None;
+    for candidate in candidates {
+        let segments = link_annotation_segments(context, candidate.link_index);
+        let Some(path_bounds) = path_bounds(&segments) else {
+            continue;
+        };
+        let width = annotation_badge_width(&candidate.spec.text, LINK_ANNOTATION_FONT_SIZE);
+        let margin = max_offset + width * 0.5 + COLLISION_PADDING;
+        let expanded = expand_screen_rect(path_bounds, margin);
+        let Some(clipped) = expanded.intersection(canvas_bounds) else {
+            continue;
+        };
+        query_bounds = Some(match query_bounds {
+            Some(existing) => union_screen_rect(existing, clipped),
+            None => clipped,
+        });
+    }
+    query_bounds
+}
+
+fn screen_bounds_to_world(
+    context: &AnnotationContext<'_>,
+    bounds: ScreenRect,
+) -> Option<WorldRect> {
+    let zoom = context.transform.camera.zoom;
+    let viewport = context.transform.viewport;
+    let center = context.transform.camera.center_world;
+    let world = WorldRect::new(
+        (bounds.min_x - viewport.logical_width * 0.5) / zoom + center.x,
+        (bounds.min_y - viewport.logical_height * 0.5) / zoom + center.y,
+        (bounds.max_x - viewport.logical_width * 0.5) / zoom + center.x,
+        (bounds.max_y - viewport.logical_height * 0.5) / zoom + center.y,
+    );
+    (world.min_x.is_finite()
+        && world.min_y.is_finite()
+        && world.max_x.is_finite()
+        && world.max_y.is_finite()
+        && !world.is_empty())
+    .then_some(world)
+}
+
+fn prepared_runs_bounds(runs: &[Vec<Point>]) -> Option<ScreenRect> {
+    let mut bounds = None;
+    for point in runs.iter().flatten() {
+        let point_bounds = ScreenRect {
+            min_x: f64::from(point.x),
+            min_y: f64::from(point.y),
+            max_x: f64::from(point.x),
+            max_y: f64::from(point.y),
+        };
+        bounds = Some(match bounds {
+            Some(existing) => union_screen_rect(existing, point_bounds),
+            None => point_bounds,
+        });
+    }
+    bounds
+}
+
+fn expand_screen_rect(rect: ScreenRect, margin: f64) -> ScreenRect {
+    ScreenRect {
+        min_x: rect.min_x - margin,
+        min_y: rect.min_y - margin,
+        max_x: rect.max_x + margin,
+        max_y: rect.max_y + margin,
+    }
+}
+
+fn union_screen_rect(left: ScreenRect, right: ScreenRect) -> ScreenRect {
+    ScreenRect {
+        min_x: left.min_x.min(right.min_x),
+        min_y: left.min_y.min(right.min_y),
+        max_x: left.max_x.max(right.max_x),
+        max_y: left.max_y.max(right.max_y),
+    }
 }
 
 fn parallel_bundles(paths: &[RenderedLinkPath]) -> Vec<((NodeIndex, NodeIndex), Vec<usize>)> {
@@ -4623,5 +4750,582 @@ mod tests {
         assert_eq!(visible_drag_report.links.len(), 1);
         assert_eq!(visible_drag_report.links[0].link_index, overlay);
         assert_eq!(visible_drag_report.links[0].text, "Peer-Link");
+    }
+
+    fn large_focus_annotation_scene(link_count: usize) -> Scene {
+        assert!(link_count >= 5);
+        let nodes = (0..40)
+            .map(|index| {
+                let layers = if index < 4 {
+                    json!(["physical", "l3"])
+                } else {
+                    json!(["physical"])
+                };
+                json!({
+                    "id": format!("n{index}"),
+                    "name": format!("N{index}"),
+                    "tier": "core",
+                    "status": "up",
+                    "layers": layers
+                })
+            })
+            .collect::<Vec<_>>();
+        let positions = (0..40)
+            .map(|index| match index {
+                0 => WorldPoint::new(120.0, 300.0),
+                1 => WorldPoint::new(680.0, 300.0),
+                2 => WorldPoint::new(400.0, 170.0),
+                3 => WorldPoint::new(400.0, 430.0),
+                _ => WorldPoint::new(3_000.0 + f64::from(index) * 20.0, 3_000.0),
+            })
+            .collect::<Vec<_>>();
+        let ports = (0..6)
+            .map(|index| {
+                json!({
+                    "id": format!("p{index}"),
+                    "node_id": format!("n{index}"),
+                    "name": format!("P{index}"),
+                    "status": "up"
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut links = vec![
+            json!({
+                "id": "a-focus",
+                "name": "Focus",
+                "layer": "physical",
+                "source_port": "p0",
+                "target_port": "p1",
+                "direction": "both",
+                "status": "up",
+                "extensions": {
+                    "cn.easytopo.datacom": {"kind": "peer_link", "plane": "overlay"}
+                }
+            }),
+            json!({
+                "id": "b-visible-peer",
+                "name": "Visible peer",
+                "layer": "physical",
+                "source_port": "p0",
+                "target_port": "p1",
+                "direction": "both",
+                "status": "up",
+                "extensions": {
+                    "cn.easytopo.datacom": {"kind": "keepalive", "plane": "overlay"}
+                }
+            }),
+            json!({
+                "id": "c-plane-hidden",
+                "name": "Plane hidden",
+                "layer": "physical",
+                "source_port": "p0",
+                "target_port": "p1",
+                "direction": "both",
+                "status": "up",
+                "extensions": {
+                    "cn.easytopo.datacom": {"kind": "keepalive", "plane": "underlay"}
+                }
+            }),
+            json!({
+                "id": "d-layer-hidden",
+                "name": "Layer hidden",
+                "layer": "l3",
+                "source_port": "p0",
+                "target_port": "p1",
+                "direction": "both",
+                "status": "up",
+                "extensions": {
+                    "cn.easytopo.datacom": {"kind": "keepalive", "plane": "overlay"}
+                }
+            }),
+            json!({
+                "id": "e-crossing",
+                "name": "Nearby crossing",
+                "layer": "physical",
+                "source_port": "p2",
+                "target_port": "p3",
+                "direction": "both",
+                "status": "up",
+                "extensions": {
+                    "cn.easytopo.datacom": {"kind": "heartbeat", "plane": "overlay"}
+                }
+            }),
+        ];
+        for index in 5..link_count {
+            links.push(json!({
+                "id": format!("filler-{index:03}"),
+                "name": format!("Filler {index}"),
+                "layer": "physical",
+                "source_port": "p4",
+                "target_port": "p5",
+                "direction": "both",
+                "status": "up",
+                "extensions": {
+                    "cn.easytopo.datacom": {"kind": "member", "plane": "overlay"}
+                }
+            }));
+        }
+        scene_from_json(
+            json!({
+                "schema_version": "1.0",
+                "network_id": "large-focus-neighbors",
+                "name": "Large focus neighbors",
+                "nodes": nodes,
+                "ports": ports,
+                "links": links
+            }),
+            &positions,
+        )
+    }
+
+    fn large_over_budget_focus_scene(link_count: usize) -> Scene {
+        let nodes = (0..40)
+            .map(|index| {
+                json!({
+                    "id": format!("n{index}"),
+                    "name": format!("N{index}"),
+                    "tier": "core",
+                    "status": "up",
+                    "layers": ["physical"]
+                })
+            })
+            .collect::<Vec<_>>();
+        let positions = (0..40)
+            .map(|index| {
+                if index == 0 {
+                    WorldPoint::new(400.0, 300.0)
+                } else {
+                    WorldPoint::new(3_000.0 + f64::from(index) * 20.0, 3_000.0)
+                }
+            })
+            .collect::<Vec<_>>();
+        let ports = (0..link_count)
+            .flat_map(|index| {
+                [
+                    json!({
+                        "id": format!("source-{index:03}"),
+                        "node_id": "n0",
+                        "name": format!("S{index}"),
+                        "status": "up"
+                    }),
+                    json!({
+                        "id": format!("target-{index:03}"),
+                        "node_id": "n0",
+                        "name": format!("T{index}"),
+                        "status": "up"
+                    }),
+                ]
+            })
+            .collect::<Vec<_>>();
+        let links = (0..link_count)
+            .map(|index| {
+                json!({
+                    "id": format!("loop-{index:03}"),
+                    "name": format!("Loop {index}"),
+                    "layer": "physical",
+                    "source_port": format!("source-{index:03}"),
+                    "target_port": format!("target-{index:03}"),
+                    "direction": "both",
+                    "status": "up",
+                    "extensions": {
+                        "cn.easytopo.datacom": {"kind": "keepalive", "plane": "overlay"}
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        scene_from_json(
+            json!({
+                "schema_version": "1.0",
+                "network_id": "large-focus-budget",
+                "name": "Large focus budget",
+                "nodes": nodes,
+                "ports": ports,
+                "links": links
+            }),
+            &positions,
+        )
+    }
+
+    fn render_large_link_focus(
+        scene: &Scene,
+        projection: &Projection,
+        selection_id: &str,
+        drag: Option<&DragOverlay>,
+        prepared: Option<&PreparedDragLinks>,
+    ) -> (
+        Vec<LinkIndex>,
+        Vec<LinkCandidate>,
+        AnnotationReport,
+        ViewTransform,
+    ) {
+        let transform = ViewTransform::from_projection(projection);
+        let width = projection.viewport().logical_width as f32;
+        let height = projection.viewport().logical_height as f32;
+        let selection = Selection::Link {
+            id: selection_id.to_owned(),
+        };
+        let hover = Hover::None;
+        let renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.0.into());
+        let mut frame = canvas::Frame::new(&renderer, Size::new(width, height));
+        let (paths, candidates) = {
+            let context = AnnotationContext {
+                frame: &mut frame,
+                scene,
+                projection,
+                transform,
+                groups: &[],
+                title_placements: &[],
+                label_placements: &[],
+                visible_nodes: &[],
+                selection: &selection,
+                hover: &hover,
+                drag,
+                prepared_drag_links: prepared,
+                incident: None,
+                simplify_gesture: false,
+                aggregate_view_active: false,
+            };
+            let candidates = link_candidates(&context, false);
+            let paths = rendered_link_paths(&context, &candidates, false)
+                .into_iter()
+                .map(|path| path.link_index)
+                .collect::<Vec<_>>();
+            (paths, candidates)
+        };
+        let report = draw_annotations_report(AnnotationContext {
+            frame: &mut frame,
+            scene,
+            projection,
+            transform,
+            groups: &[],
+            title_placements: &[],
+            label_placements: &[],
+            visible_nodes: &[],
+            selection: &selection,
+            hover: &hover,
+            drag,
+            prepared_drag_links: prepared,
+            incident: None,
+            simplify_gesture: false,
+            aggregate_view_active: false,
+        });
+        (paths, candidates, report, transform)
+    }
+
+    fn visible_link_segments(
+        scene: &Scene,
+        transform: ViewTransform,
+        link_index: LinkIndex,
+    ) -> Vec<[Point; 2]> {
+        let geometry = scene
+            .link_geometry(link_index)
+            .expect("link geometry exists");
+        clipped_logical_segments(&geometry.points, transform, 800.0, 600.0, false)
+    }
+
+    #[test]
+    fn large_graph_focus_finds_local_parallel_and_crossing_links_at_1x_and_2x() {
+        let scene = large_focus_annotation_scene(70);
+        let focus = scene.link_index("a-focus").expect("focus exists");
+        let visible_peer = scene
+            .link_index("b-visible-peer")
+            .expect("visible peer exists");
+        let plane_hidden = scene
+            .link_index("c-plane-hidden")
+            .expect("plane-hidden peer exists");
+        let layer_hidden = scene
+            .link_index("d-layer-hidden")
+            .expect("layer-hidden peer exists");
+        let crossing = scene.link_index("e-crossing").expect("crossing exists");
+        let filler = scene.link_index("filler-005").expect("far filler exists");
+        let cases = [
+            (ProjectionConfig::default(), true, true, "default"),
+            (
+                ProjectionConfig {
+                    layers: LayerMask::from_bits(LayerMask::PHYSICAL_BIT),
+                    ..ProjectionConfig::default()
+                },
+                true,
+                false,
+                "physical layer",
+            ),
+            (
+                ProjectionConfig {
+                    link_plane: Some("overlay".to_owned()),
+                    ..ProjectionConfig::default()
+                },
+                false,
+                true,
+                "overlay plane",
+            ),
+        ];
+        for (config, plane_hidden_visible, layer_hidden_visible, label) in cases {
+            let mut outputs = Vec::new();
+            for dpi_scale in [1.0, 2.0] {
+                let projection = Projection::new(
+                    &scene,
+                    Camera::new(WorldPoint::new(400.0, 300.0), 1.0).expect("camera builds"),
+                    Viewport::new(800.0, 600.0, dpi_scale).expect("viewport builds"),
+                    config.clone(),
+                    &|| false,
+                )
+                .expect("projection builds");
+                let (paths, _, report, transform) =
+                    render_large_link_focus(&scene, &projection, "a-focus", None, None);
+                assert_eq!(report.links.len(), 1, "{label} {dpi_scale}x");
+                let annotation = &report.links[0];
+                assert_eq!(annotation.text, "Peer-Link");
+                let leader = annotation
+                    .leader
+                    .unwrap_or_else(|| panic!("{label} {dpi_scale}x needs a parallel leader"));
+                for (link_index, expected, link_label) in [
+                    (focus, true, "focus"),
+                    (visible_peer, true, "visible peer"),
+                    (plane_hidden, plane_hidden_visible, "plane-hidden peer"),
+                    (layer_hidden, layer_hidden_visible, "layer-hidden peer"),
+                    (crossing, true, "crossing"),
+                    (filler, false, "far filler"),
+                ] {
+                    assert_eq!(
+                        paths.contains(&link_index),
+                        expected,
+                        "{label} {dpi_scale}x {link_label} query membership: {paths:?}"
+                    );
+                    if expected && link_index != focus {
+                        let segments = visible_link_segments(&scene, transform, link_index);
+                        assert!(
+                            !segments.iter().any(|segment| segment_intersects_rect(
+                                *segment,
+                                annotation.rect,
+                                0.0
+                            )),
+                            "{label} {dpi_scale}x badge intersects {link_label}: {annotation:?}"
+                        );
+                    }
+                }
+                let crossing_segments = visible_link_segments(&scene, transform, crossing);
+                assert!(
+                    crossing_segments
+                        .iter()
+                        .all(|segment| segment_distance(leader, *segment) > COLLISION_PADDING),
+                    "{label} {dpi_scale}x leader crosses the unrelated link: {leader:?}"
+                );
+                outputs.push((paths, report.links));
+            }
+            assert_eq!(outputs[0], outputs[1], "{label} changed at 2x DPI");
+        }
+    }
+
+    #[test]
+    fn large_graph_focus_tracks_prepared_drag_and_static_grid_neighbors() {
+        let scene = large_focus_annotation_scene(70);
+        let focus = scene.link_index("a-focus").expect("focus exists");
+        let visible_peer = scene
+            .link_index("b-visible-peer")
+            .expect("visible peer exists");
+        let plane_hidden = scene
+            .link_index("c-plane-hidden")
+            .expect("plane-hidden peer exists");
+        let layer_hidden = scene
+            .link_index("d-layer-hidden")
+            .expect("layer-hidden peer exists");
+        let crossing = scene.link_index("e-crossing").expect("crossing exists");
+        let drag = DragOverlay {
+            group_id: None,
+            moving_nodes: vec![0, 1],
+            moving_links: vec![focus, visible_peer, plane_hidden, layer_hidden],
+            delta_world: WorldPoint::new(150.0, 220.0),
+        };
+        let projection = Projection::new(
+            &scene,
+            Camera::new(WorldPoint::new(400.0, 300.0), 1.0).expect("camera builds"),
+            Viewport::new(800.0, 600.0, 1.0).expect("viewport builds"),
+            ProjectionConfig {
+                layers: LayerMask::from_bits(LayerMask::PHYSICAL_BIT),
+                link_plane: Some("overlay".to_owned()),
+                drag_excluded_nodes: vec!["n0".to_owned(), "n1".to_owned()],
+                ..ProjectionConfig::default()
+            },
+            &|| false,
+        )
+        .expect("projection builds");
+        let transform = ViewTransform::from_projection(&projection);
+        let prepared =
+            super::super::prepare_drag_links(&scene, &projection, transform, &drag, 800.0, 600.0);
+        assert!(prepared.runs_for(focus).is_some());
+        assert!(prepared.runs_for(visible_peer).is_some());
+        assert!(prepared.runs_for(plane_hidden).is_none());
+        assert!(prepared.runs_for(layer_hidden).is_none());
+
+        let (paths, _, report, _) =
+            render_large_link_focus(&scene, &projection, "a-focus", Some(&drag), Some(&prepared));
+        assert!(paths.contains(&focus), "focus path: {paths:?}");
+        assert!(paths.contains(&visible_peer), "prepared peer: {paths:?}");
+        assert!(paths.contains(&crossing), "static grid neighbor: {paths:?}");
+        assert!(!paths.contains(&plane_hidden));
+        assert!(!paths.contains(&layer_hidden));
+        assert_eq!(report.links.len(), 1);
+        let annotation = &report.links[0];
+        let leader = annotation
+            .leader
+            .expect("moved parallel pair still needs an offset label leader");
+        let anchor_segment = [annotation.anchor, annotation.anchor];
+        let moved_segments =
+            segments_from_runs(prepared.runs_for(focus).expect("moved focus runs"));
+        assert!(moved_segments
+            .iter()
+            .any(|segment| segment_distance(anchor_segment, *segment) <= 0.01));
+        let original_segments = visible_link_segments(&scene, transform, focus);
+        assert!(original_segments
+            .iter()
+            .all(|segment| segment_distance(anchor_segment, *segment) > 1.0));
+        let moved_peer_segments =
+            segments_from_runs(prepared.runs_for(visible_peer).expect("moved peer runs"));
+        assert!(moved_peer_segments
+            .iter()
+            .all(|segment| !segment_intersects_rect(*segment, annotation.rect, 0.0)));
+        assert!(visible_link_segments(&scene, transform, crossing)
+            .iter()
+            .all(|segment| !segment_intersects_rect(*segment, annotation.rect, 0.0)));
+        assert_eq!(leader[0], annotation.anchor);
+    }
+
+    #[test]
+    fn large_graph_focus_over_budget_hides_labels_and_keeps_selection() {
+        let scene = large_over_budget_focus_scene(160);
+        let focus_id = "loop-080";
+        let focus = scene.link_index(focus_id).expect("focus loop exists");
+        let query = WorldRect::new(250.0, 150.0, 550.0, 450.0);
+        assert!(
+            scene
+                .links_in_world_rect_bounded(query, LARGE_GRAPH_LINK_NEIGHBOR_BUDGET)
+                .is_none(),
+            "fixture must exceed the bounded neighbor query"
+        );
+        let mut outputs = Vec::new();
+        for dpi_scale in [1.0, 2.0] {
+            let projection = Projection::new(
+                &scene,
+                Camera::new(WorldPoint::new(400.0, 300.0), 1.0).expect("camera builds"),
+                Viewport::new(800.0, 600.0, dpi_scale).expect("viewport builds"),
+                ProjectionConfig::default(),
+                &|| false,
+            )
+            .expect("projection builds");
+            let (paths, candidates, report, _) =
+                render_large_link_focus(&scene, &projection, focus_id, None, None);
+            assert_eq!(candidates.len(), 1);
+            assert_eq!(candidates[0].link_index, focus);
+            assert!(candidates[0].selected, "selection focus must remain active");
+            assert!(
+                paths.is_empty(),
+                "over-budget paths must not infer clean geometry"
+            );
+            assert!(
+                report.links.is_empty(),
+                "over-budget labels must degrade away"
+            );
+            outputs.push((paths, candidates.len(), report.links));
+        }
+        assert_eq!(
+            outputs[0], outputs[1],
+            "over-budget focus changed at 2x DPI"
+        );
+    }
+
+    #[test]
+    fn offset_single_link_label_keeps_a_leader_to_its_path() {
+        let scene = scene_from_json(
+            json!({
+                "schema_version": "1.0",
+                "network_id": "single-link-offset",
+                "name": "Single link offset",
+                "nodes": [
+                    {
+                        "id": "n0",
+                        "name": "N0",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical"]
+                    },
+                    {
+                        "id": "n1",
+                        "name": "N1",
+                        "tier": "core",
+                        "status": "up",
+                        "layers": ["physical"]
+                    }
+                ],
+                "ports": [
+                    {"id": "p0", "node_id": "n0", "name": "P0", "status": "up"},
+                    {"id": "p1", "node_id": "n1", "name": "P1", "status": "up"}
+                ],
+                "links": [{
+                    "id": "regular",
+                    "name": "Regular",
+                    "layer": "physical",
+                    "source_port": "p0",
+                    "target_port": "p1",
+                    "direction": "both",
+                    "status": "up",
+                    "extensions": {
+                        "cn.easytopo.datacom": {
+                            "kind": "keepalive",
+                            "plane": "overlay"
+                        }
+                    }
+                }]
+            }),
+            &[WorldPoint::new(200.0, 300.0), WorldPoint::new(600.0, 300.0)],
+        );
+        let projection = Projection::new(
+            &scene,
+            Camera::new(WorldPoint::new(400.0, 300.0), 1.0).expect("camera builds"),
+            Viewport::new(800.0, 600.0, 1.0).expect("viewport builds"),
+            ProjectionConfig::default(),
+            &|| false,
+        )
+        .expect("projection builds");
+        let transform = ViewTransform::from_projection(&projection);
+        let label_placement = NodeLabelPlacement {
+            node_index: 0,
+            rect: ScreenRect {
+                min_x: 100.0,
+                min_y: 292.0,
+                max_x: 700.0,
+                max_y: 298.0,
+            },
+        };
+        let label_placements = [label_placement];
+        let selection = Selection::Link {
+            id: "regular".to_owned(),
+        };
+        let hover = Hover::None;
+        let renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.0.into());
+        let mut frame = canvas::Frame::new(&renderer, Size::new(800.0, 600.0));
+        let report = draw_annotations_report(AnnotationContext {
+            frame: &mut frame,
+            scene: &scene,
+            projection: &projection,
+            transform,
+            groups: &[],
+            title_placements: &[],
+            label_placements: &label_placements,
+            visible_nodes: &[],
+            selection: &selection,
+            hover: &hover,
+            drag: None,
+            prepared_drag_links: None,
+            incident: None,
+            simplify_gesture: false,
+            aggregate_view_active: false,
+        });
+        assert_eq!(report.links.len(), 1);
+        let annotation = &report.links[0];
+        let leader = annotation
+            .leader
+            .expect("an offset single-link label must keep a leader");
+        assert_eq!(leader[0], annotation.anchor);
+        assert!(!annotation.rect.contains(annotation.anchor));
     }
 }

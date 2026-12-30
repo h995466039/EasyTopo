@@ -59,6 +59,10 @@ impl PreparedDragLinks {
             .map(|index| self.links[index].endpoints)
     }
 
+    pub(super) fn link_indices(&self) -> impl Iterator<Item = LinkIndex> + '_ {
+        self.links.iter().map(|link| link.link_index)
+    }
+
     fn in_draw_order(&self) -> impl Iterator<Item = &PreparedDragLink> + '_ {
         self.draw_order.iter().map(|&index| &self.links[index])
     }
