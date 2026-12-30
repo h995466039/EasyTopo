@@ -3625,8 +3625,7 @@ fn aggregate_details(state: &AppState, member_ids: &[String]) -> Element<'static
             format!("{} 台网元", member_ids.len()),
             None,
         ),
-        aggregate_zoom_action(),
-        selection_bulk_actions(),
+        aggregate_actions(),
         ui::hairline(),
         text("当前缩放下多个网元被聚合显示；可单击“放大查看”或双击聚合点放大到成员边界。")
             .size(12)
@@ -3654,22 +3653,33 @@ fn aggregate_details(state: &AppState, member_ids: &[String]) -> Element<'static
     Column::with_children(children).spacing(7).into()
 }
 
-fn aggregate_zoom_action() -> Element<'static, Message> {
-    button(
-        row![
-            ui::icon(Icon::Maximize2, 14.0, Color::WHITE),
-            text("放大查看")
-                .size(13)
-                .font(ui::semibold_font())
-                .color(Color::WHITE),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center),
-    )
-    .on_press(Message::ZoomAggregate)
-    .style(ui::primary_button_style)
-    .padding([7, 10])
-    .width(Length::Fill)
+fn aggregate_actions() -> Element<'static, Message> {
+    row![
+        button(
+            row![
+                ui::icon(Icon::Maximize2, 13.0, Color::WHITE),
+                text("放大查看").size(12).color(Color::WHITE),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::FitSelection)
+        .style(ui::primary_button_style)
+        .padding([6, 10]),
+        button(
+            row![
+                ui::icon(Icon::Route, 13.0, ui::TEXT_SECONDARY),
+                text("查看关系").size(12).color(ui::TEXT),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::SelectRightTab(RightTab::Relations))
+        .style(ui::secondary_toolbar_button_style)
+        .padding([6, 8]),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
     .into()
 }
 
@@ -4046,7 +4056,7 @@ mod tests {
     use crate::analysis::{FocusTarget, GroupTreeEntry, NetworkSummary, ViewMode};
     use crate::app::search_shortcuts::PointerRegion;
     use crate::app::{
-        boot, update, AppState, DrawerSide, Message, PanelPage, RevealReturnKind, SceneOrigin,
+        boot, update, AppState, DrawerSide, Message, PanelPage, SceneOrigin, TemporaryReturnKind,
         BOTTOM_BAR_HEIGHT, LEFT_PANEL_WIDTH, TOP_BAR_HEIGHT,
     };
     use crate::canvas::Selection;
@@ -5486,8 +5496,8 @@ mod tests {
         state.set_view(ViewMode::Physical);
         state.set_link_plane(Some("overlay".to_owned()));
         state.workbench.legend_expanded = true;
-        let aggregate_return = state.capture_reveal_return(RevealReturnKind::AggregateDrill);
-        state.aggregate_drill_returns.push_back(aggregate_return);
+        let aggregate_return = state.capture_reveal_return(TemporaryReturnKind::AggregateDrill);
+        state.push_temporary_return(aggregate_return);
 
         let (legend, zoom, entry, tools, return_banner, hint) = {
             let mut workspace = super::canvas_workspace(&state);

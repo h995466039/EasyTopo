@@ -549,6 +549,9 @@ impl AppState {
     }
 
     pub(super) fn fit_selection(&mut self) -> bool {
+        if matches!(self.selection, Selection::Aggregate { .. }) {
+            return self.zoom_selected_aggregate();
+        }
         let Some(camera) = self.selection_fit_camera() else {
             return false;
         };

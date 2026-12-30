@@ -13,8 +13,8 @@ use crate::icons::Icon;
 use crate::ui;
 
 use super::super::{
-    selection, AppState, Message, NavigationCategory, RevealReturnKind, RightTab,
-    TemporaryReturnKind, WorkbenchNotice,
+    selection, AppState, Message, NavigationCategory, RightTab, TemporaryReturnKind,
+    WorkbenchNotice,
 };
 use super::{page_bounds, pager_row, WorkbenchState, NAVIGATION_PAGE_SIZE};
 
@@ -147,9 +147,9 @@ impl AppState {
             return;
         }
 
-        let previous = self.capture_reveal_return(RevealReturnKind::Navigation);
-        self.incident_hop_return = None;
-        self.reveal_return = Some(previous);
+        let previous = self.capture_reveal_return(TemporaryReturnKind::Navigation);
+        self.clear_incident_hop_returns();
+        self.push_temporary_return(previous);
         self.zoom_preview = None;
         let _ = self.discard_pointer_interaction();
         if hidden_in_current_layers {
@@ -584,8 +584,8 @@ mod tests {
     };
     use crate::app::selection::{selection_bounds, selection_node_ids};
     use crate::app::{
-        boot, update, AppState, DrawerSide, Message, NavigationCategory, PanelPage,
-        RevealReturnKind, RightTab, SceneOrigin,
+        boot, update, AppState, DrawerSide, Message, NavigationCategory, PanelPage, RightTab,
+        SceneOrigin, TemporaryReturnKind,
     };
     use crate::canvas::Selection;
     use crate::cli::CliOptions;
@@ -945,9 +945,10 @@ mod tests {
         assert_eq!(state.scene.as_ref().unwrap().positions(), before_positions);
         assert!(!state.modified);
         assert!(!state.geometry_history.can_undo());
+        assert_eq!(state.temporary_returns.len(), 1);
         assert_eq!(
-            state.reveal_return.as_ref().unwrap().kind,
-            RevealReturnKind::Navigation
+            state.temporary_return_kind(),
+            Some(TemporaryReturnKind::Navigation)
         );
         let expected_camera = Camera::fit_all(
             selection_bounds(state.scene.as_ref().unwrap(), &state.selection).unwrap(),
@@ -1056,7 +1057,7 @@ mod tests {
         assert_eq!(state.workbench.page(PanelPage::RelationDirect), 0);
         assert_eq!(state.workbench.page(PanelPage::IncidentLinks), 0);
         assert_eq!(state.workbench.plane_page(7), 0);
-        assert!(state.reveal_return.is_none());
+        assert!(state.temporary_returns.is_empty());
         assert!(state.workbench.navigation_has_semantics());
     }
 
@@ -1078,16 +1079,19 @@ mod tests {
             &mut state,
             Message::LocateIncidentLink("br-l3-ar1-fw1".to_owned()),
         );
-        assert!(state.incident_hop_return.is_some());
+        assert_eq!(
+            state.temporary_return_kind(),
+            Some(TemporaryReturnKind::IncidentHop)
+        );
 
         let _ = update(&mut state, Message::SelectNavigationBucket(5));
-        assert!(state.incident_hop_return.is_none());
+        assert_eq!(state.temporary_returns.len(), 1);
         assert_eq!(
-            state.reveal_return.as_ref().unwrap().kind,
-            RevealReturnKind::Navigation
+            state.temporary_return_kind(),
+            Some(TemporaryReturnKind::Navigation)
         );
         let _ = update(&mut state, Message::ReturnFromLocate);
-        assert!(state.reveal_return.is_none());
+        assert!(state.temporary_returns.is_empty());
         assert_eq!(state.right_tab, RightTab::Details);
     }
 
@@ -1245,9 +1249,10 @@ mod tests {
         assert_eq!(selected_ids(&state), HashSet::from(["n06".to_owned()]));
         assert_eq!(state.view_mode, ViewMode::Comprehensive);
         assert_eq!(state.link_plane, None);
+        assert_eq!(state.temporary_returns.len(), 1);
         assert_eq!(
-            state.reveal_return.as_ref().unwrap().kind,
-            RevealReturnKind::Navigation
+            state.temporary_return_kind(),
+            Some(TemporaryReturnKind::Navigation)
         );
 
         let _ = state.handle_escape();
@@ -1272,7 +1277,7 @@ mod tests {
 
         let _ = state.handle_escape();
         assert_eq!(state.selection, Selection::None);
-        assert!(state.reveal_return.is_none());
+        assert!(state.temporary_returns.is_empty());
         assert_eq!(state.view_mode, ViewMode::L3);
         assert_eq!(state.layers, saved_layers);
         assert_eq!(state.link_plane.as_deref(), Some("control"));

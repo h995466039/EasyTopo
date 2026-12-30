@@ -503,8 +503,7 @@ impl AppState {
         self.hover = crate::canvas::Hover::None;
         self.scene = Some(Arc::new(scene));
         self.layout_mode = mode;
-        self.reveal_return = None;
-        self.clear_aggregate_drill_returns();
+        self.clear_temporary_returns();
         if let Some(snapshot) = before_snapshot {
             self.record_geometry_snapshot(snapshot);
         }
@@ -877,7 +876,7 @@ mod tests {
     use crate::app::selection::selection_node_ids;
     use crate::app::{
         boot, update, AlignmentAction, AppState, DragState, Message, NavigationCategory,
-        NoticeTone, RevealReturnKind, RightTab, SceneOrigin,
+        NoticeTone, RightTab, SceneOrigin, TemporaryReturnKind,
     };
     use crate::canvas::Selection;
     use crate::cli::CliOptions;
@@ -1054,7 +1053,7 @@ mod tests {
         labels_ptr: Option<usize>,
         camera: Option<Camera>,
         selection: Selection,
-        reveal_kind: Option<RevealReturnKind>,
+        reveal_kind: Option<TemporaryReturnKind>,
         reveal_category: Option<NavigationCategory>,
         reveal_right_tab: Option<RightTab>,
         view_mode: ViewMode,
@@ -1079,12 +1078,15 @@ mod tests {
                 .map(|labels| Arc::as_ptr(labels) as usize),
             camera: state.camera,
             selection: state.selection.clone(),
-            reveal_kind: state.reveal_return.as_ref().map(|value| value.kind),
+            reveal_kind: state.temporary_returns.back().map(|previous| previous.kind),
             reveal_category: state
-                .reveal_return
-                .as_ref()
-                .map(|value| value.navigation_category),
-            reveal_right_tab: state.reveal_return.as_ref().map(|value| value.right_tab),
+                .temporary_returns
+                .back()
+                .map(|previous| previous.navigation_category),
+            reveal_right_tab: state
+                .temporary_returns
+                .back()
+                .map(|previous| previous.right_tab),
             view_mode: state.view_mode,
             undo_len: state.geometry_history.undo_len(),
             can_redo: state.geometry_history.can_redo(),
@@ -1178,7 +1180,7 @@ mod tests {
             .set_navigation_category(NavigationCategory::Redundancy);
         let _ = update(&mut state, Message::SelectNavigationBucket(0));
         let before = preserve_layout_state(&state);
-        assert_eq!(before.reveal_kind, Some(RevealReturnKind::Navigation));
+        assert_eq!(before.reveal_kind, Some(TemporaryReturnKind::Navigation));
 
         let _ = update(&mut state, Message::SetLayout(LayoutMode::Auto));
 

@@ -190,10 +190,7 @@ fn boot(options: CliOptions) -> (AppState, Task<Message>) {
         save_request_seq: 0,
         save_in_flight: None,
         notice: None,
-        reveal_return: None,
-        incident_hop_return: None,
-        aggregate_drill_returns: VecDeque::new(),
-        return_sequence: 0,
+        temporary_returns: VecDeque::new(),
         aggregate_click_tracker: drill::AggregateClickTracker::default(),
         workbench: workbench::WorkbenchState::default(),
         pointer: None,
@@ -427,8 +424,7 @@ fn search_focused_message(
 
 #[derive(Clone)]
 struct RevealReturn {
-    kind: RevealReturnKind,
-    order: u64,
+    kind: TemporaryReturnKind,
     right_tab: RightTab,
     view_mode: ViewMode,
     layers: LayerMask,
@@ -447,19 +443,14 @@ struct RevealReturn {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RevealReturnKind {
-    Locate,
-    Navigation,
-    AggregateDrill,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TemporaryReturnKind {
     AggregateDrill,
     IncidentHop,
     Locate,
     Navigation,
 }
+
+pub(super) const MAX_TEMPORARY_RETURNS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PanelPage {
@@ -619,10 +610,7 @@ struct AppState {
     save_request_seq: u64,
     save_in_flight: Option<SaveIdentity>,
     notice: Option<WorkbenchNotice>,
-    reveal_return: Option<RevealReturn>,
-    incident_hop_return: Option<RevealReturn>,
-    aggregate_drill_returns: VecDeque<RevealReturn>,
-    return_sequence: u64,
+    temporary_returns: VecDeque<RevealReturn>,
     aggregate_click_tracker: drill::AggregateClickTracker,
     workbench: workbench::WorkbenchState,
     pointer: Option<LogicalPoint>,
@@ -813,7 +801,6 @@ pub enum Message {
     },
     FitAll,
     FitSelection,
-    ZoomAggregate,
     FitIncident,
     Zoom100,
     ZoomIn,
@@ -1034,7 +1021,7 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
             result,
         } => state.handle_loaded(request_seq, *result),
         Message::LayoutReady { request_id, result } => {
-            state.incident_hop_return = None;
+            state.clear_incident_hop_returns();
             state.handle_layout_ready(request_id, *result);
             Task::none()
         }
@@ -1110,10 +1097,6 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
             state.fit_selection_or_all();
             Task::none()
         }
-        Message::ZoomAggregate => {
-            state.zoom_selected_aggregate();
-            Task::none()
-        }
         Message::FitIncident => {
             let _ = state.fit_incident_scope();
             Task::none()
@@ -1165,28 +1148,28 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::SetLayout(layout) => {
             state.workbench.close_filter_panel();
-            state.incident_hop_return = None;
+            state.clear_incident_hop_returns();
             state.set_layout(layout)
         }
         Message::RearrangeSolution => {
             state.workbench.close_filter_panel();
-            state.incident_hop_return = None;
+            state.clear_incident_hop_returns();
             state.rearrange_solution_layout()
         }
         Message::AlignSelection(action) => {
-            state.incident_hop_return = None;
+            state.clear_incident_hop_returns();
             state.clear_aggregate_drill_returns();
             state.align_selection(action);
             Task::none()
         }
         Message::UndoGeometry => {
-            state.incident_hop_return = None;
+            state.clear_incident_hop_returns();
             state.clear_aggregate_drill_returns();
             state.undo_geometry();
             Task::none()
         }
         Message::RedoGeometry => {
-            state.incident_hop_return = None;
+            state.clear_incident_hop_returns();
             state.clear_aggregate_drill_returns();
             state.redo_geometry();
             Task::none()
@@ -1222,7 +1205,7 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::ReturnFromLocate => state.return_from_locate(),
         Message::SelectRightTab(tab) => {
-            state.incident_hop_return = None;
+            state.clear_incident_hop_returns();
             state.right_tab = tab;
             Task::none()
         }
@@ -1755,9 +1738,7 @@ impl AppState {
         self.right_tab = RightTab::Details;
         self.incident = None;
         self.geometry_history.clear();
-        self.reveal_return = None;
-        self.incident_hop_return = None;
-        self.clear_aggregate_drill_returns();
+        self.clear_temporary_returns();
         self.cancel_aggregate_click();
         self.modified = false;
         self.pending_replacement = None;
@@ -2879,6 +2860,7 @@ impl AppState {
                 self.handle_pointer_move(LogicalPoint::new(x, y));
             }
             CanvasEvent::PointerLeft => {
+                self.cancel_aggregate_click();
                 if self.drag.is_none()
                     && self.drag_candidate.is_none()
                     && self.marquee.is_none()
@@ -3713,7 +3695,6 @@ impl AppState {
     }
 
     fn reconcile_incident_with_filters(&mut self) {
-        self.incident_hop_return = None;
         if self
             .incident
             .as_ref()
@@ -3758,7 +3739,7 @@ impl AppState {
     }
 
     fn set_incident_source(&mut self, source: IncidentSource) {
-        self.incident_hop_return = None;
+        self.clear_incident_hop_returns();
         if !self.incident_source_visible(&source) {
             self.right_tab = RightTab::Incident;
             return;
@@ -3828,7 +3809,7 @@ impl AppState {
 
     fn set_incident_radius(&mut self, radius: u8) {
         let radius = radius.clamp(1, 8);
-        self.incident_hop_return = None;
+        self.clear_incident_hop_returns();
         if let Some(incident) = self.incident.as_mut() {
             if incident.radius == radius {
                 return;
@@ -3842,7 +3823,7 @@ impl AppState {
     }
 
     fn set_incident_direction(&mut self, direction: IncidentDirection) {
-        self.incident_hop_return = None;
+        self.clear_incident_hop_returns();
         if let Some(incident) = self.incident.as_mut() {
             if incident.direction == direction {
                 return;
@@ -3856,7 +3837,7 @@ impl AppState {
     }
 
     fn clear_incident(&mut self) {
-        self.incident_hop_return = None;
+        self.clear_incident_hop_returns();
         if self.incident.take().is_some() {
             self.workbench.reset_incident_pages();
             self.bump_revision();
@@ -3953,7 +3934,7 @@ impl AppState {
         preserve_incident_hop_return: bool,
     ) -> Task<Message> {
         if !preserve_incident_hop_return {
-            self.incident_hop_return = None;
+            self.clear_incident_hop_returns();
         }
         let Some(scene) = self.scene.clone() else {
             return Task::none();
@@ -4034,9 +4015,9 @@ impl AppState {
         let group_tree_reveal = group_reveal_id
             .as_deref()
             .is_some_and(|id| self.group_tree_reveal_requires_return(id));
-        if (hidden_by_filter || group_tree_reveal) && self.reveal_return.is_none() {
-            let previous = self.capture_reveal_return(RevealReturnKind::Locate);
-            self.reveal_return = Some(previous);
+        if (hidden_by_filter || group_tree_reveal) && !preserve_incident_hop_return {
+            let previous = self.capture_reveal_return(TemporaryReturnKind::Locate);
+            self.push_temporary_return(previous);
         }
         // Keep the preview camera for either the target projection or the return
         // snapshot, and leave the preview without rebuilding its obsolete projection.
@@ -4100,11 +4081,9 @@ impl AppState {
         reveal_task
     }
 
-    fn capture_reveal_return(&mut self, kind: RevealReturnKind) -> RevealReturn {
-        self.return_sequence = self.return_sequence.wrapping_add(1);
+    fn capture_reveal_return(&self, kind: TemporaryReturnKind) -> RevealReturn {
         RevealReturn {
             kind,
-            order: self.return_sequence,
             right_tab: self.right_tab,
             view_mode: self.view_mode,
             layers: self.layers,
@@ -4123,6 +4102,27 @@ impl AppState {
         }
     }
 
+    fn push_temporary_return(&mut self, previous: RevealReturn) {
+        if self.temporary_returns.len() >= MAX_TEMPORARY_RETURNS {
+            self.temporary_returns.pop_front();
+        }
+        self.temporary_returns.push_back(previous);
+    }
+
+    pub(super) fn clear_temporary_returns(&mut self) {
+        self.temporary_returns.clear();
+    }
+
+    pub(super) fn clear_incident_hop_returns(&mut self) {
+        self.temporary_returns
+            .retain(|previous| previous.kind != TemporaryReturnKind::IncidentHop);
+    }
+
+    pub(super) fn clear_aggregate_drill_returns(&mut self) {
+        self.temporary_returns
+            .retain(|previous| previous.kind != TemporaryReturnKind::AggregateDrill);
+    }
+
     fn locate_incident_link(&mut self, link_id: &str) -> Task<Message> {
         if self.incident.is_none() {
             return Task::none();
@@ -4133,9 +4133,13 @@ impl AppState {
         if !available {
             return Task::none();
         }
-        if self.incident_hop_return.is_none() {
-            let previous = self.capture_reveal_return(RevealReturnKind::Locate);
-            self.incident_hop_return = Some(previous);
+        if !self
+            .temporary_returns
+            .iter()
+            .any(|previous| previous.kind == TemporaryReturnKind::IncidentHop)
+        {
+            let previous = self.capture_reveal_return(TemporaryReturnKind::IncidentHop);
+            self.push_temporary_return(previous);
         }
         let task =
             self.locate_focus_target_with_return(&FocusTarget::Link(link_id.to_owned()), true);
@@ -4209,27 +4213,7 @@ impl AppState {
     }
 
     pub(super) fn temporary_return_kind(&self) -> Option<TemporaryReturnKind> {
-        let aggregate_drill = self
-            .aggregate_drill_returns
-            .back()
-            .map(|previous| (previous.order, TemporaryReturnKind::AggregateDrill));
-        let incident_hop = self
-            .incident_hop_return
-            .as_ref()
-            .map(|previous| (previous.order, TemporaryReturnKind::IncidentHop));
-        let reveal = self.reveal_return.as_ref().and_then(|previous| {
-            let kind = match previous.kind {
-                RevealReturnKind::Locate => TemporaryReturnKind::Locate,
-                RevealReturnKind::Navigation => TemporaryReturnKind::Navigation,
-                RevealReturnKind::AggregateDrill => return None,
-            };
-            Some((previous.order, kind))
-        });
-        [aggregate_drill, incident_hop, reveal]
-            .into_iter()
-            .flatten()
-            .max_by_key(|(order, _)| *order)
-            .map(|(_, kind)| kind)
+        self.temporary_returns.back().map(|previous| previous.kind)
     }
 
     pub(super) fn has_temporary_return(&self) -> bool {
@@ -4237,56 +4221,27 @@ impl AppState {
     }
 
     fn return_from_locate(&mut self) -> Task<Message> {
-        let Some(kind) = self.temporary_return_kind() else {
+        let Some(previous) = self.temporary_returns.pop_back() else {
             return Task::none();
         };
-        match kind {
-            TemporaryReturnKind::AggregateDrill => {
-                if let Some(task) = self.return_to_aggregate_detail() {
-                    task
-                } else {
-                    Task::none()
-                }
-            }
-            TemporaryReturnKind::IncidentHop => {
-                let Some(previous) = self.incident_hop_return.take() else {
-                    return Task::none();
-                };
-                let task = self.restore_reveal_return(previous);
-                self.notice = Some(WorkbenchNotice {
-                    text: "已返回事故邻接依据".to_owned(),
-                    tone: NoticeTone::Neutral,
-                });
-                task
-            }
-            TemporaryReturnKind::Locate | TemporaryReturnKind::Navigation => {
-                let Some(previous) = self.reveal_return.take() else {
-                    return Task::none();
-                };
-                let kind = previous.kind;
-                let task = self.restore_reveal_return(previous);
-                let (text, tone) = match kind {
-                    RevealReturnKind::Locate => {
-                        ("已返回定位前的视图与分组树".to_owned(), NoticeTone::Neutral)
-                    }
-                    RevealReturnKind::Navigation => (
-                        "已返回网元导航并恢复之前视图与镜头".to_owned(),
-                        NoticeTone::Neutral,
-                    ),
-                    RevealReturnKind::AggregateDrill => {
-                        unreachable!("aggregate drill returns use their stack")
-                    }
-                };
-                self.notice = Some(WorkbenchNotice { text, tone });
-                task
-            }
-        }
+        let kind = previous.kind;
+        let task = self.restore_reveal_return(previous);
+        let text = match kind {
+            TemporaryReturnKind::AggregateDrill => "已返回聚合详情与放大前镜头",
+            TemporaryReturnKind::IncidentHop => "已返回事故邻接依据",
+            TemporaryReturnKind::Locate => "已返回定位前的视图与分组树",
+            TemporaryReturnKind::Navigation => "已返回网元导航并恢复之前视图与镜头",
+        };
+        self.notice = Some(WorkbenchNotice {
+            text: text.to_owned(),
+            tone: NoticeTone::Neutral,
+        });
+        task
     }
 
     fn restore_reveal_return(&mut self, previous: RevealReturn) -> Task<Message> {
         let RevealReturn {
-            kind,
-            order: _,
+            kind: _,
             right_tab,
             view_mode,
             layers,
@@ -4303,9 +4258,6 @@ impl AppState {
             right_panel_open,
             drawer,
         } = previous;
-        let preserved_incident_hop = (kind == RevealReturnKind::AggregateDrill)
-            .then(|| self.incident_hop_return.clone())
-            .flatten();
         self.zoom_preview = None;
         let _ = self.discard_pointer_interaction();
         self.right_tab = right_tab;
@@ -4328,9 +4280,6 @@ impl AppState {
         self.hover = Hover::None;
         self.tile_pool.cancel_all();
         self.reconcile_incident_with_filters();
-        if kind == RevealReturnKind::AggregateDrill {
-            self.incident_hop_return = preserved_incident_hop;
-        }
         self.view_generation = self.view_generation.wrapping_add(1).max(1);
         if self.scene.is_some() && self.canvas_logical_size.is_some() {
             self.rebuild_projection(self.base_projection_config(), None);
@@ -4578,9 +4527,7 @@ impl AppState {
         self.incident = None;
         self.scene_origin = None;
         self.geometry_history.clear();
-        self.reveal_return = None;
-        self.incident_hop_return = None;
-        self.clear_aggregate_drill_returns();
+        self.clear_temporary_returns();
         self.cancel_aggregate_click();
         self.modified = false;
         self.notice = None;
@@ -4850,9 +4797,7 @@ impl AppState {
         self.layout_mode = LayoutMode::Auto;
         self.right_tab = RightTab::Details;
         self.incident = None;
-        self.reveal_return = None;
-        self.incident_hop_return = None;
-        self.clear_aggregate_drill_returns();
+        self.clear_temporary_returns();
         self.cancel_aggregate_click();
         self.layers = self.view_mode.layer_mask();
         self.link_plane = None;
@@ -5505,9 +5450,7 @@ impl AppState {
         self.pending_replacement = None;
         self.save_in_flight = None;
         self.notice = None;
-        self.reveal_return = None;
-        self.incident_hop_return = None;
-        self.clear_aggregate_drill_returns();
+        self.clear_temporary_returns();
         self.cancel_aggregate_click();
         self.workbench.reset_scene();
         self.bump_revision();
@@ -5905,7 +5848,8 @@ mod tests {
         boot, polyline_midpoint, refreshed_aggregate_selection, search_focused_message, update,
         window_title, workbench::CanvasTool, AppState, DragCandidate, DragState, DrawerSide,
         LoadRequest, Message, NavigationCategory, NoticeTone, PanelPage, PendingDestination,
-        PendingReplacement, RightTab, SceneOrigin, UiError, VisibleTileKeys, WorkbenchNotice,
+        PendingReplacement, RightTab, SceneOrigin, TemporaryReturnKind, UiError, VisibleTileKeys,
+        WorkbenchNotice,
     };
     use crate::analysis::{
         FocusTarget, GroupTreeEntry, IncidentDirection, IncidentSource, LayoutMode, ViewMode,
@@ -6018,8 +5962,11 @@ mod tests {
         );
         assert_eq!(state.right_tab, RightTab::Details);
         assert_ne!(state.camera, camera_before);
-        assert!(state.incident_hop_return.is_some());
-        assert!(state.reveal_return.is_none());
+        assert_eq!(state.temporary_returns.len(), 1);
+        assert_eq!(
+            state.temporary_return_kind(),
+            Some(TemporaryReturnKind::IncidentHop)
+        );
 
         let _ = state.handle_escape();
         assert_eq!(state.selection, selection_before);
@@ -6043,8 +5990,7 @@ mod tests {
                 .copied()
                 .unwrap_or_default()
         );
-        assert!(state.incident_hop_return.is_none());
-        assert!(state.reveal_return.is_none());
+        assert!(state.temporary_returns.is_empty());
         assert_eq!(state.incident.as_ref().unwrap().radius, 1);
 
         let pointer = node_logical_point(&state, "ag-01");
@@ -6094,7 +6040,11 @@ mod tests {
             &mut state,
             Message::Locate(FocusTarget::Node("as-01".to_owned())),
         );
-        let existing = state.reveal_return.as_ref().unwrap();
+        let existing = state
+            .temporary_returns
+            .back()
+            .expect("cross-layer locate should retain a return snapshot");
+        let existing_kind = existing.kind;
         let existing_camera = existing.camera;
         let existing_layers = existing.layers;
         let existing_selection = existing.selection.clone();
@@ -6114,29 +6064,29 @@ mod tests {
             &mut state,
             Message::LocateIncidentLink("l2-vlan-10".to_owned()),
         );
+        assert_eq!(state.temporary_returns.len(), 2);
+        let existing = &state.temporary_returns[0];
+        assert_eq!(existing.kind, existing_kind);
+        assert_eq!(existing.camera, existing_camera);
+        assert_eq!(existing.selection, existing_selection);
         assert_eq!(
-            state.reveal_return.as_ref().unwrap().camera,
-            existing_camera
+            state.temporary_return_kind(),
+            Some(TemporaryReturnKind::IncidentHop)
         );
-        assert_eq!(
-            state.reveal_return.as_ref().unwrap().selection,
-            existing_selection
-        );
-        assert!(state.incident_hop_return.is_some());
 
         let _ = state.handle_escape();
         assert_eq!(state.right_tab, RightTab::Incident);
         assert_eq!(state.selection, incident_selection);
         assert_eq!(state.camera, incident_camera);
-        assert!(state.incident_hop_return.is_none());
-        assert!(state.reveal_return.is_some());
+        assert_eq!(state.temporary_returns.len(), 1);
+        assert_eq!(state.temporary_return_kind(), Some(existing_kind));
 
         let _ = state.handle_escape();
         assert_eq!(state.right_tab, existing_right_tab);
         assert_eq!(state.selection, existing_selection);
         assert_eq!(state.camera, existing_camera);
         assert_eq!(state.layers, existing_layers);
-        assert!(state.reveal_return.is_none());
+        assert!(state.temporary_returns.is_empty());
         state.tile_pool.cancel_all();
     }
 
@@ -6184,8 +6134,7 @@ mod tests {
             Some(SceneOrigin::Builtin(BuiltinNetwork::Sample)),
         );
         assert!(state.incident.is_none());
-        assert!(state.incident_hop_return.is_none());
-        assert!(state.reveal_return.is_none());
+        assert!(state.temporary_returns.is_empty());
         state.tile_pool.cancel_all();
     }
 
@@ -6203,33 +6152,35 @@ mod tests {
                 Message::Locate(FocusTarget::Node("ag-01".to_owned())),
             );
             let _ = update(&mut state, Message::LocateIncidentLink("phy-1".to_owned()));
-            assert!(state.incident_hop_return.is_some());
+            assert_eq!(
+                state.temporary_return_kind(),
+                Some(TemporaryReturnKind::IncidentHop)
+            );
             state
         }
 
         let mut filtered = state_with_hop_return();
         let _ = update(&mut filtered, Message::SetView(ViewMode::L2));
-        assert!(filtered.incident_hop_return.is_none());
+        assert!(filtered.temporary_returns.is_empty());
 
         let mut laid_out = state_with_hop_return();
         let _ = update(&mut laid_out, Message::SetLayout(LayoutMode::Hierarchical));
-        assert!(laid_out.incident_hop_return.is_none());
+        assert!(laid_out.temporary_returns.is_empty());
 
         let mut tabbed = state_with_hop_return();
         let _ = update(&mut tabbed, Message::SelectRightTab(RightTab::Incident));
-        assert!(tabbed.incident_hop_return.is_none());
+        assert!(tabbed.temporary_returns.is_empty());
 
         let mut cleared = state_with_hop_return();
         let _ = update(&mut cleared, Message::ClearIncident);
-        assert!(cleared.incident_hop_return.is_none());
+        assert!(cleared.temporary_returns.is_empty());
 
         let mut reloaded = state_with_hop_return();
         reloaded.accept_normal_loaded(
             load_sample().unwrap(),
             Some(SceneOrigin::Builtin(BuiltinNetwork::Sample)),
         );
-        assert!(reloaded.incident_hop_return.is_none());
-        assert!(reloaded.reveal_return.is_none());
+        assert!(reloaded.temporary_returns.is_empty());
         for state in [filtered, laid_out, tabbed, cleared, reloaded] {
             state.tile_pool.cancel_all();
         }
@@ -6710,7 +6661,10 @@ mod tests {
             2.0 * super::workbench::GROUP_TREE_ROW_PITCH
         );
         assert!(state.left_panel_open);
-        assert!(state.reveal_return.is_some());
+        assert_eq!(
+            state.temporary_return_kind(),
+            Some(TemporaryReturnKind::Locate)
+        );
 
         let node_position = node_position(&state, "n1");
         let bounds = WorldRect::point(node_position).expand(30.0);
@@ -6921,9 +6875,10 @@ mod tests {
         assert!(state.model.preview.is_none());
         assert_eq!(state.projection_generation, generation_before + 1);
         let saved = state
-            .reveal_return
-            .as_ref()
+            .temporary_returns
+            .back()
             .expect("cross-layer search should retain a return snapshot");
+        assert_eq!(saved.kind, TemporaryReturnKind::Locate);
         assert_eq!(saved.camera, Some(preview_camera));
         assert_eq!(saved.selection, old_selection);
         assert_eq!(state.view_mode, ViewMode::Comprehensive);
@@ -6989,9 +6944,10 @@ mod tests {
             }
         );
         let saved = state
-            .reveal_return
-            .as_ref()
+            .temporary_returns
+            .back()
             .expect("filtered search should retain a return snapshot");
+        assert_eq!(saved.kind, TemporaryReturnKind::Locate);
         assert_eq!(saved.layers, saved_layers);
         assert_eq!(saved.link_plane, saved_plane);
         assert_eq!(saved.selection, saved_selection);
@@ -7047,7 +7003,7 @@ mod tests {
                 .link_plane,
             saved_plane
         );
-        assert!(state.reveal_return.is_none());
+        assert!(state.temporary_returns.is_empty());
 
         state.set_link_plane(Some("underlay".to_owned()));
         state.select_layer(topo_core::Layer::Physical);
@@ -7110,9 +7066,10 @@ mod tests {
         let _ = state.activate_search_result(0);
 
         let saved = state
-            .reveal_return
-            .as_ref()
+            .temporary_returns
+            .back()
             .expect("collapsed group search should retain a return snapshot");
+        assert_eq!(saved.kind, TemporaryReturnKind::Locate);
         assert_eq!(saved.camera, Some(old_camera));
         assert_eq!(saved.selection, old_selection);
         assert_eq!(saved.collapsed_groups, original_collapsed);
@@ -7164,7 +7121,7 @@ mod tests {
         assert_eq!(state.workbench.page(PanelPage::IncidentLinks), 2);
         assert!(!state.left_panel_open);
         assert_eq!(state.workbench.drawer, Some(DrawerSide::Right));
-        assert!(state.reveal_return.is_none());
+        assert!(state.temporary_returns.is_empty());
 
         let visible_target_collapsed = HashSet::from(["north".to_owned()]);
         state.collapsed_groups = visible_target_collapsed.clone();
@@ -7186,7 +7143,10 @@ mod tests {
         assert_eq!(state.workbench.selected_search_index(), Some(0));
         let _ = state.activate_search_result(0);
 
-        assert!(state.reveal_return.is_some());
+        assert_eq!(
+            state.temporary_return_kind(),
+            Some(TemporaryReturnKind::Locate)
+        );
         assert_eq!(state.collapsed_groups, visible_target_collapsed);
         assert_eq!(state.workbench.group_tree_visible_indices(), &[0]);
         assert!(state.collapsed_groups.contains("north"));
@@ -7831,13 +7791,26 @@ mod tests {
         assert!(state.fit_selection());
         assert_eq!(state.camera, Some(expected_camera));
 
-        state.selection = Selection::Aggregate {
+        let aggregate_selection = Selection::Aggregate {
             key: "test".to_owned(),
             member_ids: vec!["pe-01".to_owned(), "ag-01".to_owned()],
             center_world: WorldPoint::new(-9_999.0, 9_999.0),
         };
+        state.selection = aggregate_selection.clone();
+        let aggregate_camera = Camera::new(expected.center(), expected_camera.zoom * 0.5).unwrap();
+        state.camera = Some(aggregate_camera);
+        state.view_generation = state.view_generation.wrapping_add(1).max(1);
         assert!(state.fit_selection());
         assert_eq!(state.camera, Some(expected_camera));
+        assert_eq!(
+            state.temporary_return_kind(),
+            Some(TemporaryReturnKind::AggregateDrill)
+        );
+
+        let _ = state.return_from_locate();
+        assert_eq!(state.camera, Some(aggregate_camera));
+        assert_eq!(selected_node_ids(&state.selection), vec!["pe-01", "ag-01"]);
+        assert!(state.temporary_returns.is_empty());
 
         state.selection = Selection::None;
         let expected_all =
@@ -8245,7 +8218,10 @@ mod tests {
                 &mut state,
                 Message::Locate(FocusTarget::Node("as-01".to_owned())),
             );
-            assert!(state.reveal_return.is_some());
+            assert_eq!(
+                state.temporary_return_kind(),
+                Some(TemporaryReturnKind::Locate)
+            );
             let _ = update(
                 &mut state,
                 Message::SetIncidentSource(FocusTarget::Node("pe-01".to_owned())),
@@ -8258,15 +8234,18 @@ mod tests {
                 &mut state,
                 Message::LocateIncidentLink("l2-vlan-10".to_owned()),
             );
-            assert!(state.reveal_return.is_some());
-            assert!(state.incident_hop_return.is_some());
+            assert_eq!(state.temporary_returns.len(), 2);
+            assert_eq!(
+                state.temporary_return_kind(),
+                Some(TemporaryReturnKind::IncidentHop)
+            );
+            assert_eq!(state.temporary_returns[0].kind, TemporaryReturnKind::Locate);
             assert!(state.incident.is_some());
 
             state.prepare_track(track_index);
 
             assert!(state.incident.is_none());
-            assert!(state.reveal_return.is_none());
-            assert!(state.incident_hop_return.is_none());
+            assert!(state.temporary_returns.is_empty());
             assert!(state.selection.is_none());
             assert_eq!(state.right_tab, RightTab::Details);
         }
