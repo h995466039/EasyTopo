@@ -15,7 +15,7 @@ use topo_render::{DetailLevel, Scene};
 use super::{
     builtin_display_name, search_shortcuts::PointerRegion, search_shortcuts::SearchInputGuard,
     truncate_chars, AlignmentAction, AppState, DrawerSide, Message, NoticeTone, PanelPage,
-    PendingDestination, RevealReturnKind, RightTab, SceneOrigin, BOTTOM_BAR_HEIGHT,
+    PendingDestination, RightTab, SceneOrigin, TemporaryReturnKind, BOTTOM_BAR_HEIGHT,
     LEFT_PANEL_WIDTH, RIGHT_PANEL_WIDTH, TOP_BAR_HEIGHT,
 };
 use crate::analysis::{
@@ -1410,10 +1410,7 @@ fn canvas_workspace(state: &AppState) -> Element<'_, Message> {
             },
         ));
     }
-    if (state.incident_hop_return.is_some() || state.reveal_return.is_some())
-        && state.load_error.is_none()
-        && !state.loading
-    {
+    if state.has_temporary_return() && state.load_error.is_none() && !state.loading {
         layers.push(overlay(
             return_banner(state),
             Alignment::Center,
@@ -1650,17 +1647,12 @@ fn load_error_overlay(state: &AppState) -> Option<Element<'static, Message>> {
 }
 
 fn return_banner(state: &AppState) -> Element<'static, Message> {
-    let incident_hop = state.incident_hop_return.is_some();
-    let navigation = state
-        .reveal_return
-        .as_ref()
-        .is_some_and(|return_state| return_state.kind == RevealReturnKind::Navigation);
-    let (tag, action) = if incident_hop {
-        ("邻接跳", "返回事故依据")
-    } else if navigation {
-        ("已选网元", "返回网元导航")
-    } else {
-        ("已定位", "返回之前视图")
+    let (tag, action) = match state.temporary_return_kind() {
+        Some(TemporaryReturnKind::AggregateDrill) => ("聚合放大", "返回聚合详情"),
+        Some(TemporaryReturnKind::IncidentHop) => ("邻接跳", "返回事故依据"),
+        Some(TemporaryReturnKind::Navigation) => ("已选网元", "返回网元导航"),
+        Some(TemporaryReturnKind::Locate) => ("已定位", "返回之前视图"),
+        None => return space::horizontal().into(),
     };
     button(
         row![
@@ -1882,7 +1874,7 @@ fn filter_empty_hint_layer(state: &AppState) -> Option<Element<'static, Message>
     {
         return None;
     }
-    let top = if state.incident_hop_return.is_some() || state.reveal_return.is_some() {
+    let top = if state.has_temporary_return() {
         FILTER_EMPTY_HINT_BELOW_RETURN_TOP
     } else {
         FILTER_EMPTY_HINT_TOP
@@ -2970,6 +2962,9 @@ fn overview_details(state: &AppState, scene: &Scene) -> Element<'static, Message
     .spacing(6)
     .width(Length::Fill);
     children.push(stats.into());
+    if let Some(aggregate_hint) = overview_aggregate_hint(state) {
+        children.push(muted_note(aggregate_hint));
+    }
     if let Some(navigation) = navigation::section(state) {
         children.push(ui::hairline());
         children.push(navigation);
@@ -2991,6 +2986,11 @@ fn overview_details(state: &AppState, scene: &Scene) -> Element<'static, Message
     )
     .width(Length::Fill)
     .into()
+}
+
+fn overview_aggregate_hint(state: &AppState) -> Option<String> {
+    let aggregate_count = state.projection.as_ref()?.stats().visible_aggregates;
+    (aggregate_count > 0).then(|| format!("聚合点 {aggregate_count} 个 · 单击看成员，双击放大"))
 }
 
 fn link_layer_overview(state: &AppState, _snapshot: &Snapshot) -> Element<'static, Message> {
@@ -3625,9 +3625,10 @@ fn aggregate_details(state: &AppState, member_ids: &[String]) -> Element<'static
             format!("{} 台网元", member_ids.len()),
             None,
         ),
+        aggregate_zoom_action(),
         selection_bulk_actions(),
         ui::hairline(),
-        text("当前缩放下多个网元被聚合显示，可逐个定位展开查看。")
+        text("当前缩放下多个网元被聚合显示；可单击“放大查看”或双击聚合点放大到成员边界。")
             .size(12)
             .color(ui::TEXT_SECONDARY)
             .wrapping(Wrapping::WordOrGlyph)
@@ -3651,6 +3652,25 @@ fn aggregate_details(state: &AppState, member_ids: &[String]) -> Element<'static
         ));
     }
     Column::with_children(children).spacing(7).into()
+}
+
+fn aggregate_zoom_action() -> Element<'static, Message> {
+    button(
+        row![
+            ui::icon(Icon::Maximize2, 14.0, Color::WHITE),
+            text("放大查看")
+                .size(13)
+                .font(ui::semibold_font())
+                .color(Color::WHITE),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .on_press(Message::ZoomAggregate)
+    .style(ui::primary_button_style)
+    .padding([7, 10])
+    .width(Length::Fill)
+    .into()
 }
 
 fn empty_details_card(message: Option<&'static str>) -> Element<'static, Message> {
@@ -5459,14 +5479,15 @@ mod tests {
     }
 
     #[test]
-    fn compact_empty_hint_stays_below_tools_without_overlapping_canvas_overlays() {
+    fn compact_empty_hint_stays_below_aggregate_return_without_overlapping_canvas_overlays() {
         let mut state = loaded_app_state();
         state.content_logical_size = Size::new(720.0, 480.0);
         state.canvas_logical_size = Some(Size::new(720.0, 400.0));
         state.set_view(ViewMode::Physical);
         state.set_link_plane(Some("overlay".to_owned()));
         state.workbench.legend_expanded = true;
-        state.reveal_return = Some(state.capture_reveal_return(RevealReturnKind::Locate));
+        let aggregate_return = state.capture_reveal_return(RevealReturnKind::AggregateDrill);
+        state.aggregate_drill_returns.push_back(aggregate_return);
 
         let (legend, zoom, entry, tools, return_banner, hint) = {
             let mut workspace = super::canvas_workspace(&state);

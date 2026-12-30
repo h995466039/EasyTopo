@@ -216,6 +216,7 @@ fn logical_point_in_rect(
 
 impl AppState {
     pub(super) fn discard_pointer_interaction(&mut self) -> bool {
+        self.cancel_aggregate_click();
         let had_drag = self.drag.take().is_some();
         self.drag_candidate = None;
         self.marquee = None;
@@ -548,25 +549,32 @@ impl AppState {
     }
 
     pub(super) fn fit_selection(&mut self) -> bool {
-        let (Some(scene), Some(size)) = (self.scene.as_ref(), self.canvas_logical_size) else {
+        let Some(camera) = self.selection_fit_camera() else {
             return false;
         };
-        let Some(bounds) = selection_bounds(scene, &self.selection) else {
-            return false;
-        };
-        let Ok(camera) = Camera::fit_all(
-            bounds,
-            topo_render::LogicalSize::new(f64::from(size.width), f64::from(size.height)),
-            72.0,
-        ) else {
-            return false;
-        };
+        self.apply_selection_fit_camera(camera);
+        true
+    }
+
+    pub(super) fn apply_selection_fit_camera(&mut self, camera: Camera) {
         self.zoom_preview = None;
         let _ = self.discard_pointer_interaction();
         self.camera = Some(camera);
         self.view_generation = self.view_generation.wrapping_add(1).max(1);
         self.rebuild_projection(self.base_projection_config(), None);
-        true
+    }
+
+    pub(super) fn selection_fit_camera(&self) -> Option<Camera> {
+        let (Some(scene), Some(size)) = (self.scene.as_ref(), self.canvas_logical_size) else {
+            return None;
+        };
+        let bounds = selection_bounds(scene, &self.selection)?;
+        Camera::fit_all(
+            bounds,
+            topo_render::LogicalSize::new(f64::from(size.width), f64::from(size.height)),
+            72.0,
+        )
+        .ok()
     }
 }
 

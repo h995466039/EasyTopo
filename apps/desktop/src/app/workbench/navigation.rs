@@ -13,7 +13,8 @@ use crate::icons::Icon;
 use crate::ui;
 
 use super::super::{
-    selection, AppState, Message, NavigationCategory, RevealReturnKind, RightTab, WorkbenchNotice,
+    selection, AppState, Message, NavigationCategory, RevealReturnKind, RightTab,
+    TemporaryReturnKind, WorkbenchNotice,
 };
 use super::{page_bounds, pager_row, WorkbenchState, NAVIGATION_PAGE_SIZE};
 
@@ -354,18 +355,17 @@ fn themed_row_segments(segments: Vec<Element<'static, Message>>) -> Element<'sta
 }
 
 pub(super) fn return_action(state: &AppState) -> Option<Element<'static, Message>> {
-    let incident_hop = state.incident_hop_return.is_some();
-    let navigation_return = state
-        .reveal_return
-        .as_ref()
-        .is_some_and(|return_state| return_state.kind == RevealReturnKind::Navigation);
-    if state.selection.is_none() || (!incident_hop && !navigation_return) {
+    let kind = state.temporary_return_kind()?;
+    if kind == TemporaryReturnKind::Locate
+        || (kind != TemporaryReturnKind::AggregateDrill && state.selection.is_none())
+    {
         return None;
     }
-    let (label, hint) = if incident_hop {
-        ("返回事故依据", "Esc · 恢复事故页")
-    } else {
-        ("返回网元导航", "Esc · 恢复镜头")
+    let (label, hint) = match kind {
+        TemporaryReturnKind::AggregateDrill => ("返回聚合详情", "Esc · 恢复镜头"),
+        TemporaryReturnKind::IncidentHop => ("返回事故依据", "Esc · 恢复事故页"),
+        TemporaryReturnKind::Navigation => ("返回网元导航", "Esc · 恢复镜头"),
+        TemporaryReturnKind::Locate => return None,
     };
     Some(
         button(

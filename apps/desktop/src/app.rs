@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -45,6 +45,7 @@ use crate::ui;
 use crate::worker::{TileJob, TilePool, MAX_INFLIGHT_TILES};
 
 mod arrange;
+mod drill;
 mod filters;
 mod history;
 mod search_shortcuts;
@@ -191,6 +192,9 @@ fn boot(options: CliOptions) -> (AppState, Task<Message>) {
         notice: None,
         reveal_return: None,
         incident_hop_return: None,
+        aggregate_drill_returns: VecDeque::new(),
+        return_sequence: 0,
+        aggregate_click_tracker: drill::AggregateClickTracker::default(),
         workbench: workbench::WorkbenchState::default(),
         pointer: None,
         space_down: false,
@@ -424,6 +428,7 @@ fn search_focused_message(
 #[derive(Clone)]
 struct RevealReturn {
     kind: RevealReturnKind,
+    order: u64,
     right_tab: RightTab,
     view_mode: ViewMode,
     layers: LayerMask,
@@ -443,6 +448,15 @@ struct RevealReturn {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RevealReturnKind {
+    Locate,
+    Navigation,
+    AggregateDrill,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TemporaryReturnKind {
+    AggregateDrill,
+    IncidentHop,
     Locate,
     Navigation,
 }
@@ -607,6 +621,9 @@ struct AppState {
     notice: Option<WorkbenchNotice>,
     reveal_return: Option<RevealReturn>,
     incident_hop_return: Option<RevealReturn>,
+    aggregate_drill_returns: VecDeque<RevealReturn>,
+    return_sequence: u64,
+    aggregate_click_tracker: drill::AggregateClickTracker,
     workbench: workbench::WorkbenchState,
     pointer: Option<LogicalPoint>,
     space_down: bool,
@@ -796,6 +813,7 @@ pub enum Message {
     },
     FitAll,
     FitSelection,
+    ZoomAggregate,
     FitIncident,
     Zoom100,
     ZoomIn,
@@ -936,6 +954,19 @@ fn keeps_search_focus(message: &Message) -> bool {
     )
 }
 
+fn preserves_aggregate_click(message: &Message) -> bool {
+    matches!(
+        message,
+        Message::Frame(_)
+            | Message::Tick(_)
+            | Message::CanvasEvent(_)
+            | Message::CanvasSize { .. }
+            | Message::WindowEvent(_, _)
+            | Message::Screenshot(_)
+            | Message::KeepPointerRegion(_)
+    )
+}
+
 fn request_picked_file(state: &mut AppState, path: Option<PathBuf>) -> Task<Message> {
     match path {
         Some(path) => state.request_normal_load(path),
@@ -981,6 +1012,9 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
         )
     {
         return Task::none();
+    }
+    if !preserves_aggregate_click(&message) {
+        state.cancel_aggregate_click();
     }
     match message {
         Message::WindowEvent(id, event) => state.handle_window_event(id, event),
@@ -1076,6 +1110,10 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
             state.fit_selection_or_all();
             Task::none()
         }
+        Message::ZoomAggregate => {
+            state.zoom_selected_aggregate();
+            Task::none()
+        }
         Message::FitIncident => {
             let _ = state.fit_incident_scope();
             Task::none()
@@ -1137,16 +1175,19 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::AlignSelection(action) => {
             state.incident_hop_return = None;
+            state.clear_aggregate_drill_returns();
             state.align_selection(action);
             Task::none()
         }
         Message::UndoGeometry => {
             state.incident_hop_return = None;
+            state.clear_aggregate_drill_returns();
             state.undo_geometry();
             Task::none()
         }
         Message::RedoGeometry => {
             state.incident_hop_return = None;
+            state.clear_aggregate_drill_returns();
             state.redo_geometry();
             Task::none()
         }
@@ -1716,6 +1757,8 @@ impl AppState {
         self.geometry_history.clear();
         self.reveal_return = None;
         self.incident_hop_return = None;
+        self.clear_aggregate_drill_returns();
+        self.cancel_aggregate_click();
         self.modified = false;
         self.pending_replacement = None;
         self.notice = None;
@@ -2508,6 +2551,7 @@ impl AppState {
                 Task::none()
             }
             window::Event::Unfocused => {
+                self.cancel_aggregate_click();
                 self.modifiers = keyboard::Modifiers::default();
                 self.space_down = false;
                 let _ = self.cancel_active_pointer_interaction();
@@ -2566,6 +2610,7 @@ impl AppState {
     }
 
     fn handle_keyboard(&mut self, event: &keyboard::Event) -> Task<Message> {
+        self.cancel_aggregate_click();
         if let keyboard::Event::ModifiersChanged(modifiers) = event {
             self.modifiers = *modifiers;
             return Task::none();
@@ -2754,6 +2799,7 @@ impl AppState {
     }
 
     fn handle_escape(&mut self) -> Task<Message> {
+        self.cancel_aggregate_click();
         if self.pending_layout.is_some() {
             self.cancel_pending_layout();
         } else if self.workbench.search_focused {
@@ -2774,7 +2820,7 @@ impl AppState {
             self.workbench.close_view_menu();
         } else if self.workbench.diagnostics_open {
             self.workbench.close_diagnostics();
-        } else if self.incident_hop_return.is_some() || self.reveal_return.is_some() {
+        } else if self.has_temporary_return() {
             return self.return_from_locate();
         } else if self.incident.is_some() {
             self.clear_incident();
@@ -2788,6 +2834,7 @@ impl AppState {
     }
 
     fn cancel_active_pointer_interaction(&mut self) -> bool {
+        self.cancel_aggregate_click();
         if self.drag.is_some() {
             self.cancel_drag();
             self.pointer = None;
@@ -2870,6 +2917,7 @@ impl AppState {
 
     fn handle_pointer_move(&mut self, pointer: LogicalPoint) {
         self.pointer = Some(pointer);
+        self.aggregate_click_tracker.cancel_if_pressed_away(pointer);
         if let Some(pan) = self.pan_gesture.as_mut() {
             let dx = pointer.x - pan.start_pointer.x;
             let dy = pointer.y - pan.start_pointer.y;
@@ -2958,14 +3006,20 @@ impl AppState {
             || self.space_down
             || (button == mouse::Button::Left && self.workbench.canvas_tool.is_pan())
         {
+            self.cancel_aggregate_click();
             self.start_pan(pointer, button, false);
             return;
         }
         if button != mouse::Button::Left || self.drag.is_some() || self.zoom_preview.is_some() {
+            self.cancel_aggregate_click();
             return;
         }
         let edit_mode = MarqueeMode::from_modifiers(self.modifiers);
+        if !self.modifiers.is_empty() {
+            self.cancel_aggregate_click();
+        }
         if let Some(group) = self.hit_group_title(pointer) {
+            self.cancel_aggregate_click();
             if edit_mode != MarqueeMode::Replace {
                 self.apply_group_selection_hits(&group, edit_mode);
                 self.drag_candidate = None;
@@ -2999,6 +3053,7 @@ impl AppState {
             .and_then(|(scene, projection)| pick_at_default(scene, projection, pointer));
         match hit {
             Some(PickHit::Node(node)) => {
+                self.cancel_aggregate_click();
                 if edit_mode == MarqueeMode::Replace {
                     let preserve_multi = matches!(
                         &self.selection,
@@ -3045,13 +3100,15 @@ impl AppState {
                 self.sync_model();
             }
             Some(PickHit::Aggregate(aggregate)) => {
-                if edit_mode == MarqueeMode::Replace {
+                if edit_mode == MarqueeMode::Replace && self.modifiers.is_empty() {
+                    self.record_aggregate_click_press(pointer, &aggregate, Instant::now());
                     self.replace_selection(Selection::Aggregate {
                         key: aggregate.key,
                         member_ids: aggregate.member_ids,
                         center_world: aggregate.center_world,
                     });
                 } else {
+                    self.cancel_aggregate_click();
                     self.apply_node_selection_hits(&aggregate.member_ids, edit_mode, true);
                 }
                 self.drag_candidate = None;
@@ -3061,6 +3118,7 @@ impl AppState {
                 self.sync_model();
             }
             Some(PickHit::Link(link)) => {
+                self.cancel_aggregate_click();
                 self.replace_selection(Selection::Link { id: link.link_id });
                 self.drag_candidate = None;
                 self.marquee = None;
@@ -3069,6 +3127,7 @@ impl AppState {
                 self.sync_model();
             }
             Some(PickHit::Port(port)) => {
+                self.cancel_aggregate_click();
                 let world_position = self
                     .projection
                     .as_ref()
@@ -3086,6 +3145,7 @@ impl AppState {
                 self.sync_model();
             }
             None => {
+                self.cancel_aggregate_click();
                 self.drag_candidate = None;
                 self.hover = Hover::None;
                 self.marquee = Some(SelectionMarquee {
@@ -3103,6 +3163,7 @@ impl AppState {
     fn handle_pointer_release(&mut self, pointer: LogicalPoint, button: mouse::Button) {
         if let Some(pan) = self.pan_gesture.as_ref() {
             if pan.button == button {
+                self.cancel_aggregate_click();
                 let pan = self.pan_gesture.take().expect("pan gesture checked above");
                 if !pan.moved && pan.clear_on_click && !self.selection.is_none() {
                     self.clear_selection();
@@ -3114,9 +3175,11 @@ impl AppState {
             }
         }
         if button != mouse::Button::Left {
+            self.cancel_aggregate_click();
             return;
         }
         if let Some(mut marquee) = self.marquee.take() {
+            self.cancel_aggregate_click();
             marquee.update(pointer);
             if marquee.active {
                 self.apply_marquee_selection(marquee);
@@ -3130,7 +3193,12 @@ impl AppState {
             return;
         }
         if self.drag.is_some() {
+            self.cancel_aggregate_click();
             self.finish_drag(pointer);
+            return;
+        }
+        if self.finish_aggregate_click_release(pointer, Instant::now()) {
+            self.drag_candidate = None;
             return;
         }
         if let Some(DragCandidate::Nodes {
@@ -3149,6 +3217,7 @@ impl AppState {
     }
 
     fn start_pan(&mut self, pointer: LogicalPoint, button: mouse::Button, clear_on_click: bool) {
+        self.cancel_aggregate_click();
         self.finish_current_zoom_preview();
         let Some(camera) = self.camera else {
             return;
@@ -3168,6 +3237,7 @@ impl AppState {
     }
 
     fn begin_drag_from_candidate(&mut self, pointer: LogicalPoint) {
+        self.cancel_aggregate_click();
         let Some(candidate) = self.drag_candidate.take() else {
             return;
         };
@@ -3307,6 +3377,7 @@ impl AppState {
             return;
         };
         if geometry_changed {
+            self.clear_aggregate_drill_returns();
             if let Some(snapshot) = before_snapshot {
                 self.record_geometry_snapshot(snapshot);
             }
@@ -3964,7 +4035,8 @@ impl AppState {
             .as_deref()
             .is_some_and(|id| self.group_tree_reveal_requires_return(id));
         if (hidden_by_filter || group_tree_reveal) && self.reveal_return.is_none() {
-            self.reveal_return = Some(self.capture_reveal_return(RevealReturnKind::Locate));
+            let previous = self.capture_reveal_return(RevealReturnKind::Locate);
+            self.reveal_return = Some(previous);
         }
         // Keep the preview camera for either the target projection or the return
         // snapshot, and leave the preview without rebuilding its obsolete projection.
@@ -4028,9 +4100,11 @@ impl AppState {
         reveal_task
     }
 
-    fn capture_reveal_return(&self, kind: RevealReturnKind) -> RevealReturn {
+    fn capture_reveal_return(&mut self, kind: RevealReturnKind) -> RevealReturn {
+        self.return_sequence = self.return_sequence.wrapping_add(1);
         RevealReturn {
             kind,
+            order: self.return_sequence,
             right_tab: self.right_tab,
             view_mode: self.view_mode,
             layers: self.layers,
@@ -4060,7 +4134,8 @@ impl AppState {
             return Task::none();
         }
         if self.incident_hop_return.is_none() {
-            self.incident_hop_return = Some(self.capture_reveal_return(RevealReturnKind::Locate));
+            let previous = self.capture_reveal_return(RevealReturnKind::Locate);
+            self.incident_hop_return = Some(previous);
         }
         let task =
             self.locate_focus_target_with_return(&FocusTarget::Link(link_id.to_owned()), true);
@@ -4133,36 +4208,85 @@ impl AppState {
         self.workbench.group_tree_location(id)
     }
 
+    pub(super) fn temporary_return_kind(&self) -> Option<TemporaryReturnKind> {
+        let aggregate_drill = self
+            .aggregate_drill_returns
+            .back()
+            .map(|previous| (previous.order, TemporaryReturnKind::AggregateDrill));
+        let incident_hop = self
+            .incident_hop_return
+            .as_ref()
+            .map(|previous| (previous.order, TemporaryReturnKind::IncidentHop));
+        let reveal = self.reveal_return.as_ref().and_then(|previous| {
+            let kind = match previous.kind {
+                RevealReturnKind::Locate => TemporaryReturnKind::Locate,
+                RevealReturnKind::Navigation => TemporaryReturnKind::Navigation,
+                RevealReturnKind::AggregateDrill => return None,
+            };
+            Some((previous.order, kind))
+        });
+        [aggregate_drill, incident_hop, reveal]
+            .into_iter()
+            .flatten()
+            .max_by_key(|(order, _)| *order)
+            .map(|(_, kind)| kind)
+    }
+
+    pub(super) fn has_temporary_return(&self) -> bool {
+        self.temporary_return_kind().is_some()
+    }
+
     fn return_from_locate(&mut self) -> Task<Message> {
-        if let Some(previous) = self.incident_hop_return.take() {
-            let task = self.restore_reveal_return(previous);
-            self.notice = Some(WorkbenchNotice {
-                text: "已返回事故邻接依据".to_owned(),
-                tone: NoticeTone::Neutral,
-            });
-            return task;
-        }
-        let Some(previous) = self.reveal_return.take() else {
+        let Some(kind) = self.temporary_return_kind() else {
             return Task::none();
         };
-        let kind = previous.kind;
-        let task = self.restore_reveal_return(previous);
-        let (text, tone) = match kind {
-            RevealReturnKind::Locate => {
-                ("已返回定位前的视图与分组树".to_owned(), NoticeTone::Neutral)
+        match kind {
+            TemporaryReturnKind::AggregateDrill => {
+                if let Some(task) = self.return_to_aggregate_detail() {
+                    task
+                } else {
+                    Task::none()
+                }
             }
-            RevealReturnKind::Navigation => (
-                "已返回网元导航并恢复之前视图与镜头".to_owned(),
-                NoticeTone::Neutral,
-            ),
-        };
-        self.notice = Some(WorkbenchNotice { text, tone });
-        task
+            TemporaryReturnKind::IncidentHop => {
+                let Some(previous) = self.incident_hop_return.take() else {
+                    return Task::none();
+                };
+                let task = self.restore_reveal_return(previous);
+                self.notice = Some(WorkbenchNotice {
+                    text: "已返回事故邻接依据".to_owned(),
+                    tone: NoticeTone::Neutral,
+                });
+                task
+            }
+            TemporaryReturnKind::Locate | TemporaryReturnKind::Navigation => {
+                let Some(previous) = self.reveal_return.take() else {
+                    return Task::none();
+                };
+                let kind = previous.kind;
+                let task = self.restore_reveal_return(previous);
+                let (text, tone) = match kind {
+                    RevealReturnKind::Locate => {
+                        ("已返回定位前的视图与分组树".to_owned(), NoticeTone::Neutral)
+                    }
+                    RevealReturnKind::Navigation => (
+                        "已返回网元导航并恢复之前视图与镜头".to_owned(),
+                        NoticeTone::Neutral,
+                    ),
+                    RevealReturnKind::AggregateDrill => {
+                        unreachable!("aggregate drill returns use their stack")
+                    }
+                };
+                self.notice = Some(WorkbenchNotice { text, tone });
+                task
+            }
+        }
     }
 
     fn restore_reveal_return(&mut self, previous: RevealReturn) -> Task<Message> {
         let RevealReturn {
-            kind: _,
+            kind,
+            order: _,
             right_tab,
             view_mode,
             layers,
@@ -4179,6 +4303,9 @@ impl AppState {
             right_panel_open,
             drawer,
         } = previous;
+        let preserved_incident_hop = (kind == RevealReturnKind::AggregateDrill)
+            .then(|| self.incident_hop_return.clone())
+            .flatten();
         self.zoom_preview = None;
         let _ = self.discard_pointer_interaction();
         self.right_tab = right_tab;
@@ -4201,6 +4328,9 @@ impl AppState {
         self.hover = Hover::None;
         self.tile_pool.cancel_all();
         self.reconcile_incident_with_filters();
+        if kind == RevealReturnKind::AggregateDrill {
+            self.incident_hop_return = preserved_incident_hop;
+        }
         self.view_generation = self.view_generation.wrapping_add(1).max(1);
         if self.scene.is_some() && self.canvas_logical_size.is_some() {
             self.rebuild_projection(self.base_projection_config(), None);
@@ -4450,6 +4580,8 @@ impl AppState {
         self.geometry_history.clear();
         self.reveal_return = None;
         self.incident_hop_return = None;
+        self.clear_aggregate_drill_returns();
+        self.cancel_aggregate_click();
         self.modified = false;
         self.notice = None;
         self.fixture_path = Some(loaded.path.clone());
@@ -4720,6 +4852,8 @@ impl AppState {
         self.incident = None;
         self.reveal_return = None;
         self.incident_hop_return = None;
+        self.clear_aggregate_drill_returns();
+        self.cancel_aggregate_click();
         self.layers = self.view_mode.layer_mask();
         self.link_plane = None;
         self.scene = Some(Arc::new(scene));
@@ -5373,6 +5507,8 @@ impl AppState {
         self.notice = None;
         self.reveal_return = None;
         self.incident_hop_return = None;
+        self.clear_aggregate_drill_returns();
+        self.cancel_aggregate_click();
         self.workbench.reset_scene();
         self.bump_revision();
         self.sync_model();

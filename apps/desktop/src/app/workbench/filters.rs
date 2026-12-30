@@ -103,7 +103,7 @@ pub(super) fn canvas_filter_layer(state: &AppState) -> Option<Element<'static, M
 
 pub(super) fn canvas_filter_entry_anchor(state: &AppState) -> Option<Element<'static, Message>> {
     state.scene.as_ref()?;
-    let top = if state.incident_hop_return.is_some() || state.reveal_return.is_some() {
+    let top = if state.has_temporary_return() {
         FILTER_ENTRY_BELOW_RETURN
     } else {
         FILTER_ENTRY_TOP

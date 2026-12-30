@@ -504,6 +504,7 @@ impl AppState {
         self.scene = Some(Arc::new(scene));
         self.layout_mode = mode;
         self.reveal_return = None;
+        self.clear_aggregate_drill_returns();
         if let Some(snapshot) = before_snapshot {
             self.record_geometry_snapshot(snapshot);
         }

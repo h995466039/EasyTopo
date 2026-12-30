@@ -102,6 +102,7 @@ impl AppState {
         let _ = self.discard_pointer_interaction();
         self.tile_pool.cancel_all();
         self.reveal_return = None;
+        self.clear_aggregate_drill_returns();
         self.layers = layers;
         self.link_plane = link_plane;
         self.view_mode = view_mode;

@@ -1,0 +1,1127 @@
+use std::time::{Duration, Instant};
+
+use iced::keyboard;
+use topo_render::{AggregatePick, Camera, LogicalPoint};
+
+use crate::analysis::LayoutMode;
+use crate::canvas::Selection;
+
+use super::{selection, AppState, NoticeTone, RevealReturn, RevealReturnKind, WorkbenchNotice};
+
+const MAX_AGGREGATE_DRILL_RETURNS: usize = 8;
+const AGGREGATE_DOUBLE_CLICK_TIMEOUT: Duration = Duration::from_millis(500);
+const AGGREGATE_DOUBLE_CLICK_SLOP_LOGICAL: f64 = 6.0;
+
+#[derive(Clone, Debug, PartialEq)]
+struct AggregateProxy {
+    key: String,
+    member_count: usize,
+    center_world: topo_core::Point,
+}
+
+impl AggregateProxy {
+    fn from_pick(aggregate: &AggregatePick) -> Self {
+        Self {
+            key: aggregate.key.clone(),
+            member_count: aggregate.member_ids.len(),
+            center_world: aggregate.center_world,
+        }
+    }
+
+    fn matches_selection(&self, selection: &Selection) -> bool {
+        matches!(
+            selection,
+            Selection::Aggregate {
+                key,
+                member_ids,
+                center_world,
+            } if key == &self.key
+                && member_ids.len() == self.member_count
+                && *center_world == self.center_world
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct AggregateViewToken {
+    session_id: u64,
+    document_generation: u64,
+    edit_version: u64,
+    view_generation: u64,
+    projection_generation: u64,
+    layout_mode: LayoutMode,
+    camera: Camera,
+}
+
+#[derive(Clone, Debug)]
+struct AggregatePress {
+    proxy: AggregateProxy,
+    press_pointer: LogicalPoint,
+    started_at: Instant,
+    view: AggregateViewToken,
+}
+
+#[derive(Clone, Debug)]
+struct AggregateClick {
+    proxy: AggregateProxy,
+    press_pointer: LogicalPoint,
+    release_pointer: LogicalPoint,
+    started_at: Instant,
+    view: AggregateViewToken,
+}
+
+#[derive(Default)]
+pub(super) struct AggregateClickTracker {
+    press: Option<AggregatePress>,
+    last_click: Option<AggregateClick>,
+}
+
+impl AggregateClickTracker {
+    fn cancel(&mut self) {
+        self.press = None;
+        self.last_click = None;
+    }
+
+    pub(super) fn cancel_if_pressed_away(&mut self, pointer: LogicalPoint) {
+        if self.press.as_ref().is_some_and(|press| {
+            logical_distance(pointer, press.press_pointer) > AGGREGATE_DOUBLE_CLICK_SLOP_LOGICAL
+        }) {
+            self.cancel();
+        }
+    }
+
+    fn note_press(&mut self, press: AggregatePress, now: Instant) {
+        if self.last_click.as_ref().is_some_and(|click| {
+            now.saturating_duration_since(click.started_at) > AGGREGATE_DOUBLE_CLICK_TIMEOUT
+        }) {
+            self.last_click = None;
+        }
+        self.press = Some(press);
+    }
+
+    fn finish_release(
+        &mut self,
+        selection: &Selection,
+        modifiers: keyboard::Modifiers,
+        view: Option<AggregateViewToken>,
+        pointer: LogicalPoint,
+        now: Instant,
+    ) -> Option<bool> {
+        let press = self.press.take()?;
+        let valid = view == Some(press.view)
+            && modifiers.is_empty()
+            && logical_distance(pointer, press.press_pointer)
+                <= AGGREGATE_DOUBLE_CLICK_SLOP_LOGICAL
+            && now.saturating_duration_since(press.started_at) <= AGGREGATE_DOUBLE_CLICK_TIMEOUT
+            && press.proxy.matches_selection(selection);
+        if !valid {
+            self.last_click = None;
+            return None;
+        }
+
+        let completed = AggregateClick {
+            proxy: press.proxy,
+            press_pointer: press.press_pointer,
+            release_pointer: pointer,
+            started_at: press.started_at,
+            view: press.view,
+        };
+        let double_click = self.last_click.take().is_some_and(|previous| {
+            previous.view == completed.view
+                && previous.proxy == completed.proxy
+                && now.saturating_duration_since(previous.started_at)
+                    <= AGGREGATE_DOUBLE_CLICK_TIMEOUT
+                && logical_distance(previous.press_pointer, completed.press_pointer)
+                    <= AGGREGATE_DOUBLE_CLICK_SLOP_LOGICAL
+                && logical_distance(previous.release_pointer, completed.release_pointer)
+                    <= AGGREGATE_DOUBLE_CLICK_SLOP_LOGICAL
+        });
+        if double_click {
+            return Some(true);
+        }
+
+        self.last_click = Some(completed);
+        Some(false)
+    }
+}
+
+fn logical_distance(left: LogicalPoint, right: LogicalPoint) -> f64 {
+    let dx = left.x - right.x;
+    let dy = left.y - right.y;
+    (dx * dx + dy * dy).sqrt()
+}
+
+impl AppState {
+    pub(super) fn cancel_aggregate_click(&mut self) {
+        self.aggregate_click_tracker.cancel();
+    }
+
+    pub(super) fn clear_aggregate_drill_returns(&mut self) {
+        self.aggregate_drill_returns.clear();
+    }
+
+    pub(super) fn record_aggregate_click_press(
+        &mut self,
+        pointer: LogicalPoint,
+        aggregate: &AggregatePick,
+        now: Instant,
+    ) {
+        let view = self.aggregate_view_token();
+        if view.is_none()
+            || self.bench.is_some()
+            || self.loading
+            || self.load_error.is_some()
+            || !self.modifiers.is_empty()
+        {
+            self.cancel_aggregate_click();
+            return;
+        }
+        self.aggregate_click_tracker.note_press(
+            AggregatePress {
+                proxy: AggregateProxy::from_pick(aggregate),
+                press_pointer: pointer,
+                started_at: now,
+                view: view.expect("aggregate view token checked above"),
+            },
+            now,
+        );
+    }
+
+    pub(super) fn finish_aggregate_click_release(
+        &mut self,
+        pointer: LogicalPoint,
+        now: Instant,
+    ) -> bool {
+        if self.bench.is_some() || self.loading || self.load_error.is_some() {
+            self.cancel_aggregate_click();
+            return false;
+        }
+        let view = self.aggregate_view_token();
+        match self.aggregate_click_tracker.finish_release(
+            &self.selection,
+            self.modifiers,
+            view,
+            pointer,
+            now,
+        ) {
+            None => false,
+            Some(should_zoom) => {
+                if should_zoom {
+                    self.zoom_selected_aggregate();
+                }
+                true
+            }
+        }
+    }
+
+    fn aggregate_view_token(&self) -> Option<AggregateViewToken> {
+        self.scene.as_ref()?;
+        self.projection.as_ref()?;
+        Some(AggregateViewToken {
+            session_id: self.session_id,
+            document_generation: self.document_generation,
+            edit_version: self.edit_version,
+            view_generation: self.view_generation,
+            projection_generation: self.projection_generation,
+            layout_mode: self.layout_mode,
+            camera: self.camera?,
+        })
+    }
+
+    pub(super) fn zoom_selected_aggregate(&mut self) -> bool {
+        let member_count = match &self.selection {
+            Selection::Aggregate { member_ids, .. } => member_ids.len(),
+            _ => return false,
+        };
+        let Some(current_camera) = self.camera else {
+            self.aggregate_zoom_unavailable();
+            return false;
+        };
+        let Some(target_camera) = self.selection_fit_camera() else {
+            self.aggregate_zoom_unavailable();
+            return false;
+        };
+        if target_camera.zoom <= current_camera.zoom + f64::EPSILON {
+            self.notice = Some(WorkbenchNotice {
+                text: "当前镜头已覆盖该聚合范围，无法继续放大".to_owned(),
+                tone: NoticeTone::Neutral,
+            });
+            return false;
+        }
+
+        let previous = self.capture_reveal_return(RevealReturnKind::AggregateDrill);
+        let Selection::Aggregate { member_ids, .. } =
+            std::mem::replace(&mut self.selection, Selection::None)
+        else {
+            unreachable!("aggregate selection checked above")
+        };
+        self.replace_selection(selection::selection_from_node_ids(member_ids));
+        self.apply_selection_fit_camera(target_camera);
+        self.push_aggregate_drill_return(previous);
+        self.notice = Some(WorkbenchNotice {
+            text: format!("已放大到 {} 个聚合网元 · Esc 返回聚合详情", member_count),
+            tone: NoticeTone::Success,
+        });
+        true
+    }
+
+    fn aggregate_zoom_unavailable(&mut self) {
+        self.notice = Some(WorkbenchNotice {
+            text: "当前视图无法放大该聚合".to_owned(),
+            tone: NoticeTone::Neutral,
+        });
+    }
+
+    fn push_aggregate_drill_return(&mut self, previous: RevealReturn) {
+        if self.aggregate_drill_returns.len() >= MAX_AGGREGATE_DRILL_RETURNS {
+            self.aggregate_drill_returns.pop_front();
+        }
+        self.aggregate_drill_returns.push_back(previous);
+    }
+
+    pub(super) fn return_to_aggregate_detail(&mut self) -> Option<iced::Task<super::Message>> {
+        let previous = self.aggregate_drill_returns.pop_back()?;
+        let task = self.restore_reveal_return(previous);
+        self.notice = Some(WorkbenchNotice {
+            text: "已返回聚合详情与放大前镜头".to_owned(),
+            tone: NoticeTone::Neutral,
+        });
+        Some(task)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AGGREGATE_DOUBLE_CLICK_TIMEOUT, MAX_AGGREGATE_DRILL_RETURNS};
+    use crate::analysis::{LayoutMode, ViewMode};
+    use crate::app::workbench::CanvasTool;
+    use crate::app::{
+        boot, update, AppState, BenchController, Message, NoticeTone, PanelPage, RevealReturnKind,
+        RightTab, SceneOrigin, TemporaryReturnKind,
+    };
+    use crate::canvas::{CanvasEvent, Selection};
+    use crate::cli::{BenchCli, BenchMode, CliOptions};
+    use crate::pipeline::{
+        load_demo, load_pipeline_cancellable, load_sample, BuiltinNetwork, LoadedScene,
+    };
+    use iced::{keyboard, mouse, window, Size};
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+    use topo_render::{pick_at_default, Camera, LogicalPoint, PickHit};
+
+    #[derive(Clone)]
+    struct AggregateTarget {
+        point: LogicalPoint,
+        key: String,
+        member_ids: Vec<String>,
+    }
+
+    fn app_state_for(loaded: LoadedScene, origin: Option<SceneOrigin>) -> AppState {
+        let (mut state, _) = boot(CliOptions {
+            file: None,
+            capture_dir: None,
+            bench: None,
+            smoke_exit_ms: None,
+        });
+        state.canvas_logical_size = Some(Size::new(800.0, 600.0));
+        state.content_logical_size = Size::new(1_440.0, 900.0);
+        state.dpi_scale = 1.0;
+        state.accept_normal_loaded(loaded, origin);
+        state.loading = false;
+        state.load_cancel = None;
+        state.tile_pool.cancel_all();
+        state
+    }
+
+    fn demo_state() -> AppState {
+        app_state_for(
+            load_demo().expect("demo fixture should load"),
+            Some(SceneOrigin::Builtin(BuiltinNetwork::Campus)),
+        )
+    }
+
+    fn set_overview(state: &mut AppState, zoom: f64) {
+        let center = state
+            .scene
+            .as_ref()
+            .expect("scene should exist")
+            .bounds()
+            .center();
+        state.camera = Some(Camera::new(center, zoom).expect("zoom should be valid"));
+        state.view_generation = state.view_generation.wrapping_add(1).max(1);
+        let _ = state.discard_pointer_interaction();
+        state.clear_selection();
+        state.clear_aggregate_drill_returns();
+        state.rebuild_projection(state.base_projection_config(), None);
+        state.tile_pool.cancel_all();
+    }
+
+    fn visible_aggregate_targets(state: &AppState, limit: usize) -> Vec<AggregateTarget> {
+        let Some(scene) = state.scene.as_ref() else {
+            return Vec::new();
+        };
+        let Some(projection) = state.projection.as_ref() else {
+            return Vec::new();
+        };
+        let Ok(Some(view)) = projection.aggregate_view(scene, &|| false) else {
+            return Vec::new();
+        };
+        let size = projection.viewport().logical_size();
+        let mut targets = Vec::new();
+        for representation in view.aggregate_points() {
+            let point = projection.world_to_logical(representation.center_world);
+            if point.x < 0.0 || point.y < 0.0 || point.x > size.width || point.y > size.height {
+                continue;
+            }
+            let Some(PickHit::Aggregate(pick)) = pick_at_default(scene, projection, point) else {
+                continue;
+            };
+            if pick.key != representation.key {
+                continue;
+            }
+            targets.push(AggregateTarget {
+                point,
+                key: pick.key,
+                member_ids: pick.member_ids,
+            });
+            if targets.len() >= limit {
+                break;
+            }
+        }
+        targets
+    }
+
+    fn demo_target(state: &mut AppState, minimum_members: usize) -> AggregateTarget {
+        for zoom in [0.24, 0.2, 0.15, 0.1, 0.05, 0.02] {
+            set_overview(state, zoom);
+            let targets = visible_aggregate_targets(state, 64);
+            if let Some(target) = targets
+                .into_iter()
+                .filter(|target| target.member_ids.len() >= minimum_members)
+                .max_by_key(|target| target.member_ids.len())
+            {
+                return target;
+            }
+        }
+        panic!("demo overview should contain an aggregate");
+    }
+
+    fn demo_targets(state: &mut AppState, required: usize) -> Vec<AggregateTarget> {
+        for zoom in [0.24, 0.2, 0.15, 0.1, 0.05, 0.02] {
+            set_overview(state, zoom);
+            let targets = visible_aggregate_targets(state, required);
+            if targets.len() >= required {
+                return targets;
+            }
+        }
+        panic!("demo overview should contain at least {required} visible aggregates");
+    }
+
+    fn send_canvas(state: &mut AppState, event: CanvasEvent) {
+        let _ = update(state, Message::CanvasEvent(event));
+    }
+
+    fn click(state: &mut AppState, point: LogicalPoint) {
+        send_canvas(
+            state,
+            CanvasEvent::ButtonPressed {
+                button: mouse::Button::Left,
+                x: point.x,
+                y: point.y,
+            },
+        );
+        send_canvas(
+            state,
+            CanvasEvent::ButtonReleased {
+                button: mouse::Button::Left,
+                x: point.x,
+                y: point.y,
+            },
+        );
+    }
+
+    fn selected_ids(selection: &Selection) -> Vec<&str> {
+        match selection {
+            Selection::Node { id } => vec![id.as_str()],
+            Selection::Nodes { ids } => ids.iter().map(String::as_str).collect(),
+            Selection::Aggregate { member_ids, .. } | Selection::Group { member_ids, .. } => {
+                member_ids.iter().map(String::as_str).collect()
+            }
+            Selection::None | Selection::Link { .. } | Selection::Port { .. } => Vec::new(),
+        }
+    }
+
+    fn assert_single_aggregate_click_does_not_zoom(state: &mut AppState, target: &AggregateTarget) {
+        let camera = state.camera;
+        let returns = state.aggregate_drill_returns.len();
+        click(state, target.point);
+        assert_eq!(state.camera, camera);
+        assert_eq!(state.aggregate_drill_returns.len(), returns);
+    }
+
+    #[test]
+    fn real_pointer_double_click_zooms_members_and_restore_keeps_page_camera_and_panels() {
+        let mut state = demo_state();
+        let target = demo_target(&mut state, 7);
+        click(&mut state, target.point);
+        let Selection::Aggregate {
+            key, member_ids, ..
+        } = state.selection.clone()
+        else {
+            panic!("first click should select the aggregate");
+        };
+        assert_eq!(key, target.key);
+        assert_eq!(member_ids, target.member_ids);
+
+        let _ = update(
+            &mut state,
+            Message::SelectPage(PanelPage::AggregateMembers, 1),
+        );
+        state.left_panel_open = false;
+        state.right_tab = RightTab::Details;
+        state.workbench.set_group_tree_scroll_y(37.0);
+        let before_selection = state.selection.clone();
+        let before_camera = state.camera.expect("camera should exist");
+        let before_page = state.workbench.page(PanelPage::AggregateMembers);
+        assert_eq!(before_page, 1);
+
+        click(&mut state, target.point);
+        send_canvas(
+            &mut state,
+            CanvasEvent::PointerMoved {
+                x: target.point.x + 1.0,
+                y: target.point.y + 1.0,
+            },
+        );
+        let _ = update(&mut state, Message::Frame(Instant::now()));
+        let _ = update(&mut state, Message::Tick(Instant::now()));
+        click(
+            &mut state,
+            LogicalPoint::new(target.point.x + 2.0, target.point.y + 2.0),
+        );
+
+        assert!(state.camera.expect("camera should exist").zoom > before_camera.zoom);
+        assert_eq!(
+            selected_ids(&state.selection)
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+            target.member_ids
+        );
+        assert_eq!(state.aggregate_drill_returns.len(), 1);
+
+        let _ = update(&mut state, Message::ToggleLeftPanel);
+        let _ = update(&mut state, Message::SelectRightTab(RightTab::Relations));
+        assert_eq!(state.aggregate_drill_returns.len(), 1);
+        let _ = state.handle_escape();
+        assert_eq!(state.selection, before_selection);
+        assert_eq!(state.camera, Some(before_camera));
+        assert_eq!(
+            state.workbench.page(PanelPage::AggregateMembers),
+            before_page
+        );
+        assert_eq!(
+            state.workbench.group_tree_scroll_y(),
+            37.0,
+            "unrelated panel scroll state should survive restore"
+        );
+        assert!(!state.left_panel_open);
+        assert_eq!(state.right_tab, RightTab::Details);
+        assert!(state.aggregate_drill_returns.is_empty());
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn zoom_button_drills_and_clickable_return_restores_the_aggregate_detail() {
+        let mut state = demo_state();
+        let target = demo_target(&mut state, 2);
+        click(&mut state, target.point);
+        let _ = update(
+            &mut state,
+            Message::SelectPage(PanelPage::AggregateMembers, 1),
+        );
+        let before_selection = state.selection.clone();
+        let before_camera = state.camera;
+        let before_page = state.workbench.page(PanelPage::AggregateMembers);
+
+        let _ = update(&mut state, Message::ZoomAggregate);
+        assert!(state.camera.expect("camera should exist").zoom > before_camera.unwrap().zoom);
+        assert_eq!(
+            selected_ids(&state.selection)
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+            target.member_ids
+        );
+        assert_eq!(state.aggregate_drill_returns.len(), 1);
+
+        let _ = update(&mut state, Message::ReturnFromLocate);
+        assert_eq!(state.selection, before_selection);
+        assert_eq!(state.camera, before_camera);
+        assert_eq!(
+            state.workbench.page(PanelPage::AggregateMembers),
+            before_page
+        );
+        assert!(state.aggregate_drill_returns.is_empty());
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn aggregate_drill_returns_are_bounded() {
+        let mut state = demo_state();
+        for _ in 0..MAX_AGGREGATE_DRILL_RETURNS + 3 {
+            let previous = state.capture_reveal_return(RevealReturnKind::AggregateDrill);
+            state.push_aggregate_drill_return(previous);
+        }
+        assert_eq!(
+            state.aggregate_drill_returns.len(),
+            MAX_AGGREGATE_DRILL_RETURNS
+        );
+    }
+
+    #[test]
+    fn parent_drill_keeps_all_members_and_can_drill_a_remaining_child_proxy() {
+        let mut state = demo_state();
+        set_overview(&mut state, 0.02);
+        let parent = visible_aggregate_targets(&state, 64)
+            .into_iter()
+            .max_by_key(|target| target.member_ids.len())
+            .expect("zoomed-out demo should contain an aggregate");
+        let initial_camera = state.camera;
+        let parent_center = state
+            .projection
+            .as_ref()
+            .expect("projection should exist")
+            .logical_to_world(parent.point);
+        click(&mut state, parent.point);
+        click(&mut state, parent.point);
+        assert_eq!(state.aggregate_drill_returns.len(), 1);
+        assert_eq!(selected_ids(&state.selection), parent.member_ids);
+
+        let mut child = None;
+        for zoom in [0.24, 0.2, 0.15, 0.1, 0.05] {
+            state.camera = Some(Camera::new(parent_center, zoom).expect("overview zoom is valid"));
+            state.view_generation = state.view_generation.wrapping_add(1).max(1);
+            state.rebuild_projection(state.base_projection_config(), None);
+            state.tile_pool.cancel_all();
+            assert_eq!(
+                selected_ids(&state.selection)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+                parent.member_ids,
+                "changing to an overview with child proxies must keep all parent members selected"
+            );
+            child = visible_aggregate_targets(&state, 64)
+                .into_iter()
+                .find(|candidate| {
+                    candidate.member_ids.len() < parent.member_ids.len()
+                        && candidate
+                            .member_ids
+                            .iter()
+                            .all(|id| parent.member_ids.contains(id))
+                });
+            if child.is_some() {
+                break;
+            }
+        }
+        let child = child.expect("parent aggregate should contain a visible child proxy");
+        let before_child_zoom = state.camera.expect("camera should exist").zoom;
+        click(&mut state, child.point);
+        click(&mut state, child.point);
+        assert_eq!(state.aggregate_drill_returns.len(), 2);
+        assert!(state.camera.expect("camera should exist").zoom > before_child_zoom);
+        assert_eq!(
+            selected_ids(&state.selection)
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+            child.member_ids
+        );
+
+        let _ = state.handle_escape();
+        assert_eq!(state.aggregate_drill_returns.len(), 1);
+        assert!(matches!(state.selection, Selection::Aggregate { .. }));
+        let _ = state.handle_escape();
+        assert!(state.aggregate_drill_returns.is_empty());
+        assert!(matches!(state.selection, Selection::Aggregate { .. }));
+        assert_eq!(state.camera, initial_camera);
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn different_proxy_jitter_timeout_modifiers_and_cancel_never_drill() {
+        let mut state = demo_state();
+        let targets = demo_targets(&mut state, 2);
+        let first = targets[0].clone();
+        let second = targets[1].clone();
+        let initial_camera = state.camera;
+
+        click(&mut state, first.point);
+        click(&mut state, second.point);
+        assert_eq!(state.camera, initial_camera);
+        assert!(state.aggregate_drill_returns.is_empty());
+
+        set_overview(&mut state, 0.02);
+        let target = demo_target(&mut state, 2);
+        let initial_camera = state.camera;
+        click(&mut state, target.point);
+        click(
+            &mut state,
+            LogicalPoint::new(target.point.x + 8.0, target.point.y),
+        );
+        assert_eq!(state.camera, initial_camera);
+        assert!(state.aggregate_drill_returns.is_empty());
+
+        set_overview(&mut state, 0.02);
+        let target = demo_target(&mut state, 2);
+        click(&mut state, target.point);
+        state
+            .aggregate_click_tracker
+            .last_click
+            .as_mut()
+            .expect("first click should be pending")
+            .started_at =
+            Instant::now() - AGGREGATE_DOUBLE_CLICK_TIMEOUT - Duration::from_millis(1);
+        click(&mut state, target.point);
+        assert_eq!(state.camera, initial_camera);
+        assert!(state.aggregate_drill_returns.is_empty());
+
+        for modifier in [
+            keyboard::Modifiers::SHIFT,
+            keyboard::Modifiers::ALT,
+            keyboard::Modifiers::CTRL,
+            keyboard::Modifiers::LOGO,
+        ] {
+            set_overview(&mut state, 0.02);
+            let target = demo_target(&mut state, 2);
+            let camera = state.camera;
+            state.modifiers = modifier;
+            click(&mut state, target.point);
+            click(&mut state, target.point);
+            assert_eq!(state.camera, camera);
+            assert!(state.aggregate_drill_returns.is_empty());
+        }
+        state.modifiers = keyboard::Modifiers::empty();
+
+        set_overview(&mut state, 0.02);
+        let target = demo_target(&mut state, 2);
+        let camera = state.camera;
+        click(&mut state, target.point);
+        let _ = state.handle_escape();
+        assert_single_aggregate_click_does_not_zoom(&mut state, &target);
+        assert_eq!(state.camera, camera);
+        assert!(state.aggregate_drill_returns.is_empty());
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn pan_unfocus_pan_tool_benchmark_and_view_changes_break_the_click_pair() {
+        let mut state = demo_state();
+        let target = demo_target(&mut state, 2);
+
+        click(&mut state, target.point);
+        send_canvas(
+            &mut state,
+            CanvasEvent::ButtonPressed {
+                button: mouse::Button::Middle,
+                x: target.point.x,
+                y: target.point.y,
+            },
+        );
+        send_canvas(
+            &mut state,
+            CanvasEvent::PointerMoved {
+                x: target.point.x + 12.0,
+                y: target.point.y,
+            },
+        );
+        send_canvas(
+            &mut state,
+            CanvasEvent::ButtonReleased {
+                button: mouse::Button::Middle,
+                x: target.point.x + 12.0,
+                y: target.point.y,
+            },
+        );
+        assert!(state.aggregate_drill_returns.is_empty());
+        assert!(state.aggregate_click_tracker.last_click.is_none());
+
+        set_overview(&mut state, 0.02);
+        let target = demo_target(&mut state, 2);
+        click(&mut state, target.point);
+        let _ = update(
+            &mut state,
+            Message::WindowEvent(window::Id::unique(), window::Event::Unfocused),
+        );
+        assert_single_aggregate_click_does_not_zoom(&mut state, &target);
+        assert!(state.aggregate_drill_returns.is_empty());
+
+        set_overview(&mut state, 0.02);
+        let target = demo_target(&mut state, 2);
+        let camera = state.camera;
+        state.workbench.set_canvas_tool(CanvasTool::Pan);
+        click(&mut state, target.point);
+        click(&mut state, target.point);
+        assert_eq!(state.camera, camera);
+        assert!(state.aggregate_drill_returns.is_empty());
+        state.workbench.set_canvas_tool(CanvasTool::Select);
+
+        set_overview(&mut state, 0.02);
+        let target = demo_target(&mut state, 2);
+        let camera = state.camera;
+        click(&mut state, target.point);
+        let _ = update(&mut state, Message::SetView(ViewMode::Physical));
+        assert!(state.aggregate_click_tracker.press.is_none());
+        assert!(state.aggregate_click_tracker.last_click.is_none());
+        if let Some(target) = visible_aggregate_targets(&state, 1).into_iter().next() {
+            click(&mut state, target.point);
+        }
+        assert_eq!(state.camera, camera);
+        assert!(state.aggregate_drill_returns.is_empty());
+
+        let mut benchmark = demo_state();
+        let target = demo_target(&mut benchmark, 2);
+        benchmark.bench = Some(BenchController::new(
+            BenchCli {
+                mode: BenchMode::Cold,
+                runs: 1,
+                round_index: 0,
+                set: "D3".to_owned(),
+                output: PathBuf::from("unused-bench.jsonl"),
+                tracks: Vec::new(),
+                seconds: 1.0,
+            },
+            Instant::now(),
+            0,
+        ));
+        click(&mut benchmark, target.point);
+        click(&mut benchmark, target.point);
+        assert!(benchmark.aggregate_drill_returns.is_empty());
+        assert!(benchmark.aggregate_click_tracker.last_click.is_none());
+
+        state.tile_pool.cancel_all();
+        benchmark.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn package_and_layout_changes_clear_pending_double_clicks() {
+        let mut state = demo_state();
+        let target = demo_target(&mut state, 2);
+        click(&mut state, target.point);
+        state.accept_normal_loaded(
+            load_sample().expect("sample fixture should load"),
+            Some(SceneOrigin::Builtin(BuiltinNetwork::Sample)),
+        );
+        assert!(state.aggregate_click_tracker.press.is_none());
+        assert!(state.aggregate_click_tracker.last_click.is_none());
+        assert!(state.aggregate_drill_returns.is_empty());
+
+        set_overview(&mut state, 0.02);
+        let target = demo_target(&mut state, 2);
+        click(&mut state, target.point);
+        let _ = update(&mut state, Message::SetLayout(LayoutMode::Hierarchical));
+        assert!(state.aggregate_click_tracker.press.is_none());
+        assert!(state.aggregate_click_tracker.last_click.is_none());
+        assert!(state.aggregate_drill_returns.is_empty());
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn no_actual_zoom_gives_feedback_without_pushing_a_return() {
+        let mut state = demo_state();
+        let target = demo_target(&mut state, 2);
+        click(&mut state, target.point);
+        let target_camera = state
+            .selection_fit_camera()
+            .expect("aggregate should have a fitted camera");
+        let selection = state.selection.clone();
+        state.camera = Some(target_camera);
+        state.cancel_aggregate_click();
+
+        let _ = update(&mut state, Message::ZoomAggregate);
+        assert_eq!(state.selection, selection);
+        assert_eq!(state.camera, Some(target_camera));
+        assert!(state.aggregate_drill_returns.is_empty());
+        let notice = state.notice.as_ref().expect("feedback should be visible");
+        assert_eq!(notice.text, "当前镜头已覆盖该聚合范围，无法继续放大");
+        assert_eq!(notice.tone, NoticeTone::Neutral);
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn aggregate_restore_keeps_prior_navigation_and_incident_hops() {
+        let mut state = demo_state();
+        let target = demo_target(&mut state, 2);
+        click(&mut state, target.point);
+        let drill_camera = state.camera;
+        let drill_selection = state.selection.clone();
+        state.cancel_aggregate_click();
+        let navigation_return = state.capture_reveal_return(RevealReturnKind::Navigation);
+        state.reveal_return = Some(navigation_return.clone());
+
+        click(&mut state, target.point);
+        click(&mut state, target.point);
+        assert_eq!(state.aggregate_drill_returns.len(), 1);
+        assert!(state.reveal_return.is_some());
+
+        let _ = state.handle_escape();
+        assert_eq!(state.selection, drill_selection);
+        assert_eq!(state.camera, drill_camera);
+        assert_eq!(
+            state.reveal_return.as_ref().unwrap().kind,
+            RevealReturnKind::Navigation
+        );
+        assert!(state.aggregate_drill_returns.is_empty());
+
+        let incident_selection = state.selection.clone();
+        let incident_camera = state.camera;
+        state.incident_hop_return = Some(state.capture_reveal_return(RevealReturnKind::Locate));
+        let jump_target = visible_aggregate_targets(&state, 1)
+            .into_iter()
+            .next()
+            .expect("aggregate should remain visible after restore");
+        click(&mut state, jump_target.point);
+        click(&mut state, jump_target.point);
+        assert_eq!(state.aggregate_drill_returns.len(), 1);
+        let _ = state.handle_escape();
+        assert!(state.incident_hop_return.is_some());
+        let _ = state.handle_escape();
+        assert!(state.incident_hop_return.is_none());
+        assert_eq!(state.selection, incident_selection);
+        assert_eq!(state.camera, incident_camera);
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn drag_release_beyond_slop_is_not_a_double_click() {
+        let mut state = demo_state();
+        let target = demo_target(&mut state, 2);
+        let camera = state.camera;
+        click(&mut state, target.point);
+        send_canvas(
+            &mut state,
+            CanvasEvent::ButtonPressed {
+                button: mouse::Button::Left,
+                x: target.point.x,
+                y: target.point.y,
+            },
+        );
+        send_canvas(
+            &mut state,
+            CanvasEvent::PointerMoved {
+                x: target.point.x + 14.0,
+                y: target.point.y,
+            },
+        );
+        send_canvas(
+            &mut state,
+            CanvasEvent::ButtonReleased {
+                button: mouse::Button::Left,
+                x: target.point.x + 14.0,
+                y: target.point.y,
+            },
+        );
+        assert_eq!(state.camera, camera);
+        assert!(state.aggregate_drill_returns.is_empty());
+        assert!(state.aggregate_click_tracker.last_click.is_none());
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn moving_away_while_pressed_permanently_cancels_the_double_click_chain() {
+        let mut state = demo_state();
+        let target = demo_target(&mut state, 2);
+        let camera = state.camera;
+
+        click(&mut state, target.point);
+        send_canvas(
+            &mut state,
+            CanvasEvent::ButtonPressed {
+                button: mouse::Button::Left,
+                x: target.point.x,
+                y: target.point.y,
+            },
+        );
+        send_canvas(
+            &mut state,
+            CanvasEvent::PointerMoved {
+                x: target.point.x + 12.0,
+                y: target.point.y,
+            },
+        );
+        send_canvas(
+            &mut state,
+            CanvasEvent::PointerMoved {
+                x: target.point.x,
+                y: target.point.y,
+            },
+        );
+        assert!(state.aggregate_click_tracker.press.is_none());
+        assert!(state.aggregate_click_tracker.last_click.is_none());
+        send_canvas(
+            &mut state,
+            CanvasEvent::ButtonReleased {
+                button: mouse::Button::Left,
+                x: target.point.x,
+                y: target.point.y,
+            },
+        );
+        assert_eq!(state.camera, camera);
+        assert!(state.aggregate_drill_returns.is_empty());
+
+        click(&mut state, target.point);
+        assert_eq!(state.camera, camera);
+        assert!(state.aggregate_drill_returns.is_empty());
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn locate_and_incident_returns_interleave_with_aggregate_returns_by_recency() {
+        fn set_marker(
+            state: &mut AppState,
+            node_id: &str,
+            zoom: f64,
+        ) -> (Selection, Option<Camera>) {
+            let center = state
+                .scene
+                .as_ref()
+                .expect("scene should exist")
+                .bounds()
+                .center();
+            state.selection = Selection::Node {
+                id: node_id.to_owned(),
+            };
+            state.camera = Some(Camera::new(center, zoom).expect("marker zoom should be valid"));
+            (state.selection.clone(), state.camera)
+        }
+
+        for temporary_kind in [
+            TemporaryReturnKind::Locate,
+            TemporaryReturnKind::IncidentHop,
+        ] {
+            for aggregate_first in [true, false] {
+                let mut state = demo_state();
+                let node_ids = state
+                    .scene
+                    .as_ref()
+                    .expect("scene should exist")
+                    .snapshot()
+                    .nodes
+                    .iter()
+                    .take(3)
+                    .map(|node| node.id.clone())
+                    .collect::<Vec<_>>();
+
+                let marker_a = set_marker(&mut state, &node_ids[0], 0.125);
+                let marker_b;
+                if aggregate_first {
+                    let aggregate = state.capture_reveal_return(RevealReturnKind::AggregateDrill);
+                    state.aggregate_drill_returns.push_back(aggregate);
+                    marker_b = set_marker(&mut state, &node_ids[1], 0.25);
+                    let temporary = state.capture_reveal_return(RevealReturnKind::Locate);
+                    match temporary_kind {
+                        TemporaryReturnKind::Locate => state.reveal_return = Some(temporary),
+                        TemporaryReturnKind::IncidentHop => {
+                            state.incident_hop_return = Some(temporary);
+                        }
+                        _ => unreachable!(),
+                    }
+                } else {
+                    let temporary = state.capture_reveal_return(RevealReturnKind::Locate);
+                    match temporary_kind {
+                        TemporaryReturnKind::Locate => state.reveal_return = Some(temporary),
+                        TemporaryReturnKind::IncidentHop => {
+                            state.incident_hop_return = Some(temporary);
+                        }
+                        _ => unreachable!(),
+                    }
+                    marker_b = set_marker(&mut state, &node_ids[1], 0.25);
+                    let aggregate = state.capture_reveal_return(RevealReturnKind::AggregateDrill);
+                    state.aggregate_drill_returns.push_back(aggregate);
+                }
+                let _marker_c = set_marker(&mut state, &node_ids[2], 0.5);
+
+                let first = if aggregate_first {
+                    temporary_kind
+                } else {
+                    TemporaryReturnKind::AggregateDrill
+                };
+                let second = if aggregate_first {
+                    TemporaryReturnKind::AggregateDrill
+                } else {
+                    temporary_kind
+                };
+                assert_eq!(state.temporary_return_kind(), Some(first));
+                let _ = state.handle_escape();
+                assert_eq!(state.selection, marker_b.0);
+                assert_eq!(state.camera, marker_b.1);
+                assert_eq!(state.temporary_return_kind(), Some(second));
+
+                let _ = state.handle_escape();
+                assert_eq!(state.selection, marker_a.0);
+                assert_eq!(state.camera, marker_a.1);
+                assert_eq!(state.temporary_return_kind(), None);
+                state.tile_pool.cancel_all();
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "loads multi-megabyte D3 and D10 benchmark fixtures"]
+    fn d3_and_d10_first_screen_aggregates_drill_in_app_state() {
+        for (file, expected_nodes) in [("D3.topo.json", 3_000usize), ("D10.topo.json", 10_000usize)]
+        {
+            let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/bench")
+                .join(file);
+            let loaded =
+                load_pipeline_cancellable(&fixture_path, &|| false).expect("bench fixture loads");
+            assert_eq!(loaded.scene.snapshot().nodes.len(), expected_nodes);
+            let mut state = app_state_for(loaded, Some(SceneOrigin::File));
+            state.canvas_logical_size = Some(Size::new(904.0, 820.0));
+            let camera = Camera::fit_all(
+                state.scene.as_ref().expect("scene should exist").bounds(),
+                topo_render::LogicalSize::new(904.0, 820.0),
+                32.0,
+            )
+            .expect("first screen camera fits");
+            state.camera = Some(camera);
+            state.view_generation = state.view_generation.wrapping_add(1).max(1);
+            state.rebuild_projection(state.base_projection_config(), None);
+            state.tile_pool.cancel_all();
+            assert!(
+                state
+                    .projection
+                    .as_ref()
+                    .expect("projection should exist")
+                    .stats()
+                    .visible_aggregates
+                    > 0,
+                "{file} first screen should expose aggregates"
+            );
+            let target = visible_aggregate_targets(&state, 1)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| {
+                    panic!("{file} should expose a pickable first-screen aggregate")
+                });
+            let before_zoom = camera.zoom;
+            click(&mut state, target.point);
+            click(&mut state, target.point);
+            assert!(
+                state.camera.expect("camera should exist").zoom > before_zoom,
+                "{file} aggregate drill should magnify"
+            );
+            assert_eq!(
+                selected_ids(&state.selection)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+                target.member_ids
+            );
+            assert_eq!(state.aggregate_drill_returns.len(), 1);
+            state.tile_pool.cancel_all();
+        }
+    }
+}
