@@ -27,14 +27,18 @@ fn port_link_page<'a>(state: &AppState, links: &'a [LinkIndex]) -> PortLinkPage<
     }
 }
 
+fn link_is_filtered_out(state: &AppState, scene: &Scene, link_index: LinkIndex) -> bool {
+    !link_visible_in_layers(scene, link_index, state.layers, state.link_plane.as_deref())
+}
+
 fn page_source(
     state: &AppState,
     scene: &Scene,
     link_index: LinkIndex,
 ) -> Option<super::QuickSource> {
     let mut source = quick_source_for_link(scene, link_index)?;
-    if !link_visible_in_layers(scene, link_index, state.layers, state.link_plane.as_deref()) {
-        source.detail.push_str(" · 筛选外");
+    if link_is_filtered_out(state, scene, link_index) {
+        source.detail = format!("筛选外 · {}", source.detail);
     }
     Some(source)
 }
@@ -86,13 +90,20 @@ pub(super) fn selected_port_links(
     ];
     if links.is_empty() {
         children.push(muted_note(
-            "该端口没有关联链路，请选择具体网元或链路作为假设源。",
+            "此端口没有关联链路，点击画布空白处查看全网异常。",
         ));
         return Some(children);
     }
 
     children.push(muted_note("选择一条关联链路作为假设源"));
     let page = port_link_page(state, links);
+    if page
+        .links
+        .iter()
+        .any(|&link_index| link_is_filtered_out(state, scene, link_index))
+    {
+        children.push(muted_note("筛选外链路点击后会临时解除筛选并定位。"));
+    }
     if page_has_control_only(scene, page.links) {
         children.push(muted_note("控制 / 管理面或心跳 / 保活链路仅分析两端。"));
     }
@@ -316,7 +327,7 @@ mod tests {
             source.target,
             FocusTarget::Link("wan-phy-p1-pe1".to_owned())
         );
-        assert!(source.detail.ends_with(" · 筛选外"));
+        assert!(source.detail.starts_with("筛选外 · "));
         assert!(state.incident.is_none());
 
         let _ = update(&mut state, Message::SetIncidentSource(source.target));
@@ -426,7 +437,7 @@ mod tests {
         let page = port_link_page(&state, links);
         assert_eq!(page.links.len(), 1);
         let source = page_source(&state, &scene, page.links[0]).unwrap();
-        assert!(source.detail.ends_with(" · 筛选外"));
+        assert!(source.detail.starts_with("筛选外 · "));
 
         let _ = update(&mut state, Message::SetIncidentSource(source.target));
         assert_eq!(state.view_mode, ViewMode::Comprehensive);
@@ -436,6 +447,17 @@ mod tests {
             Some("已跨图层定位并切换到综合视图 · Esc 返回")
         );
         assert!(state.incident.is_some());
+    }
+
+    #[test]
+    fn selected_port_panel_does_not_build_or_repeat_global_quick_sources() {
+        let mut state = fixture_state("operations.topo.json");
+        select_port(&mut state, "pe-01:ge0-0-1");
+        assert_eq!(state.workbench.quick_sources.len(), 0);
+
+        let _ = super::super::panel(&state);
+
+        assert_eq!(state.workbench.quick_sources.len(), 0);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
 use iced::widget::text::Wrapping;
-use iced::widget::{button, container, row, space, text, Column, Row};
+use iced::widget::{button, container, row, text, Column, Row};
 use iced::{Alignment, Element, Length};
 use topo_core::{Direction, Link, LinkIndex, NodeIndex, Snapshot, Status};
 use topo_render::{DetailLevel, Scene};
@@ -534,25 +534,10 @@ fn empty_panel(state: &AppState, scene: &Scene, snapshot: &Snapshot) -> Element<
     };
     if let Some(port_children) = ports::selected_port_links(state, scene, snapshot) {
         children.extend(port_children);
-    } else if let Some((target, name)) = selected {
-        children.push(
-            button(
-                row![
-                    ui::icon(Icon::Siren, 14.0, iced::Color::WHITE),
-                    text(format!("设为事故源：{}", super::truncate_chars(&name, 18)))
-                        .size(13)
-                        .color(iced::Color::WHITE)
-                        .wrapping(Wrapping::None),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .on_press(Message::SetIncidentSource(target))
-            .style(ui::danger_button_style)
-            .padding([7, 11])
-            .width(Length::Fill)
-            .into(),
-        );
+        return Column::with_children(children).spacing(8).into();
+    }
+    if let Some((target, name)) = selected {
+        children.push(selected_source_button(target, name));
     } else {
         children.push(
             container(
@@ -609,6 +594,27 @@ fn empty_panel(state: &AppState, scene: &Scene, snapshot: &Snapshot) -> Element<
         ));
     }
     Column::with_children(children).spacing(8).into()
+}
+
+fn selected_source_button(target: FocusTarget, name: String) -> Element<'static, Message> {
+    button(
+        row![
+            ui::icon(Icon::Siren, 14.0, iced::Color::WHITE),
+            text(format!("设为事故源：{}", super::truncate_chars(&name, 18)))
+                .size(13)
+                .color(iced::Color::WHITE)
+                .wrapping(Wrapping::WordOrGlyph)
+                .width(Length::Fill),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .width(Length::Fill),
+    )
+    .on_press(Message::SetIncidentSource(target))
+    .style(ui::danger_button_style)
+    .padding([7, 11])
+    .width(Length::Fill)
+    .into()
 }
 
 fn quick_source_button(source: QuickSource) -> Element<'static, Message> {
@@ -965,8 +971,8 @@ fn group_target_section(
                         .size(13)
                         .font(ui::medium_font())
                         .color(ui::TEXT)
-                        .wrapping(Wrapping::None),
-                    space::horizontal(),
+                        .wrapping(Wrapping::WordOrGlyph)
+                        .width(Length::Fill),
                     ui::icon(Icon::LocateFixed, 12.0, ui::TEXT_SECONDARY),
                 ]
                 .spacing(6)
@@ -1014,9 +1020,10 @@ fn source_title(scene: &Scene, source: &IncidentSource) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_quick_sources, display_name, incident_controls, incident_direction_buttons,
-        incident_radius_buttons, link_depth_label, link_display_name, link_endpoint_pair,
-        quick_source_button, quick_source_for_link, PanelPage, QuickSource, QuickSourceCache,
+        build_quick_sources, display_name, group_target_section, incident_controls,
+        incident_direction_buttons, incident_radius_buttons, link_depth_label, link_display_name,
+        link_endpoint_pair, quick_source_button, quick_source_for_link, selected_source_button,
+        PanelPage, QuickSource, QuickSourceCache,
     };
     use crate::analysis::{
         FocusTarget, IncidentAnalysis, IncidentDirection, IncidentSource, NetworkSummary, ViewMode,
@@ -1026,10 +1033,11 @@ mod tests {
     use crate::cli::CliOptions;
     use crate::pipeline::load_pipeline;
     use iced::advanced::{layout, widget::tree};
-    use iced::widget::Row;
+    use iced::widget::{Column, Row};
     use iced::{Element, Length, Size};
     use serde_json::json;
     use std::path::PathBuf;
+    use std::sync::Arc;
     use topo_core::{Direction, Extensions, Layer, Limits, Link, Point, Status};
     use topo_render::Scene;
 
@@ -1119,6 +1127,25 @@ mod tests {
             action.bounds().x + action.bounds().width
                 <= content.bounds().x + content.bounds().width + 0.5
         );
+    }
+
+    fn assert_panel_element_fits(
+        mut element: Element<'static, Message>,
+        width: f32,
+    ) -> layout::Node {
+        let renderer = iced::Renderer::new(crate::ui::ui_font(), 16.0.into());
+        let mut tree = tree::Tree::new(&element);
+        let node = element.as_widget_mut().layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, Size::new(width, 2_000.0)),
+        );
+        assert!((node.size().width - width).abs() < 0.5);
+        assert!(
+            layout_max_right(layout::Layout::new(&node)) <= width + 0.5,
+            "panel element overflowed {width}pt"
+        );
+        node
     }
 
     #[test]
@@ -1438,6 +1465,63 @@ mod tests {
         };
         for width in [214.0_f32, 304.0] {
             assert_quick_source_fits(long_ascii.clone(), width);
+        }
+    }
+
+    #[test]
+    fn long_selected_source_and_group_names_fit_narrow_panels() {
+        let long_group_name = "长".repeat(256);
+        let long_node_name = "设备".repeat(128);
+        let scene = scene_from_value(json!({
+            "schema_version": "1.0",
+            "network_id": "incident-long-panel-labels",
+            "name": "Incident long panel labels",
+            "groups": [
+                {"id": "long-group", "name": long_group_name}
+            ],
+            "nodes": [
+                {
+                    "id": "node-id",
+                    "name": long_node_name.clone(),
+                    "group_id": "long-group",
+                    "layers": ["physical"]
+                }
+            ],
+            "ports": [],
+            "links": []
+        }));
+        let (mut state, _) = boot(CliOptions {
+            file: None,
+            capture_dir: None,
+            bench: None,
+            smoke_exit_ms: None,
+        });
+        state.scene = Some(Arc::new(scene.clone()));
+        state.summary = Some(NetworkSummary::from_scene(&scene));
+        let group_ids = vec!["long-group".to_owned()];
+
+        for width in [214.0_f32, 304.0] {
+            let source_button = selected_source_button(
+                FocusTarget::Node("node-id".to_owned()),
+                long_node_name.clone(),
+            );
+            let source_node = assert_panel_element_fits(source_button, width);
+            assert!(source_node.size().height > 24.0);
+
+            let group_children = group_target_section(
+                &state,
+                &scene,
+                "相关分组",
+                &group_ids,
+                PanelPage::IncidentGroups,
+                "当前范围内没有相关分组",
+            );
+            let group_panel: Element<'static, Message> = Column::with_children(group_children)
+                .spacing(8)
+                .width(Length::Fill)
+                .into();
+            let group_node = assert_panel_element_fits(group_panel, width);
+            assert!(group_node.size().height > 40.0);
         }
     }
 }

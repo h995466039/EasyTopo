@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use iced::widget::{button, container, row};
 use iced::{Alignment, Element, Length};
-use topo_core::{AdjacencyDirection, Layer, LayerMask, NodeIndex};
+use topo_core::{AdjacencyDirection, Layer, LayerMask, Node, NodeIndex};
 use topo_render::Scene;
 
 use super::{
@@ -489,9 +489,17 @@ fn parallel_group_title(scene: &Scene, group: &ParallelLinkGroup) -> String {
         snapshot
             .nodes
             .get(node as usize)
-            .map_or_else(|| "未知网元".to_owned(), |node| node.name.clone())
+            .map_or_else(|| "未知网元".to_owned(), parallel_group_node_name)
     };
     format!("{} — {}", name(group.node_a), name(group.node_b))
+}
+
+fn parallel_group_node_name(node: &Node) -> String {
+    if node.name.trim().is_empty() {
+        node.id.clone()
+    } else {
+        node.name.clone()
+    }
 }
 
 fn relation_button(item: &RelationItem) -> Element<'static, Message> {
@@ -548,14 +556,14 @@ fn relation_button(item: &RelationItem) -> Element<'static, Message> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parallel_group_title, RelationCache};
+    use super::{parallel_group_node_name, parallel_group_title, RelationCache};
     use crate::analysis::{FocusTarget, RelationSection, ViewMode};
     use crate::app::{boot, update, Message, SceneOrigin};
     use crate::cli::CliOptions;
     use iced::Size;
     use serde_json::json;
     use std::path::PathBuf;
-    use topo_core::{LayerMask, Limits, Point};
+    use topo_core::{Extensions, LayerMask, Limits, Node, Point, Status, Tier};
     use topo_render::Scene;
 
     fn fixture_path(file: &str) -> PathBuf {
@@ -683,6 +691,22 @@ mod tests {
         assert_eq!(title, "A — B");
         assert!(!title.contains('↔'));
         assert!(!title.contains('→'));
+    }
+
+    #[test]
+    fn parallel_group_node_name_falls_back_to_id_for_blank_names() {
+        let node = Node {
+            id: "fallback-node".to_owned(),
+            name: " \t".to_owned(),
+            tier: Tier::Unknown,
+            status: Status::Unknown,
+            layers: LayerMask::from_bits(0b111),
+            group_id: None,
+            position: None,
+            extensions: Extensions::new(),
+        };
+
+        assert_eq!(parallel_group_node_name(&node), "fallback-node");
     }
 
     #[test]
