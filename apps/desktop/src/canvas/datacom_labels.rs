@@ -2641,7 +2641,6 @@ mod tests {
             .iter()
             .any(|rect| rect.contains(Point::new(far_center.x as f32, far_center.y as f32,))));
         assert!(occupied.rects.len() < 12);
-        drop(context);
 
         let focused_link = scene.link_index("l0").expect("focus link exists");
         let link_selection = Selection::Link {
@@ -2982,7 +2981,6 @@ mod tests {
         let badge_width = annotation_badge_width("CAPWAP", LINK_ANNOTATION_FONT_SIZE);
         let badge_text_width = annotation_text_width("CAPWAP", LINK_ANNOTATION_FONT_SIZE);
         assert!(badge_width - badge_text_width >= HORIZONTAL_PADDING * 2.0 - f64::EPSILON);
-        assert!(HORIZONTAL_PADDING >= 8.0);
 
         let vni_text = "Overlay · VNI 10010";
         let compact_vni_width = annotation_badge_width(vni_text, LINK_ANNOTATION_FONT_SIZE);
@@ -3012,6 +3010,11 @@ mod tests {
         let badge_center = (badge_rect.min_x + badge_rect.max_x) * 0.5;
         assert!(f64::from(text_position.x) >= badge_rect.min_x + HORIZONTAL_PADDING);
         assert!((rendered_center - badge_center).abs() < 1.0e-4);
+        let left_padding = f64::from(text_position.x) - badge_rect.min_x;
+        let right_padding = badge_rect.max_x
+            - f64::from(text_position.x)
+            - annotation_text_width(vni_text, LINK_ANNOTATION_FONT_SIZE);
+        assert!(left_padding + right_padding >= 16.0);
 
         let label_text_width = super::super::label_text_width("接入 S-01", 12.0);
         let label_text_estimate =

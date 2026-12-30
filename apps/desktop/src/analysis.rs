@@ -955,30 +955,61 @@ pub fn original_positions(
     snapshot: &Snapshot,
     fallback: &[topo_core::Point],
 ) -> Vec<topo_core::Point> {
-    snapshot
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(index, node)| {
-            node.position.unwrap_or_else(|| {
-                fallback
-                    .get(index)
-                    .copied()
-                    .unwrap_or_else(|| topo_core::Point::new(0.0, 0.0))
-            })
-        })
-        .collect()
+    original_positions_cancellable(snapshot, fallback, &|| false)
+        .expect("non-cancellable original layout cannot be cancelled")
+}
+
+const POSITION_CANCEL_POLL_INTERVAL: usize = 256;
+
+fn position_work_cancelled(progress: usize, cancel: &(dyn Fn() -> bool + Sync)) -> bool {
+    progress % POSITION_CANCEL_POLL_INTERVAL == 0 && cancel()
+}
+
+pub(crate) fn original_positions_cancellable(
+    snapshot: &Snapshot,
+    fallback: &[topo_core::Point],
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Option<Vec<topo_core::Point>> {
+    let mut positions = Vec::with_capacity(snapshot.nodes.len());
+    for (index, node) in snapshot.nodes.iter().enumerate() {
+        if position_work_cancelled(index, cancel) {
+            return None;
+        }
+        positions.push(node.position.unwrap_or_else(|| {
+            fallback
+                .get(index)
+                .copied()
+                .unwrap_or_else(|| topo_core::Point::new(0.0, 0.0))
+        }));
+    }
+    if cancel() {
+        return None;
+    }
+    Some(positions)
 }
 
 pub fn circular_positions(snapshot: &Snapshot) -> Vec<topo_core::Point> {
-    let node_count = snapshot.nodes.len();
-    if node_count == 0 {
-        return Vec::new();
-    }
+    circular_positions_cancellable(snapshot, &|| false)
+        .expect("non-cancellable circular layout cannot be cancelled")
+}
 
+pub(crate) fn circular_positions_cancellable(
+    snapshot: &Snapshot,
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Option<Vec<topo_core::Point>> {
+    let node_count = snapshot.nodes.len();
     let mut by_tier = [Vec::<usize>::new(), Vec::new(), Vec::new(), Vec::new()];
     for (index, node) in snapshot.nodes.iter().enumerate() {
+        if position_work_cancelled(index, cancel) {
+            return None;
+        }
         by_tier[tier_rank(node.tier)].push(index);
+    }
+    if cancel() {
+        return None;
+    }
+    if node_count == 0 {
+        return Some(Vec::new());
     }
     for indexes in &mut by_tier {
         indexes.sort_by(|&left, &right| {
@@ -989,11 +1020,20 @@ pub fn circular_positions(snapshot: &Snapshot) -> Vec<topo_core::Point> {
                 .cmp(&right_node.group_id)
                 .then_with(|| left_node.id.cmp(&right_node.id))
         });
+        if cancel() {
+            return None;
+        }
     }
 
     let known_groups = by_tier[..3].iter().map(Vec::len).sum::<usize>();
     if known_groups == 0 || known_groups * 5 < node_count * 4 {
-        let mut order = (0..node_count).collect::<Vec<_>>();
+        let mut order = Vec::with_capacity(node_count);
+        for index in 0..node_count {
+            if position_work_cancelled(index, cancel) {
+                return None;
+            }
+            order.push(index);
+        }
         order.sort_by(|&left, &right| {
             let left_node = &snapshot.nodes[left];
             let right_node = &snapshot.nodes[right];
@@ -1002,6 +1042,9 @@ pub fn circular_positions(snapshot: &Snapshot) -> Vec<topo_core::Point> {
                 .cmp(&right_node.group_id)
                 .then_with(|| left_node.id.cmp(&right_node.id))
         });
+        if cancel() {
+            return None;
+        }
         let spacing = if node_count <= 250 { 42.0 } else { 6.0 };
         let radius = if node_count == 1 {
             0.0
@@ -1010,9 +1053,15 @@ pub fn circular_positions(snapshot: &Snapshot) -> Vec<topo_core::Point> {
         };
         let mut positions = vec![topo_core::Point::new(0.0, 0.0); node_count];
         for (slot, index) in order.into_iter().enumerate() {
+            if position_work_cancelled(slot, cancel) {
+                return None;
+            }
             positions[index] = ring_point(radius, slot, node_count);
         }
-        return positions;
+        if cancel() {
+            return None;
+        }
+        return Some(positions);
     }
 
     let core_count = by_tier[0].len();
@@ -1050,9 +1099,14 @@ pub fn circular_positions(snapshot: &Snapshot) -> Vec<topo_core::Point> {
     ];
 
     let mut positions = vec![topo_core::Point::new(0.0, 0.0); node_count];
+    let mut placed = 0;
     for (group_index, indexes) in by_tier.iter().enumerate() {
         let radius = radii[group_index];
         for (slot, &node_index) in indexes.iter().enumerate() {
+            if position_work_cancelled(placed, cancel) {
+                return None;
+            }
+            placed += 1;
             positions[node_index] = if group_index == 0 && indexes.len() == 1 {
                 topo_core::Point::new(0.0, 0.0)
             } else {
@@ -1060,7 +1114,10 @@ pub fn circular_positions(snapshot: &Snapshot) -> Vec<topo_core::Point> {
             };
         }
     }
-    positions
+    if cancel() {
+        return None;
+    }
+    Some(positions)
 }
 
 fn ring_point(radius: f64, slot: usize, count: usize) -> topo_core::Point {
@@ -1073,26 +1130,38 @@ pub fn hierarchical_positions(
     snapshot: &Snapshot,
     fallback: &[topo_core::Point],
 ) -> Vec<topo_core::Point> {
+    hierarchical_positions_cancellable(snapshot, fallback, &|| false)
+        .expect("non-cancellable hierarchical layout cannot be cancelled")
+}
+
+pub(crate) fn hierarchical_positions_cancellable(
+    snapshot: &Snapshot,
+    fallback: &[topo_core::Point],
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Option<Vec<topo_core::Point>> {
     let mut stripped = snapshot.clone();
-    let nodes = snapshot
-        .nodes
-        .iter()
-        .cloned()
-        .map(|mut node| {
-            node.position = None;
-            node
-        })
-        .collect::<Vec<_>>();
+    let mut nodes = Vec::with_capacity(snapshot.nodes.len());
+    for (index, node) in snapshot.nodes.iter().enumerate() {
+        if position_work_cancelled(index, cancel) {
+            return None;
+        }
+        let mut node = node.clone();
+        node.position = None;
+        nodes.push(node);
+    }
+    if cancel() {
+        return None;
+    }
     stripped.nodes = nodes.into();
-    topo_layout::place(&stripped, &LayoutOptions::default(), &|| false)
-        .map(|layout| layout.positions)
-        .unwrap_or_else(|_| {
-            if fallback.len() == snapshot.nodes.len() {
-                fallback.to_vec()
-            } else {
-                vec![topo_core::Point::new(0.0, 0.0); snapshot.nodes.len()]
-            }
-        })
+    match topo_layout::place(&stripped, &LayoutOptions::default(), cancel) {
+        Ok(layout) => Some(layout.positions),
+        Err(topo_layout::LayoutError::Cancelled) => None,
+        Err(_) => Some(if fallback.len() == snapshot.nodes.len() {
+            fallback.to_vec()
+        } else {
+            vec![topo_core::Point::new(0.0, 0.0); snapshot.nodes.len()]
+        }),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

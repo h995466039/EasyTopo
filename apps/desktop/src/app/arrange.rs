@@ -278,7 +278,7 @@ impl AppState {
         let Some(scene) = self.scene.clone() else {
             return Task::none();
         };
-        self.zoom_preview = None;
+        let _ = self.finish_current_zoom_preview();
         self.layout_request_seq = self.layout_request_seq.wrapping_add(1).max(1);
         let request_id = self.layout_request_seq;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -466,7 +466,7 @@ impl AppState {
             return false;
         }
         let switched_mode = self.layout_mode != mode;
-        self.zoom_preview = None;
+        let _ = self.finish_current_zoom_preview();
         self.layout_mode = mode;
         self.cache_layout_positions(mode, positions);
         self.notice = Some(WorkbenchNotice {
@@ -889,7 +889,7 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::process;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::Ordering;
     use std::sync::Arc;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
     use topo_core::Point as WorldPoint;
@@ -916,6 +916,15 @@ mod tests {
         state_from_loaded(
             load_builtin(entry).expect("builtin fixture should load"),
             Some(SceneOrigin::Builtin(entry)),
+        )
+    }
+
+    fn d3_state() -> AppState {
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/bench/D3.topo.json");
+        state_from_loaded(
+            load_pipeline(&path).expect("D3 benchmark fixture should load"),
+            None,
         )
     }
 
@@ -1015,11 +1024,12 @@ mod tests {
             .pending_layout
             .as_ref()
             .expect("async layout should be pending");
+        let cancel = Arc::clone(&pending.cancel);
         let result = worker::run_layout_job(
             state.package.clone().unwrap(),
             state.initial_positions.clone(),
             pending.operation,
-            Arc::new(AtomicBool::new(false)),
+            cancel,
         );
         (pending.request_id, result)
     }
@@ -1217,6 +1227,123 @@ mod tests {
         assert_eq!(preserve_layout_state(&solution), before_solution);
         assert_eq!(solution.notice.as_ref().unwrap().tone, NoticeTone::Neutral);
         assert!(solution.notice.as_ref().unwrap().text.contains("一致"));
+    }
+
+    #[test]
+    fn unchanged_layout_click_commits_active_zoom_preview_into_projection() {
+        let mut state = state_for(BuiltinNetwork::BranchHa);
+        let _ = update(&mut state, Message::SetLayout(LayoutMode::Circular));
+        let _ = update(&mut state, Message::UndoGeometry);
+        assert!(state.geometry_history.can_redo());
+        let scene_ptr = Arc::as_ptr(state.scene.as_ref().unwrap()) as usize;
+        let undo_len = state.geometry_history.undo_len();
+        let edit_version = state.edit_version;
+        let modified = state.modified;
+        let selection = state.selection.clone();
+        let initial_camera = state.camera.expect("loaded scene has a camera");
+
+        state.update_zoom_preview(1.5, LogicalPoint::new(420.0, 310.0), true);
+        let zoomed_camera = state.camera.expect("zoom preview updates the camera");
+        assert_ne!(zoomed_camera, initial_camera);
+        assert!(state.zoom_preview.is_some());
+        let preview_projection_ptr = Arc::as_ptr(state.projection.as_ref().unwrap()) as usize;
+        let projection_generation = state.projection_generation;
+
+        let task = update(&mut state, Message::SetLayout(LayoutMode::Auto));
+
+        assert_eq!(task.units(), 0);
+        assert!(state.zoom_preview.is_none());
+        assert_eq!(state.camera, Some(zoomed_camera));
+        assert_eq!(state.projection.as_ref().unwrap().camera(), zoomed_camera);
+        assert_ne!(
+            Arc::as_ptr(state.projection.as_ref().unwrap()) as usize,
+            preview_projection_ptr
+        );
+        assert_eq!(
+            state.projection_generation,
+            projection_generation.wrapping_add(1).max(1)
+        );
+        assert_eq!(state.layout_mode, LayoutMode::Auto);
+        assert_eq!(
+            Arc::as_ptr(state.scene.as_ref().unwrap()) as usize,
+            scene_ptr
+        );
+        assert_eq!(state.geometry_history.undo_len(), undo_len);
+        assert!(state.geometry_history.can_redo());
+        assert_eq!(state.edit_version, edit_version);
+        assert_eq!(state.modified, modified);
+        assert_eq!(state.selection, selection);
+    }
+
+    #[test]
+    fn d3_benchmark_uses_natural_async_task_and_rejects_cancelled_late_result() {
+        let mut state = d3_state();
+        assert!(!state.layout_force_async);
+        let scene = state.scene.as_ref().expect("D3 scene loaded");
+        assert_eq!(scene.node_count(), 3_000);
+        assert_eq!(scene.link_count(), 9_000);
+        assert!(state.layout_should_run_async());
+        let before_positions = positions(&state);
+
+        let first_task = update(&mut state, Message::SetLayout(LayoutMode::Circular));
+        assert_eq!(first_task.units(), 1);
+        let (first_request, late_result) = pending_job(&state);
+        assert!(matches!(
+            late_result,
+            LayoutTaskResult::Ready(ref prepared) if prepared.mode == LayoutMode::Circular
+        ));
+
+        let cancel_task = update(&mut state, Message::CancelLayout);
+        assert_eq!(cancel_task.units(), 0);
+        assert!(state.pending_layout.is_none());
+
+        let second_task = update(&mut state, Message::SetLayout(LayoutMode::Circular));
+        assert_eq!(second_task.units(), 1);
+        let second_request = state
+            .pending_layout
+            .as_ref()
+            .expect("rearrange after cancel should create a new pending request")
+            .request_id;
+        assert_ne!(second_request, first_request);
+
+        let late_task = update(
+            &mut state,
+            Message::LayoutReady {
+                request_id: first_request,
+                result: Box::new(late_result),
+            },
+        );
+        assert_eq!(late_task.units(), 0);
+        assert_eq!(
+            state
+                .pending_layout
+                .as_ref()
+                .map(|pending| pending.request_id),
+            Some(second_request)
+        );
+        assert_eq!(positions(&state), before_positions);
+
+        let (receipt_request, second_result) = pending_job(&state);
+        assert_eq!(receipt_request, second_request);
+        let expected_positions = match &second_result {
+            LayoutTaskResult::Ready(prepared) => prepared.positions.clone(),
+            result => panic!("D3 circular worker should finish, got {result:?}"),
+        };
+        let receipt_task = update(
+            &mut state,
+            Message::LayoutReady {
+                request_id: second_request,
+                result: Box::new(second_result),
+            },
+        );
+
+        assert_eq!(receipt_task.units(), 0);
+        assert!(state.pending_layout.is_none());
+        assert_eq!(state.layout_mode, LayoutMode::Circular);
+        assert_ne!(expected_positions, before_positions);
+        assert_eq!(positions(&state), expected_positions);
+        assert_eq!(state.geometry_history.undo_len(), 1);
+        assert!(state.notice.as_ref().unwrap().text.contains("可撤销"));
     }
 
     #[test]
