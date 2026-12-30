@@ -4708,6 +4708,8 @@ impl AppState {
         self.layout_mode = LayoutMode::Auto;
         self.right_tab = RightTab::Details;
         self.incident = None;
+        self.reveal_return = None;
+        self.incident_hop_return = None;
         self.layers = self.view_mode.layer_mask();
         self.link_plane = None;
         self.scene = Some(Arc::new(scene));
@@ -8066,6 +8068,63 @@ mod tests {
         assert!(!state.workbench.legend_expanded);
         assert!(!state.model.pan_tool);
         assert_eq!(state.scene_origin, None);
+    }
+
+    #[test]
+    fn bench_track_reset_clears_incident_hop_and_earlier_reveal_returns() {
+        let mut state = app_state();
+        state.bench = Some(super::BenchController::new(
+            crate::cli::BenchCli {
+                mode: crate::cli::BenchMode::Cold,
+                runs: 1,
+                round_index: 0,
+                set: "demo".to_owned(),
+                output: PathBuf::from("bench-track-reset.jsonl"),
+                tracks: vec![
+                    crate::replay::TrackKind::Pan,
+                    crate::replay::TrackKind::Zoom,
+                ],
+                seconds: 1.0,
+            },
+            std::time::Instant::now(),
+            0,
+        ));
+
+        for track_index in 0..2 {
+            state.set_view(ViewMode::L3);
+            state.selection = Selection::Node {
+                id: "pe-01".to_owned(),
+            };
+            let _ = update(
+                &mut state,
+                Message::Locate(FocusTarget::Node("as-01".to_owned())),
+            );
+            assert!(state.reveal_return.is_some());
+            let _ = update(
+                &mut state,
+                Message::SetIncidentSource(FocusTarget::Node("pe-01".to_owned())),
+            );
+            let _ = update(
+                &mut state,
+                Message::Locate(FocusTarget::Node("ag-01".to_owned())),
+            );
+            let _ = update(
+                &mut state,
+                Message::LocateIncidentLink("l2-vlan-10".to_owned()),
+            );
+            assert!(state.reveal_return.is_some());
+            assert!(state.incident_hop_return.is_some());
+            assert!(state.incident.is_some());
+
+            state.prepare_track(track_index);
+
+            assert!(state.incident.is_none());
+            assert!(state.reveal_return.is_none());
+            assert!(state.incident_hop_return.is_none());
+            assert!(state.selection.is_none());
+            assert_eq!(state.right_tab, RightTab::Details);
+        }
+        state.tile_pool.cancel_all();
     }
 
     #[test]
