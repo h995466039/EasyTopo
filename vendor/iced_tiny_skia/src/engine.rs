@@ -611,29 +611,14 @@ impl Engine {
                     center.y,
                 );
 
-                if image.snap {
-                    self.raster_pipeline.draw_snapped(
-                        &image.handle,
-                        image.filter_method,
-                        *bounds,
-                        image.opacity,
-                        _pixels,
-                        transform,
-                        clip_mask,
-                        _clip_bounds,
-                    );
-                } else {
-                    self.raster_pipeline.draw(
-                        &image.handle,
-                        image.filter_method,
-                        *bounds,
-                        image.opacity,
-                        _pixels,
-                        transform,
-                        clip_mask,
-                        _clip_bounds,
-                    );
-                }
+                self.raster_pipeline.draw(
+                    image,
+                    *bounds,
+                    _pixels,
+                    transform,
+                    clip_mask,
+                    _clip_bounds,
+                );
             }
             #[cfg(feature = "svg")]
             Image::Vector { svg, bounds, .. } => {
@@ -1069,6 +1054,7 @@ mod tests {
         assert_eq!(clip_mask.get(second).data(), path_mask(second).data());
     }
 
+    #[cfg(feature = "image")]
     #[test]
     fn image_snap_flag_controls_real_preview_tile_edges_in_both_orders() {
         const WIDTH: u32 = 904;

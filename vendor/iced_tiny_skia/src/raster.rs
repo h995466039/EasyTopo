@@ -44,77 +44,25 @@ impl Pipeline {
 
     pub fn draw(
         &mut self,
-        handle: &raster::Handle,
-        filter_method: raster::FilterMethod,
+        image: &raster::Image,
         bounds: Rectangle,
-        opacity: f32,
         pixels: &mut tiny_skia::PixmapMut<'_>,
         transform: tiny_skia::Transform,
         clip_mask: Option<&tiny_skia::Mask>,
         clip_bounds: Rectangle,
-    ) {
-        self.draw_with_snap(
-            handle,
-            filter_method,
-            bounds,
-            opacity,
-            pixels,
-            transform,
-            clip_mask,
-            clip_bounds,
-            false,
-        );
-    }
-
-    pub(crate) fn draw_snapped(
-        &mut self,
-        handle: &raster::Handle,
-        filter_method: raster::FilterMethod,
-        bounds: Rectangle,
-        opacity: f32,
-        pixels: &mut tiny_skia::PixmapMut<'_>,
-        transform: tiny_skia::Transform,
-        clip_mask: Option<&tiny_skia::Mask>,
-        clip_bounds: Rectangle,
-    ) {
-        self.draw_with_snap(
-            handle,
-            filter_method,
-            bounds,
-            opacity,
-            pixels,
-            transform,
-            clip_mask,
-            clip_bounds,
-            true,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_with_snap(
-        &mut self,
-        handle: &raster::Handle,
-        filter_method: raster::FilterMethod,
-        bounds: Rectangle,
-        opacity: f32,
-        pixels: &mut tiny_skia::PixmapMut<'_>,
-        transform: tiny_skia::Transform,
-        clip_mask: Option<&tiny_skia::Mask>,
-        clip_bounds: Rectangle,
-        snap: bool,
     ) {
         let mut cache = self.cache.borrow_mut();
 
-        let Ok(image) = cache.allocate(handle) else {
+        let Ok(allocation) = cache.allocate(&image.handle) else {
             return;
         };
 
-        if snap
-            && image.opaque
-            && opacity == 1.0
-            && filter_method == raster::FilterMethod::Nearest
+        if image.snap
+            && allocation.opaque
+            && image.opacity == 1.0
+            && image.filter_method == raster::FilterMethod::Nearest
             && try_draw_snapped_nearest_opaque(
-                image.pixmap,
+                allocation.pixmap,
                 pixels,
                 bounds,
                 transform,
@@ -125,8 +73,8 @@ impl Pipeline {
             return;
         }
 
-        let width_scale = bounds.width / image.pixmap.width() as f32;
-        let height_scale = bounds.height / image.pixmap.height() as f32;
+        let width_scale = bounds.width / allocation.pixmap.width() as f32;
+        let height_scale = bounds.height / allocation.pixmap.height() as f32;
 
         let transform = transform.pre_scale(width_scale, height_scale);
         let origin_x = bounds.x / width_scale;
@@ -134,9 +82,9 @@ impl Pipeline {
         let x = origin_x as i32;
         let y = origin_y as i32;
 
-        if image.opaque && opacity == 1.0 {
+        if allocation.opaque && image.opacity == 1.0 {
             if try_copy_opaque(
-                image.pixmap,
+                allocation.pixmap,
                 pixels,
                 origin_x,
                 origin_y,
@@ -147,9 +95,9 @@ impl Pipeline {
                 return;
             }
 
-            if filter_method == raster::FilterMethod::Nearest
+            if image.filter_method == raster::FilterMethod::Nearest
                 && try_scale_nearest_opaque(
-                    image.pixmap,
+                    allocation.pixmap,
                     pixels,
                     x,
                     y,
@@ -162,7 +110,7 @@ impl Pipeline {
             }
         }
 
-        let quality = match filter_method {
+        let quality = match image.filter_method {
             raster::FilterMethod::Linear => tiny_skia::FilterQuality::Bilinear,
             raster::FilterMethod::Nearest => tiny_skia::FilterQuality::Nearest,
         };
@@ -170,10 +118,10 @@ impl Pipeline {
         pixels.draw_pixmap(
             x,
             y,
-            image.pixmap,
+            allocation.pixmap,
             &tiny_skia::PixmapPaint {
                 quality,
-                opacity,
+                opacity: image.opacity,
                 ..Default::default()
             },
             transform,
@@ -936,11 +884,12 @@ mod tests {
         )
         .unwrap();
 
+        let image = raster::Image::new(handle)
+            .filter_method(filter_method)
+            .opacity(opacity);
         pipeline.draw(
-            &handle,
-            filter_method,
+            &image,
             bounds,
-            opacity,
             &mut target,
             transform,
             clip.map(|(mask, _)| mask),
@@ -1123,11 +1072,11 @@ mod tests {
         )
         .unwrap();
 
+        let image = raster::Image::new(handle)
+            .filter_method(raster::FilterMethod::Nearest);
         pipeline.draw(
-            &handle,
-            raster::FilterMethod::Nearest,
+            &image,
             bounds,
-            1.0,
             &mut target,
             tiny_skia::Transform::identity(),
             None,
@@ -1159,11 +1108,11 @@ mod tests {
         )
         .unwrap();
 
+        let image = raster::Image::new(handle)
+            .filter_method(raster::FilterMethod::Linear);
         pipeline.draw(
-            &handle,
-            raster::FilterMethod::Linear,
+            &image,
             bounds,
-            1.0,
             &mut target,
             tiny_skia::Transform::identity(),
             Some(&clip_mask),
@@ -1844,7 +1793,6 @@ mod tests {
         ));
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn run_pipeline(
         source_width: u32,
         source_height: u32,
@@ -1872,31 +1820,19 @@ mod tests {
         )
         .unwrap();
 
-        if snap {
-            pipeline.draw_snapped(
-                &handle,
-                filter_method,
-                bounds,
-                opacity,
-                &mut target,
-                transform,
-                clip.map(|(mask, _)| mask),
-                clip.map(|(_, bounds)| bounds)
-                    .unwrap_or(Rectangle::INFINITE),
-            );
-        } else {
-            pipeline.draw(
-                &handle,
-                filter_method,
-                bounds,
-                opacity,
-                &mut target,
-                transform,
-                clip.map(|(mask, _)| mask),
-                clip.map(|(_, bounds)| bounds)
-                    .unwrap_or(Rectangle::INFINITE),
-            );
-        }
+        let image = raster::Image::new(handle)
+            .filter_method(filter_method)
+            .opacity(opacity)
+            .snap(snap);
+        pipeline.draw(
+            &image,
+            bounds,
+            &mut target,
+            transform,
+            clip.map(|(mask, _)| mask),
+            clip.map(|(_, bounds)| bounds)
+                .unwrap_or(Rectangle::INFINITE),
+        );
 
         pixels
     }
@@ -2075,7 +2011,7 @@ mod tests {
         let physical_bounds = [(44.0_f32, -178.0_f32), (44.0, 142.0)];
 
         let render = |dpi: f32, snap: bool, reverse: bool| {
-            let handles = [
+            let images = [
                 image::Handle::from_rgba(
                     256,
                     256,
@@ -2086,7 +2022,12 @@ mod tests {
                     256,
                     [0_u8, 0, 255, 255].repeat(256 * 256),
                 ),
-            ];
+            ]
+            .map(|handle| {
+                raster::Image::new(handle)
+                    .filter_method(raster::FilterMethod::Nearest)
+                    .snap(snap)
+            });
             let clip_mask = reference_mask(
                 destination_width,
                 destination_height,
@@ -2111,29 +2052,14 @@ mod tests {
                     Size::new(320.0 / dpi, 320.0 / dpi),
                 );
 
-                if snap {
-                    pipeline.draw_snapped(
-                        &handles[index],
-                        raster::FilterMethod::Nearest,
-                        bounds,
-                        1.0,
-                        &mut target,
-                        transform,
-                        Some(&clip_mask),
-                        clip_bounds,
-                    );
-                } else {
-                    pipeline.draw(
-                        &handles[index],
-                        raster::FilterMethod::Nearest,
-                        bounds,
-                        1.0,
-                        &mut target,
-                        transform,
-                        Some(&clip_mask),
-                        clip_bounds,
-                    );
-                }
+                pipeline.draw(
+                    &images[index],
+                    bounds,
+                    &mut target,
+                    transform,
+                    Some(&clip_mask),
+                    clip_bounds,
+                );
             }
 
             pixels
@@ -2243,11 +2169,12 @@ mod tests {
         )
         .unwrap();
         let mut pipeline = Pipeline::new();
-        pipeline.draw_snapped(
-            &image::Handle::from_rgba(2, 2, source),
-            raster::FilterMethod::Nearest,
+        let image = raster::Image::new(image::Handle::from_rgba(2, 2, source))
+            .filter_method(raster::FilterMethod::Nearest)
+            .snap(true);
+        pipeline.draw(
+            &image,
             bounds(0.6, 0.6, 0.2, 0.2),
-            1.0,
             &mut target,
             identity,
             None,
