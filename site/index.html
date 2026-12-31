@@ -1,0 +1,1344 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <meta name="theme-color" content="#f6f4ed">
+    <title>EasyTopo — 离线数通拓扑理解、关系追踪与故障影响分析工作台</title>
+    <meta
+      name="description"
+      content="EasyTopo 是一款 Rust 构建的离线数通工作台：严格校验 .topo.json，在纯 CPU 画布上追踪跨层承载关系，并估算 1–8 跳假设故障影响范围。"
+    >
+    <link rel="canonical" href="https://h995466039.github.io/EasyTopo/">
+    <meta property="og:type" content="website">
+    <meta property="og:locale" content="zh_CN">
+    <meta property="og:site_name" content="EasyTopo">
+    <meta property="og:title" content="EasyTopo — 读懂拓扑，追踪每一层影响">
+    <meta
+      property="og:description"
+      content="离线数通拓扑理解、关系追踪与故障影响分析工作台。严格校验信息包，保留跨层证据，以纯 CPU 呈现。"
+    >
+    <meta property="og:url" content="https://h995466039.github.io/EasyTopo/">
+    <meta property="og:image" content="https://h995466039.github.io/EasyTopo/assets/og-image.jpg">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="EasyTopo 北区园区网真实工作台截图">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="EasyTopo — 读懂拓扑，追踪每一层影响">
+    <meta
+      name="twitter:description"
+      content="离线数通拓扑理解、关系追踪与故障影响分析工作台。严格校验信息包，保留跨层证据，以纯 CPU 呈现。"
+    >
+    <meta name="twitter:image" content="https://h995466039.github.io/EasyTopo/assets/og-image.jpg">
+    <link rel="icon" href="./assets/icons/favicon.ico" sizes="any">
+    <link rel="icon" type="image/png" sizes="32x32" href="./assets/icons/favicon-32.png">
+    <link rel="icon" type="image/png" sizes="16x16" href="./assets/icons/favicon-16.png">
+    <link rel="apple-touch-icon" href="./assets/icons/apple-touch-icon.png">
+    <link rel="manifest" href="./site.webmanifest">
+    <link rel="stylesheet" href="./styles.css">
+    <script>
+      document.documentElement.classList.add("js");
+    </script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "EasyTopo",
+        "description": "离线数通拓扑理解、关系追踪与故障影响分析工作台。",
+        "applicationCategory": "DeveloperApplication",
+        "applicationSubCategory": "Network Topology Analysis",
+        "operatingSystem": "macOS arm64; Windows x64 packaging target",
+        "softwareVersion": "0.1.0",
+        "url": "https://h995466039.github.io/EasyTopo/",
+        "sameAs": ["https://github.com/h995466039/EasyTopo"],
+        "inLanguage": "zh-CN",
+        "screenshot": [
+          "https://h995466039.github.io/EasyTopo/assets/screenshots/main.jpg",
+          "https://h995466039.github.io/EasyTopo/assets/screenshots/spine-leaf.jpg",
+          "https://h995466039.github.io/EasyTopo/assets/screenshots/branch-ha.jpg"
+        ],
+        "featureList": [
+          "严格校验 .topo.json 信息包",
+          "综合、物理、L2、L3 与逻辑业务视图",
+          "跨层关系与 supports 承载追踪",
+          "1–8 跳假设事故影响范围分析",
+          "离线 .etplugin Core Wasm 解析插件",
+          "纯 CPU 软件画布与确定性布局"
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">跳到主要内容</a>
+
+    <header class="site-header" data-header>
+      <div class="nav-shell">
+        <a class="brand" href="#top" aria-label="EasyTopo 首页">
+          <img
+            class="brand-icon"
+            src="./assets/icons/icon-64.png"
+            width="40"
+            height="40"
+            alt=""
+          >
+          <span class="brand-name">EasyTopo</span>
+          <span class="brand-edition">M0</span>
+        </a>
+
+        <button
+          class="nav-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="site-navigation"
+          aria-label="打开导航菜单"
+          data-nav-toggle
+        >
+          <span class="nav-toggle-line"></span>
+          <span class="nav-toggle-line"></span>
+          <span class="sr-only" data-nav-toggle-label>打开导航菜单</span>
+        </button>
+
+        <nav class="nav-panel" id="site-navigation" aria-label="主导航" data-nav-panel>
+          <a href="#approach">工作方式</a>
+          <a href="#capabilities">核心能力</a>
+          <a href="#workspace">真实工作台</a>
+          <a href="#samples">样例与插件</a>
+          <a href="#quick-start">快速开始</a>
+          <a href="#status">状态</a>
+          <a
+            class="nav-github"
+            href="https://github.com/h995466039/EasyTopo"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 .7a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2.22c-3.22.7-3.9-1.37-3.9-1.37-.52-1.34-1.28-1.7-1.28-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.57-.3-5.27-1.29-5.27-5.72 0-1.26.45-2.3 1.19-3.1-.12-.3-.52-1.48.11-3.07 0 0 .97-.31 3.16 1.18a10.9 10.9 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.23 2.77.11 3.07.74.8 1.18 1.84 1.18 3.1 0 4.44-2.7 5.41-5.28 5.7.42.36.79 1.07.79 2.16v3.2c0 .32.2.68.8.56A11.5 11.5 0 0 0 12 .7Z"/>
+            </svg>
+            GitHub
+          </a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main-content">
+      <section class="hero" id="top" aria-labelledby="hero-title">
+        <div class="blueprint-field" aria-hidden="true">
+          <svg class="hero-topology" viewBox="0 0 720 620" fill="none">
+            <path d="M-60 112h240l90 78h210l92-76h180"/>
+            <path d="M90 480h176l78-92h170l106 74h150"/>
+            <path d="M180 112v80l-90 58 78 68 98 56"/>
+            <path d="M570 114v76l-18 82 88 64-116 68"/>
+            <path d="M270 190h26"/>
+            <path d="M448 482h24"/>
+            <circle cx="180" cy="112" r="6"/>
+            <circle cx="270" cy="190" r="6"/>
+            <circle cx="480" cy="190" r="6"/>
+            <circle cx="570" cy="114" r="6"/>
+            <circle cx="168" cy="318" r="6"/>
+            <circle cx="344" cy="388" r="6"/>
+            <circle cx="552" cy="336" r="6"/>
+            <circle cx="628" cy="462" r="6"/>
+          </svg>
+        </div>
+
+        <div class="container hero-grid">
+          <div class="hero-copy">
+            <p class="eyebrow">
+              <span class="eyebrow-dot" aria-hidden="true"></span>
+              Rust 1.88 · 离线桌面 · M0 原型
+            </p>
+            <h1 id="hero-title">
+              读懂拓扑，<br>
+              追踪每一层<span class="headline-mark">影响。</span>
+            </h1>
+            <p class="hero-lede">
+              EasyTopo 是一款
+              <strong>离线数通拓扑理解、关系追踪与故障影响分析工作台</strong>。
+              它严格校验 <code>.topo.json</code>，在纯 CPU 画布上串联层级、端口与
+              <code>supports</code> 承载证据，让每一次判断都有迹可循。
+            </p>
+            <div class="hero-actions">
+              <a class="button button-primary" href="#workspace">
+                查看真实工作台
+                <svg viewBox="0 0 20 20" aria-hidden="true">
+                  <path d="M4 10h11M11 5l5 5-5 5"/>
+                </svg>
+              </a>
+              <a
+                class="button button-secondary"
+                href="https://github.com/h995466039/EasyTopo"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                在 GitHub 查看源码
+                <span aria-hidden="true">↗</span>
+              </a>
+            </div>
+            <ul class="proof-list" aria-label="核心特征">
+              <li>
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5 16 5v4.7c0 3.7-2.3 6.3-6 7.8-3.7-1.5-6-4.1-6-7.8V5l6-2.5Z"/></svg>
+                纯 CPU
+              </li>
+              <li>
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h5l1.5 2H17v7.8H3V5.5Z"/></svg>
+                21 份外部样例
+              </li>
+              <li>
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 17.5a7.5 7.5 0 1 0 0-15 7.5 7.5 0 0 0 0 15Zm0-11v4l2.7 1.6"/><path d="M4 3 2.5 4.5M16 3l1.5 1.5"/></svg>
+                离线优先
+              </li>
+              <li>
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7.2 6.4-4 3.6 4 3.6M12.8 6.4l4 3.6-4 3.6M11.3 4 8.7 16"/></svg>
+                Core Wasm 插件
+              </li>
+            </ul>
+          </div>
+
+          <div class="hero-visual">
+            <div class="hero-coordinate coordinate-top" aria-hidden="true">BLUEPRINT 01 / OFFLINE WORKSPACE</div>
+            <div class="hero-coordinate coordinate-bottom" aria-hidden="true">VIEW 01 · CAMPUS / COMPOSITE</div>
+            <figure class="product-frame product-frame-hero">
+              <div class="frame-bar" aria-hidden="true">
+                <div class="frame-dots">
+                  <span></span><span></span><span></span>
+                </div>
+                <div class="frame-path">
+                  <svg viewBox="0 0 16 16"><path d="M2.5 4h4l1.2 1.5h5.8v6.5h-11V4Z"/></svg>
+                  北区园区网 / 综合视图
+                </div>
+                <span class="frame-badge">CPU 软件渲染</span>
+              </div>
+              <div class="frame-screen">
+                <img
+                  src="./assets/screenshots/main.jpg"
+                  width="1600"
+                  height="905"
+                  alt="EasyTopo 北区园区网综合视图：左右侧栏之间呈现核心、汇聚、接入层级，以及 VRRP、异常和跨层链路关系"
+                  fetchpriority="high"
+                  decoding="async"
+                >
+              </div>
+              <figcaption class="frame-caption">
+                <span class="caption-dot" aria-hidden="true"></span>
+                真实桌面输出 · 北区园区网 · 14 网元 / 46 端口 / 23 链路
+              </figcaption>
+            </figure>
+          </div>
+        </div>
+
+        <div class="container hero-foot">
+          <a class="scroll-cue" href="#approach">
+            <span class="scroll-line" aria-hidden="true"></span>
+            看看如何从事实走到判断
+          </a>
+          <p class="hero-source">
+            截图来自仓库已跟踪产物
+            <code>artifacts/m0/ui-datacom-v2/main/normal.png</code>
+          </p>
+        </div>
+      </section>
+
+      <section class="section approach" id="approach" aria-labelledby="approach-title">
+        <div class="container">
+          <div class="section-heading section-heading-wide reveal">
+            <div>
+              <p class="section-kicker"><span>01</span> 工作方式</p>
+              <h2 id="approach-title">先把事实摆正，<br>再谈判断。</h2>
+            </div>
+            <p class="section-intro">
+              EasyTopo 不是把配置文本“画成图”。它先验证信息包中的结构事实，
+              再沿端口、图层和显式承载关系构建可解释视图；推理可以深入，结论始终留在证据边界内。
+            </p>
+          </div>
+
+          <div class="pillars">
+            <article class="pillar reveal">
+              <div class="pillar-top">
+                <span class="pillar-number">01</span>
+                <svg class="pillar-motif" viewBox="0 0 180 112" aria-hidden="true">
+                  <rect x="22" y="13" width="136" height="86" rx="10"/>
+                  <path d="M22 34h136M43 50h42M43 63h68M43 76h55"/>
+                  <circle cx="129" cy="55" r="15"/>
+                  <path d="m122 55 5 5 10-11"/>
+                </svg>
+              </div>
+              <h3>严格信息包校验</h3>
+              <p>
+                拒绝重复键、BOM、未知字段、悬空引用与非法支撑关系。Schema、跨记录引用和资源上限全部先行，
+                诊断带路径与稳定错误码，坏数据不会进入画布。
+              </p>
+              <ul class="pillar-tags" aria-label="校验范围">
+                <li>v1.0 Schema</li>
+                <li>引用与组环</li>
+                <li>支持关系</li>
+              </ul>
+            </article>
+
+            <article class="pillar reveal">
+              <div class="pillar-top">
+                <span class="pillar-number">02</span>
+                <svg class="pillar-motif" viewBox="0 0 180 112" aria-hidden="true">
+                  <path class="motif-thin" d="M16 25h148M16 56h148M16 87h148"/>
+                  <circle cx="48" cy="25" r="6"/><circle cx="91" cy="56" r="8"/><circle cx="132" cy="87" r="6"/>
+                  <path d="M48 25 91 56l41 31"/>
+                  <path class="motif-accent" d="M132 25 91 56 48 87"/>
+                  <circle cx="132" cy="25" r="4"/><circle cx="48" cy="87" r="4"/>
+                </svg>
+              </div>
+              <h3>跨层关系与事故推理</h3>
+              <p>
+                在物理、L2、L3、逻辑业务与综合视图之间追踪端口、链路和
+                <code>supports</code> 承载；按 1–8 跳估算假设故障影响，并列出边界与上下依赖。
+              </p>
+              <ul class="pillar-tags" aria-label="分析范围">
+                <li>5 种视图</li>
+                <li>组网识别</li>
+                <li>假设影响</li>
+              </ul>
+            </article>
+
+            <article class="pillar reveal">
+              <div class="pillar-top">
+                <span class="pillar-number">03</span>
+                <svg class="pillar-motif" viewBox="0 0 180 112" aria-hidden="true">
+                  <g class="motif-tiles">
+                    <rect x="28" y="13" width="38" height="38" rx="5"/>
+                    <rect x="71" y="13" width="38" height="38" rx="5"/>
+                    <rect x="114" y="13" width="38" height="38" rx="5"/>
+                    <rect x="28" y="56" width="38" height="38" rx="5"/>
+                    <rect class="is-active" x="71" y="56" width="38" height="38" rx="5"/>
+                    <rect x="114" y="56" width="38" height="38" rx="5"/>
+                  </g>
+                  <path class="motif-pulse" d="M80 75h20M90 65v20"/>
+                </svg>
+              </div>
+              <h3>确定性的 CPU 工作台</h3>
+              <p>
+                保留源坐标，缺失位置由确定性布局补齐。4 个 CPU 图块 worker 负责
+                256 × 256 栅格化、LRU 缓存、空间拾取与远景聚合，不启用 GPU 渲染后端。
+              </p>
+              <ul class="pillar-tags" aria-label="画布事实">
+                <li>4 个 worker</li>
+                <li>256 px 图块</li>
+                <li>可复现布局</li>
+              </ul>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section capabilities" id="capabilities" aria-labelledby="capabilities-title">
+        <div class="container">
+          <div class="section-heading reveal">
+            <div>
+              <p class="section-kicker"><span>02</span> 能力图谱</p>
+              <h2 id="capabilities-title">不是一张图，<br>而是一条证据链。</h2>
+            </div>
+            <p class="section-intro">
+              从严格解码到画布拾取，每一步都为下一步提供可验证的输入。
+              工作台把复杂的数通关系拆成看得见、点得中、追得下去的对象。
+            </p>
+          </div>
+
+          <div class="bento">
+            <article class="bento-card bento-wide bento-relations reveal">
+              <div class="card-copy">
+                <p class="card-overline">RELATIONSHIP / 跨层关系</p>
+                <h3>图层不是滤镜，<br>而是事实的边界。</h3>
+                <p>
+                  在综合、物理、L2、L3 与逻辑业务视图间切换，保留镜头上下文，
+                  并按图层与承载平面过滤对象。选中设备、端口或链路，即可沿上下游和
+                  <code>supports</code> 从业务逻辑追到底层承载。
+                </p>
+                <div class="view-chips" aria-label="五种视图">
+                  <span class="is-active">综合</span>
+                  <span>物理</span>
+                  <span>L2</span>
+                  <span>L3</span>
+                  <span>逻辑业务</span>
+                </div>
+              </div>
+              <div class="layer-diagram" aria-hidden="true">
+                <div class="layer-row">
+                  <span class="layer-label">逻辑业务</span>
+                  <div class="layer-track">
+                    <i class="node node-service">VPN</i>
+                    <i class="node node-service node-amber">VRF</i>
+                  </div>
+                </div>
+                <svg class="support-lines" viewBox="0 0 420 124">
+                  <path d="M96 5v28c0 10 8 18 18 18h105c10 0 18 8 18 18v50"/>
+                  <path d="M292 5v28c0 10-8 18-18 18H226"/>
+                  <path d="M113 93v24M291 93v24"/>
+                </svg>
+                <div class="layer-row">
+                  <span class="layer-label">L3 路由</span>
+                  <div class="layer-track">
+                    <i class="node">OSPF</i>
+                    <i class="node">BGP</i>
+                  </div>
+                </div>
+                <div class="layer-row">
+                  <span class="layer-label">物理链路</span>
+                  <div class="layer-track">
+                    <i class="node node-physical"></i>
+                    <i class="line-physical"></i>
+                    <i class="node node-physical"></i>
+                  </div>
+                </div>
+              </div>
+            </article>
+
+            <article class="bento-card bento-incident reveal">
+              <div class="incident-visual" aria-hidden="true">
+                <svg viewBox="0 0 300 230" fill="none">
+                  <circle cx="150" cy="115" r="28"/>
+                  <circle cx="150" cy="115" r="56" class="ring-2"/>
+                  <circle cx="150" cy="115" r="85" class="ring-3"/>
+                  <path d="M150 87V57M176 102l29-17M172 132l27 24M146 143l-8 30M128 102 99 84M133 129l-30 20"/>
+                  <circle cx="150" cy="115" r="10" class="source-node"/>
+                  <circle cx="150" cy="57" r="6" class="hop-node"/><circle cx="205" cy="85" r="6" class="hop-node"/>
+                  <circle cx="199" cy="156" r="6" class="hop-node"/><circle cx="138" cy="173" r="6" class="hop-node"/>
+                  <circle cx="99" cy="84" r="6" class="hop-node"/><circle cx="103" cy="149" r="6" class="hop-node"/>
+                  <text x="181" y="41">1–8 跳</text>
+                  <text x="18" y="214">supports 依赖单独展开</text>
+                </svg>
+              </div>
+              <div class="card-copy">
+                <p class="card-overline">INCIDENT / 假设事故</p>
+                <h3>给假设故障，<br>划定影响边界。</h3>
+                <p>
+                  选择事故源、方向与跳数，定位受影响设备、链路、组和逻辑业务。
+                  结果只描述结构邻接与显式承载，不冒充现网故障诊断。
+                </p>
+              </div>
+            </article>
+
+            <article class="bento-card bento-small bento-validation reveal">
+              <div class="mini-window" aria-hidden="true">
+                <div class="mini-window-bar"><span></span><span></span><span></span></div>
+                <div class="mini-code">
+                  <p><span class="code-dim">01</span> <span class="code-blue">schema_version</span>: <span class="code-green">"1.0"</span></p>
+                  <p><span class="code-dim">02</span> <span class="code-blue">nodes</span>: [ … ]</p>
+                  <p><span class="code-dim">03</span> <span class="code-blue">ports</span>: [ … ]</p>
+                  <p><span class="code-dim">04</span> <span class="code-blue">links</span>: [ … ]</p>
+                  <p class="code-result"><span>✓</span> 引用、端点、图层、支撑关系通过</p>
+                  <p class="code-reject"><span>×</span> 重复键 / BOM / 未知字段：拒绝</p>
+                </div>
+              </div>
+              <p class="card-overline">VALIDATE / 严格输入</p>
+              <h3>先拒绝坏数据，再生成好画面。</h3>
+              <p>
+                严格 JSON 解码与 v1.0 结构校验先于所有视图；错误带路径定位，
+                语义扩展问题则单独汇总，不悄悄改写原始事实。
+              </p>
+            </article>
+
+            <article class="bento-card bento-small bento-plugin reveal">
+              <div class="plugin-stack" aria-hidden="true">
+                <div class="plugin-pack">
+                  <span class="pack-icon">&lt;/&gt;</span>
+                  <div><strong>.etplugin</strong><small>manifest + parser.wasm</small></div>
+                </div>
+                <div class="plugin-flow">
+                  <span>CSV / dump</span>
+                  <i></i>
+                  <span>Core Wasm</span>
+                  <i></i>
+                  <span>v1.0 校验</span>
+                </div>
+              </div>
+              <p class="card-overline">PLUGIN / 离线解析</p>
+              <h3>把采集输入，接入同一条事实链。</h3>
+              <p>
+                在独立 <code>plugin-runner</code> 子进程中运行受限 Core Wasm 解析器；
+                暂存输出必须再次通过标准信息包校验，才会进入工作台。
+              </p>
+            </article>
+
+            <article class="bento-card bento-small bento-cpu reveal">
+              <div class="tile-stage" aria-hidden="true">
+                <div class="tile-grid">
+                  <span></span><span></span><span></span><span></span>
+                  <span></span><span class="tile-hot"></span><span></span><span></span>
+                  <span></span><span></span><span class="tile-warm"></span><span></span>
+                  <span></span><span></span><span></span><span></span>
+                </div>
+                <div class="tile-label"><strong>256</strong><span>× 256<br>CPU tile</span></div>
+              </div>
+              <p class="card-overline">RENDER / 软件画布</p>
+              <h3>离线、轻量，也能把细节留在手里。</h3>
+              <p>
+                4 个图块 worker 并行栅格化，内容键去重、LRU 缓存与远景空间聚合共同工作；
+                支持缩放、平移、框选、分组拖动与空间拾取。
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section gallery" id="workspace" aria-labelledby="workspace-title">
+        <div class="container">
+          <div class="section-heading reveal">
+            <div>
+              <p class="section-kicker"><span>03</span> 真实工作台</p>
+              <h2 id="workspace-title">五种视角，<br>同一张证据网。</h2>
+            </div>
+            <p class="section-intro">
+              以下全部是仓库内已跟踪的桌面运行截图，不是概念稿。
+              切换场景，查看 EasyTopo 如何理解园区、机房、安全分支与承载网。
+            </p>
+          </div>
+
+          <div class="gallery-shell reveal" data-gallery>
+            <div class="gallery-tabs-wrap">
+              <div class="gallery-tabs" role="tablist" aria-label="选择真实工作台场景">
+              <button
+                class="gallery-tab is-active"
+                id="tab-campus"
+                type="button"
+                role="tab"
+                aria-selected="true"
+                aria-controls="panel-campus"
+                tabindex="0"
+              >
+                <span>01</span>
+                园区综合
+              </button>
+              <button
+                class="gallery-tab"
+                id="tab-spine"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                aria-controls="panel-spine"
+                tabindex="-1"
+              >
+                <span>02</span>
+                Spine–Leaf
+              </button>
+              <button
+                class="gallery-tab"
+                id="tab-branch"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                aria-controls="panel-branch"
+                tabindex="-1"
+              >
+                <span>03</span>
+                安全分支
+              </button>
+              <button
+                class="gallery-tab"
+                id="tab-wan"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                aria-controls="panel-wan"
+                tabindex="-1"
+              >
+                <span>04</span>
+                MPLS WAN
+              </button>
+              <button
+                class="gallery-tab"
+                id="tab-evpn"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                aria-controls="panel-evpn"
+                tabindex="-1"
+              >
+                <span>05</span>
+                EVPN / VXLAN
+              </button>
+              </div>
+              <span class="gallery-tabs-fade" aria-hidden="true"></span>
+            </div>
+            <p class="gallery-scroll-hint">
+              <span aria-hidden="true">←</span>
+              左右滑动标签栏查看更多场景
+              <span aria-hidden="true">→</span>
+            </p>
+
+            <div class="gallery-panels">
+              <article
+                class="gallery-panel is-active"
+                id="panel-campus"
+                role="tabpanel"
+                aria-labelledby="tab-campus"
+                tabindex="0"
+              >
+                <figure class="shot-stage">
+                  <div class="frame-bar">
+                    <div class="frame-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+                    <div class="frame-path">campus-workbench.topo.json / 综合视图</div>
+                    <span class="frame-badge">14 网元</span>
+                  </div>
+                  <img
+                    src="./assets/screenshots/main.jpg"
+                    width="1600"
+                    height="905"
+                    loading="lazy"
+                    decoding="async"
+                    alt="北区园区网综合工作台，展示分层结构、VRRP、承载平面和异常列表"
+                  >
+                  <figcaption>
+                    <span>真实桌面截图 · macOS 2× · 原始路径 <code>main/normal.png</code></span>
+                    <a
+                      href="https://github.com/h995466039/EasyTopo/blob/main/artifacts/m0/ui-datacom-v2/main/normal.png"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >查看原图 ↗</a>
+                  </figcaption>
+                </figure>
+                <div class="panel-copy">
+                  <p class="panel-kicker">园区与分支 · 分层拓扑</p>
+                  <h3>从核心到接入，<br>把关系放回层级里。</h3>
+                  <p>
+                    工作台识别园区分层、核心/汇聚/接入角色与 VRRP 冗余，并将物理、L2、L3
+                    和 Overlay 链路收束到同一张画布。左侧异常与声明校验帮助先定位事实，再进入关系或事故视图。
+                  </p>
+                  <dl class="metric-grid">
+                    <div><dt>网元</dt><dd>14</dd></div>
+                    <div><dt>端口</dt><dd>46</dd></div>
+                    <div><dt>链路</dt><dd>23</dd></div>
+                  </dl>
+                  <ul class="evidence-list">
+                    <li>综合 / 物理 / L2 / L3 / 逻辑业务五种视图</li>
+                    <li>VRRP 冗余组与多承载平面</li>
+                    <li>声明校验 0 个问题，异常项单独列出</li>
+                  </ul>
+                </div>
+              </article>
+
+              <article
+                class="gallery-panel"
+                id="panel-spine"
+                role="tabpanel"
+                aria-labelledby="tab-spine"
+                tabindex="-1"
+                hidden
+              >
+                <figure class="shot-stage">
+                  <div class="frame-bar">
+                    <div class="frame-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+                    <div class="frame-path">spine-leaf-datacenter.topo.json / 综合视图</div>
+                    <span class="frame-badge">6 网元</span>
+                  </div>
+                  <img
+                    src="./assets/screenshots/spine-leaf.jpg"
+                    width="1600"
+                    height="907"
+                    loading="lazy"
+                    decoding="async"
+                    alt="岚芯一号叶脊机房工作台，展示两台 Spine 与四台 Leaf 的并行链路和 LACP 聚合"
+                  >
+                  <figcaption>
+                    <span>真实桌面截图 · macOS 2× · 原始路径 <code>spine-leaf/normal.png</code></span>
+                    <a
+                      href="https://github.com/h995466039/EasyTopo/blob/main/artifacts/m0/ui-datacom-v2/spine-leaf/normal.png"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >查看原图 ↗</a>
+                  </figcaption>
+                </figure>
+                <div class="panel-copy">
+                  <p class="panel-kicker">数据中心 · Spine–Leaf</p>
+                  <h3>并行上行，<br>一眼看清承载与聚合。</h3>
+                  <p>
+                    数据中心的识别结果、脊/叶分组与并行链路在同一视图中展开。
+                    选中 Leaf 后，可沿关系页核对至两台 Spine 的上行依赖，再进入事故视图观察并行链路如何分担影响。
+                  </p>
+                  <dl class="metric-grid">
+                    <div><dt>网元</dt><dd>6</dd></div>
+                    <div><dt>端口</dt><dd>22</dd></div>
+                    <div><dt>链路</dt><dd>11</dd></div>
+                  </dl>
+                  <ul class="evidence-list">
+                    <li>识别为 Spine-Leaf，并展示置信度与依据</li>
+                    <li>并行物理链路、LACP 聚合与 Underlay 语义</li>
+                    <li>异常状态、链路图层统计与声明校验并列</li>
+                  </ul>
+                </div>
+              </article>
+
+              <article
+                class="gallery-panel"
+                id="panel-branch"
+                role="tabpanel"
+                aria-labelledby="tab-branch"
+                tabindex="-1"
+                hidden
+              >
+                <figure class="shot-stage">
+                  <div class="frame-bar">
+                    <div class="frame-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+                    <div class="frame-path">branch-security.topo.json / 综合视图</div>
+                    <span class="frame-badge">11 网元</span>
+                  </div>
+                  <img
+                    src="./assets/screenshots/branch-ha.jpg"
+                    width="1600"
+                    height="907"
+                    loading="lazy"
+                    decoding="async"
+                    alt="云栖双出口安全分支工作台，展示双出口路由、HRP 主备防火墙、核心、接入、无线与服务器"
+                  >
+                  <figcaption>
+                    <span>真实桌面截图 · macOS 2× · 原始路径 <code>branch-ha/normal.png</code></span>
+                    <a
+                      href="https://github.com/h995466039/EasyTopo/blob/main/artifacts/m0/ui-datacom-v2/branch-ha/normal.png"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >查看原图 ↗</a>
+                  </figcaption>
+                </figure>
+                <div class="panel-copy">
+                  <p class="panel-kicker">无线与安全 · 双出口分支</p>
+                  <h3>双出口与 HRP，<br>把跨层依赖连起来。</h3>
+                  <p>
+                    双出口 AR、HRP 主备防火墙、简化核心、接入交换、CAPWAP 与终端被组织为五个显式层级。
+                    从防火墙或无线 AP 出发，可以分别核对主备路径与控制面承载。
+                  </p>
+                  <dl class="metric-grid">
+                    <div><dt>网元</dt><dd>11</dd></div>
+                    <div><dt>链路</dt><dd>34</dd></div>
+                    <div><dt>层级</dt><dd>5</dd></div>
+                  </dl>
+                  <ul class="evidence-list">
+                    <li>HRP 冗余组区分主备状态</li>
+                    <li>控制面、Underlay 与 CAPWAP 控制隧道</li>
+                    <li>覆盖广域出口到无线终端和业务服务器</li>
+                  </ul>
+                </div>
+              </article>
+
+              <article
+                class="gallery-panel"
+                id="panel-wan"
+                role="tabpanel"
+                aria-labelledby="tab-wan"
+                tabindex="-1"
+                hidden
+              >
+                <figure class="shot-stage">
+                  <div class="frame-bar">
+                    <div class="frame-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+                    <div class="frame-path">provider-mpls-wan.topo.json / 综合视图</div>
+                    <span class="frame-badge">6 网元</span>
+                  </div>
+                  <img
+                    src="./assets/screenshots/provider-wan.jpg"
+                    width="1600"
+                    height="907"
+                    loading="lazy"
+                    decoding="async"
+                    alt="MPLS L3VPN 双归属工作台，展示 P、PE、CE 角色以及 Access、Underlay、Overlay 承载关系"
+                  >
+                  <figcaption>
+                    <span>真实桌面截图 · macOS 2× · 原始路径 <code>provider-wan/normal.png</code></span>
+                    <a
+                      href="https://github.com/h995466039/EasyTopo/blob/main/artifacts/m0/ui-datacom-v2/provider-wan/normal.png"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >查看原图 ↗</a>
+                  </figcaption>
+                </figure>
+                <div class="panel-copy">
+                  <p class="panel-kicker">广域与承载 · MPLS L3VPN</p>
+                  <h3>从站点业务，<br>追到骨干承载。</h3>
+                  <p>
+                    两台核心 P、两台边缘 PE 与双站点 CE 形成双归属 MPLS L3VPN。
+                    视图区分物理、控制面、Overlay 与 Underlay 关系，便于从 CE 或 PE 沿显式承载链检查业务依赖。
+                  </p>
+                  <dl class="metric-grid">
+                    <div><dt>网元</dt><dd>6</dd></div>
+                    <div><dt>端口</dt><dd>24</dd></div>
+                    <div><dt>链路</dt><dd>12</dd></div>
+                  </dl>
+                  <ul class="evidence-list">
+                    <li>识别 P / PE / CE 角色与双归属结构</li>
+                    <li>VRF、MPLS LSP 与三层承载平面</li>
+                    <li>声明校验通过，适合沿关系做走查</li>
+                  </ul>
+                </div>
+              </article>
+
+              <article
+                class="gallery-panel"
+                id="panel-evpn"
+                role="tabpanel"
+                aria-labelledby="tab-evpn"
+                tabindex="-1"
+                hidden
+              >
+                <figure class="shot-stage">
+                  <div class="frame-bar">
+                    <div class="frame-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+                    <div class="frame-path">evpn-datacenter.topo.json / 综合视图</div>
+                    <span class="frame-badge">8 网元</span>
+                  </div>
+                  <img
+                    src="./assets/screenshots/evpn-fabric.jpg"
+                    width="1600"
+                    height="907"
+                    loading="lazy"
+                    decoding="async"
+                    alt="星槎 EVPN 双活机房工作台，展示 Spine、Leaf、边界 Leaf、双归属服务器、M-LAG 与 VXLAN Overlay"
+                  >
+                  <figcaption>
+                    <span>真实桌面截图 · macOS 2× · 原始路径 <code>evpn-fabric/normal.png</code></span>
+                    <a
+                      href="https://github.com/h995466039/EasyTopo/blob/main/artifacts/m0/ui-datacom-v2/evpn-fabric/normal.png"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >查看原图 ↗</a>
+                  </figcaption>
+                </figure>
+                <div class="panel-copy">
+                  <p class="panel-kicker">数据中心 · EVPN / VXLAN</p>
+                  <h3>Underlay 与 VNI，<br>不再散落在两张图里。</h3>
+                  <p>
+                    双 Spine、业务 Leaf、边界 Leaf 与双归属服务器构成 EVPN/VXLAN Clos 场景。
+                    M-LAG 双活、Peer-Link、聚合链路与 VNI Overlay 同时可见，可对照逻辑业务及其物理承载。
+                  </p>
+                  <dl class="metric-grid">
+                    <div><dt>网元</dt><dd>8</dd></div>
+                    <div><dt>端口</dt><dd>34</dd></div>
+                    <div><dt>链路</dt><dd>18</dd></div>
+                  </dl>
+                  <ul class="evidence-list">
+                    <li>识别 EVPN/VXLAN 与 Clos 结构</li>
+                    <li>M-LAG、Keepalive、Peer-Link 与聚合</li>
+                    <li>VNI 10010 Overlay 对应至 Underlay</li>
+                  </ul>
+                </div>
+              </article>
+            </div>
+            <p class="gallery-hint">
+              <span class="keycap">←</span> <span class="keycap">→</span>
+              切换场景，<span class="keycap">Home</span> / <span class="keycap">End</span> 跳至首尾
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="architecture" id="architecture" aria-labelledby="architecture-title">
+        <div class="architecture-grid" aria-hidden="true"></div>
+        <div class="container">
+          <div class="architecture-head reveal">
+            <div>
+              <p class="section-kicker section-kicker-light"><span>04</span> 数据流</p>
+              <h2 id="architecture-title">从文件到判断，<br>中间不留黑盒。</h2>
+            </div>
+            <p>
+              每一步都保留上一层的 ID、端口、图层与显式关系。
+              布局和渲染不需要猜设备名，也不必把推断伪装成事实。
+            </p>
+          </div>
+
+          <ol class="data-flow reveal" aria-label="EasyTopo 数据处理流程">
+            <li>
+              <span class="flow-step">01 / INPUT</span>
+              <div class="flow-node">
+                <span class="flow-icon">{ }</span>
+                <strong>.topo.json</strong>
+                <small>外部信息包</small>
+              </div>
+            </li>
+            <li>
+              <span class="flow-step">02 / VERIFY</span>
+              <div class="flow-node">
+                <span class="flow-icon">✓</span>
+                <strong>validate + index</strong>
+                <small>严格校验 / 快照 / CSR</small>
+              </div>
+            </li>
+            <li>
+              <span class="flow-step">03 / LAYOUT</span>
+              <div class="flow-node">
+                <span class="flow-icon">⌗</span>
+                <strong>deterministic layout</strong>
+                <small>保留源坐标 / 补齐缺位</small>
+              </div>
+            </li>
+            <li>
+              <span class="flow-step">04 / RENDER</span>
+              <div class="flow-node">
+                <span class="flow-icon">▦</span>
+                <strong>CPU tiles</strong>
+                <small>4 worker / 256 × 256</small>
+              </div>
+            </li>
+            <li>
+              <span class="flow-step">05 / JUDGE</span>
+              <div class="flow-node flow-node-accent">
+                <span class="flow-icon">◎</span>
+                <strong>workbench</strong>
+                <small>视图 / 关系 / 假设事故</small>
+              </div>
+            </li>
+          </ol>
+
+          <div class="stack-strip reveal">
+            <div class="stack-label">构成事实</div>
+            <ul>
+              <li><strong>Rust 1.88+</strong><span>工作区最低版本</span></li>
+              <li><strong>Iced 0.14</strong><span>软件窗口与界面</span></li>
+              <li><strong>tiny-skia</strong><span>CPU 图块栅格化</span></li>
+              <li><strong>wasmi 0.46</strong><span>Core Wasm 宿主</span></li>
+            </ul>
+          </div>
+
+          <p class="architecture-note reveal">
+            <span aria-hidden="true">※</span>
+            网络类型识别、关系与事故结果是对结构证据的解释，不代表实时流量、现网故障或已确认切换。
+          </p>
+        </div>
+      </section>
+
+      <section class="section samples" id="samples" aria-labelledby="samples-title">
+        <div class="container">
+          <div class="section-heading reveal">
+            <div>
+              <p class="section-kicker"><span>05</span> 样例与插件</p>
+              <h2 id="samples-title">21 份真实样例，<br>打开就能走查。</h2>
+            </div>
+            <p class="section-intro">
+              19 份业务场景、2 份规模与性能包都存放在 <code>samples/</code>，以外部文件加载，
+              不嵌入可执行文件。无参数启动后进入离线首页，可按分类、规模、解决方案与拓扑筛选。
+            </p>
+          </div>
+
+          <div class="samples-layout">
+            <div class="sample-library reveal">
+              <div class="library-head">
+                <div class="library-count">
+                  <strong>21</strong>
+                  <span>份<br>外部样例</span>
+                </div>
+                <div class="library-summary">
+                  <p>首页精选 6 个入口，资料库展示全部试用包。</p>
+                  <div class="category-pills" aria-label="样例类别与数量">
+                    <span>园区与分支 <b>8</b></span>
+                    <span>广域与承载 <b>6</b></span>
+                    <span>无线与安全 <b>3</b></span>
+                    <span>数据中心 <b>2</b></span>
+                    <span>规模与性能 <b>2</b></span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="sample-cards">
+                <article>
+                  <div class="sample-card-top"><span class="sample-type">园区与分支</span><code>.topo.json</code></div>
+                  <h3>campus-workbench</h3>
+                  <p>分层园区、VRRP、多承载平面与异常状态，适合从概览走到关系与事故视图。</p>
+                  <div class="sample-meta"><span>14 网元</span><span>46 端口</span><span>23 链路</span></div>
+                </article>
+                <article>
+                  <div class="sample-card-top"><span class="sample-type">数据中心</span><code>.topo.json</code></div>
+                  <h3>evpn-datacenter</h3>
+                  <p>EVPN/VXLAN、Clos、M-LAG 双活、边界 Leaf 与跨层 VNI 承载。</p>
+                  <div class="sample-meta"><span>8 网元</span><span>34 端口</span><span>18 链路</span></div>
+                </article>
+                <article>
+                  <div class="sample-card-top"><span class="sample-type">广域与承载</span><code>.topo.json</code></div>
+                  <h3>provider-mpls-wan</h3>
+                  <p>双归属 MPLS L3VPN，覆盖 P、PE、CE、VRF 与 Overlay 承载。</p>
+                  <div class="sample-meta"><span>6 网元</span><span>24 端口</span><span>12 链路</span></div>
+                </article>
+                <article>
+                  <div class="sample-card-top"><span class="sample-type">无线与安全</span><code>.topo.json</code></div>
+                  <h3>branch-security</h3>
+                  <p>双出口 AR、HRP 主备、五层分支结构与 CAPWAP 控制隧道。</p>
+                  <div class="sample-meta"><span>11 网元</span><span>5 个层级</span><span>HRP</span></div>
+                </article>
+                <article>
+                  <div class="sample-card-top"><span class="sample-type">数据中心</span><code>.topo.json</code></div>
+                  <h3>spine-leaf-datacenter</h3>
+                  <p>两台 Spine 与四台 Leaf，包含并行上行、LACP 与 Underlay。</p>
+                  <div class="sample-meta"><span>6 网元</span><span>22 端口</span><span>11 链路</span></div>
+                </article>
+                <article>
+                  <div class="sample-card-top"><span class="sample-type">规模与性能</span><code>.topo.json</code></div>
+                  <h3>campus-10000</h3>
+                  <p>压力档园区信息包，用于检查万级网元下的浏览、定位与画布路径。</p>
+                  <div class="sample-meta"><span>10,000 网元</span><span>60,000 端口</span><span>30,000 链路</span></div>
+                </article>
+              </div>
+
+              <a
+                class="text-link"
+                href="https://github.com/h995466039/EasyTopo/blob/main/samples/README.md"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                查看全部 21 份样例与逐场景走查
+                <span aria-hidden="true">↗</span>
+              </a>
+            </div>
+
+            <aside class="plugin-card reveal" aria-labelledby="plugin-title">
+              <div class="plugin-card-top">
+                <span class="plugin-card-badge">.etplugin</span>
+                <span class="plugin-card-state"><i></i> 当前 M0 已实现</span>
+              </div>
+              <div class="plugin-art" aria-hidden="true">
+                <div class="plugin-file">
+                  <span>MANIFEST</span>
+                  <strong>campus-dual-table</strong>
+                  <small>et_v1 · Core Wasm</small>
+                </div>
+                <svg viewBox="0 0 120 60">
+                  <path d="M4 30h28c10 0 12-14 22-14h16M32 30c10 0 12 14 22 14h16"/>
+                  <path d="m62 16 8-4v8M62 40l8-4v8"/>
+                </svg>
+                <div class="plugin-output">
+                  <span>VALIDATED</span>
+                  <strong>topo.json</strong>
+                  <small>2 节点 · 2 端口 · 1 链路</small>
+                </div>
+              </div>
+              <p class="card-overline">OFFLINE PARSER / 离线解析插件</p>
+              <h3 id="plugin-title">采集输入，也能变成标准拓扑。</h3>
+              <p>
+                随仓库提供的示例插件同时接受两张 CSV（设备表与电路表）或一份合并
+                <code>campus.dump</code>。解析在独立子进程中完成，输出若未通过标准校验就不会落地。
+              </p>
+              <pre class="plugin-command"><code>cargo build --locked -p plugin-runner
+cargo run --locked -p desktop</code></pre>
+              <ol class="plugin-steps">
+                <li><span>1</span>在首页“插件管理”安装示例包</li>
+                <li><span>2</span>导入 <code>dual-table/</code> 或 <code>campus.dump</code></li>
+                <li><span>3</span>查看进度、诊断与重新校验后的拓扑</li>
+              </ol>
+              <div class="plugin-paths">
+                <code>samples/plugins/campus-dual-table.etplugin</code>
+                <code>samples/plugin-inputs/campus-dual-table/</code>
+              </div>
+              <p class="plugin-boundary">
+                <strong>边界透明：</strong>当前宿主限制内存、表、fuel、调用与输出；
+                尚未提供签名信任分发、在线插件市场或操作系统级文件沙箱。
+              </p>
+              <a
+                class="text-link text-link-light"
+                href="https://github.com/h995466039/EasyTopo/blob/main/docs/解析插件指南.md"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                阅读解析插件指南
+                <span aria-hidden="true">↗</span>
+              </a>
+            </aside>
+          </div>
+        </div>
+      </section>
+
+      <section class="section quickstart" id="quick-start" aria-labelledby="quickstart-title">
+        <div class="container">
+          <div class="section-heading reveal">
+            <div>
+              <p class="section-kicker"><span>06</span> 快速开始</p>
+              <h2 id="quickstart-title">从源码启动，<br>三步进入工作台。</h2>
+            </div>
+            <p class="section-intro">
+              需要 Rust 1.88 或更高版本、Cargo 与可用图形桌面窗口。
+              当前没有公开的下载发布页，以下命令来自仓库脚本与工作区配置。
+            </p>
+          </div>
+
+          <div class="quickstart-grid">
+            <article class="command-card reveal">
+              <div class="command-card-head">
+                <span class="command-index">01</span>
+                <div>
+                  <h3>运行离线工作台</h3>
+                  <p>无参数进入离线首页；也可直接打开外部样例。</p>
+                </div>
+              </div>
+              <div class="code-wrap">
+                <div class="code-bar">
+                  <span>bash</span>
+                  <button class="copy-button" type="button" data-copy-button>
+                    <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="6" y="5" width="9" height="10" rx="2"/><path d="M12 5V3.8A1.8 1.8 0 0 0 10.2 2H3.8A1.8 1.8 0 0 0 2 3.8v7.4A1.8 1.8 0 0 0 3.8 13H6"/></svg>
+                    <span>复制</span>
+                  </button>
+                </div>
+                <pre><code>cargo run --locked -p desktop
+
+cargo run --locked -p desktop -- \
+  --file samples/provider-mpls-wan.topo.json</code></pre>
+              </div>
+              <p class="command-note">
+                无参数启动显示 6 张精选卡片与 21 份样例的资料库，不自动加载任何网络。
+              </p>
+            </article>
+
+            <article class="command-card reveal">
+              <div class="command-card-head">
+                <span class="command-index">02</span>
+                <div>
+                  <h3>构建发布版与插件运行器</h3>
+                  <p>桌面端与 <code>plugin-runner</code> 应位于同一构建目录。</p>
+                </div>
+              </div>
+              <div class="code-wrap">
+                <div class="code-bar">
+                  <span>bash</span>
+                  <button class="copy-button" type="button" data-copy-button>
+                    <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="6" y="5" width="9" height="10" rx="2"/><path d="M12 5V3.8A1.8 1.8 0 0 0 10.2 2H3.8A1.8 1.8 0 0 0 2 3.8v7.4A1.8 1.8 0 0 0 3.8 13H6"/></svg>
+                    <span>复制</span>
+                  </button>
+                </div>
+                <pre><code>cargo build --locked --release \
+  -p desktop -p plugin-runner
+./target/release/desktop \
+  --file samples/campus-workbench.topo.json</code></pre>
+              </div>
+              <p class="command-note">
+                macOS arm64 打包入口为 <code>scripts/package-macos.sh</code>；
+                Windows x64 打包入口为 <code>scripts/package-windows.ps1</code>。
+              </p>
+            </article>
+
+            <article class="command-card reveal">
+              <div class="command-card-head">
+                <span class="command-index">03</span>
+                <div>
+                  <h3>试用示例解析插件</h3>
+                  <p>先构建同目录的 <code>plugin-runner</code>，再安装随包插件。</p>
+                </div>
+              </div>
+              <div class="code-wrap">
+                <div class="code-bar">
+                  <span>bash</span>
+                  <button class="copy-button" type="button" data-copy-button>
+                    <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="6" y="5" width="9" height="10" rx="2"/><path d="M12 5V3.8A1.8 1.8 0 0 0 10.2 2H3.8A1.8 1.8 0 0 0 2 3.8v7.4A1.8 1.8 0 0 0 3.8 13H6"/></svg>
+                    <span>复制</span>
+                  </button>
+                </div>
+                <pre><code>cargo build --locked -p plugin-runner
+cargo run --locked -p desktop</code></pre>
+              </div>
+              <p class="command-note">
+                在首页打开“插件管理”，安装
+                <code>samples/plugins/campus-dual-table.etplugin</code>，
+                然后导入 <code>samples/plugin-inputs/campus-dual-table/</code>。
+              </p>
+            </article>
+          </div>
+
+          <div class="quickstart-foot reveal">
+            <div class="quickstart-fact">
+              <span class="fact-label">输入契约</span>
+              <a href="https://github.com/h995466039/EasyTopo/blob/main/docs/数通信息包指南.md" target="_blank" rel="noopener noreferrer">数通信息包指南 ↗</a>
+            </div>
+            <div class="quickstart-fact">
+              <span class="fact-label">完整规格</span>
+              <a href="https://github.com/h995466039/EasyTopo/blob/main/Spec.md" target="_blank" rel="noopener noreferrer">Spec.md ↗</a>
+            </div>
+            <div class="quickstart-fact">
+              <span class="fact-label">验证入口</span>
+              <code>cargo test --workspace --locked</code>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section status" id="status" aria-labelledby="status-title">
+        <div class="container">
+          <div class="section-heading section-heading-wide reveal">
+            <div>
+              <p class="section-kicker"><span>07</span> 状态与边界</p>
+              <h2 id="status-title">明处的边界，<br>比模糊的承诺<br class="mobile-only">更重要。</h2>
+            </div>
+            <p class="section-intro">
+              EasyTopo 目前是一个 M0 原型。下面只列出已经落在仓库里的能力，
+             以及在设计与规格中、但尚未完成的下一步。
+            </p>
+          </div>
+
+          <div class="status-grid">
+            <article class="status-panel status-now reveal">
+              <div class="status-panel-head">
+                <span class="status-pill"><i></i> 当前 M0 已实现</span>
+                <span class="status-code">SHIPPED IN TREE</span>
+              </div>
+              <h3>现在可以做什么</h3>
+              <ul class="check-list">
+                <li>直接打开并严格校验 UTF-8 <code>.topo.json</code>，也可将文件拖入窗口。</li>
+                <li>在综合、物理、L2、L3、逻辑业务视图间切换，搜索设备、端口、链路或分组，并按图层与承载平面过滤。</li>
+                <li>查看上下游、物理/逻辑承载与组网识别依据，并运行 1–8 跳假设事故分析。</li>
+                <li>使用离线首页、6 张精选场景卡与 21 份外部样例资料库，按分类、规模、解决方案与拓扑筛选。</li>
+                <li>安装、启用、切换与回退 <code>.etplugin</code>，在独立子进程中运行 Core Wasm 解析器。</li>
+                <li>拖动节点或整组，使用左/上对齐与水平/垂直等距，并可撤销/重做布局。</li>
+                <li>把当前坐标另存为一份新的 <code>.topo.json</code>。</li>
+              </ul>
+              <div class="platform-row">
+                <div>
+                  <strong>macOS arm64</strong>
+                  <span>已有真实截图、打包脚本与产物验证路径。</span>
+                </div>
+                <div>
+                  <strong>Windows x64</strong>
+                  <span>已有打包脚本与工作流配置；完整交互仍需 Windows 机器验收。</span>
+                </div>
+              </div>
+            </article>
+
+            <article class="status-panel status-next reveal">
+              <div class="status-panel-head">
+                <span class="status-pill status-pill-muted"><i></i> 尚未实现 / 后续方向</span>
+                <span class="status-code">DESIGN TARGET</span>
+              </div>
+              <h3>现在还不能做什么</h3>
+              <ul class="arrow-list">
+                <li><strong>.etproj 工程闭环</strong><span>SQLite 工程、排他写入、恢复、快照更新与重导入差异合并。</span></li>
+                <li><strong>编辑与辅助视图</strong><span>固定点约束、命名视图、迷你图，以及完整快照级编辑与更新闭环。</span></li>
+                <li><strong>插件信任与隔离升级</strong><span>签名/信任分发、在线插件市场、操作系统级文件系统沙箱。</span></li>
+                <li><strong>现网级诊断</strong><span>实时采集、真实流量、转发状态与已确认故障结论不在当前范围。</span></li>
+              </ul>
+              <p class="status-caveat">
+                <strong>口径提醒：</strong>仓库中的性能报告属于特定主机与运行协议快照，
+                部分记录的 <code>standard_protocol=false</code>；Windows 工作流配置也不等同于已附带的成功 CI 证据。
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section faq" id="faq" aria-labelledby="faq-title">
+        <div class="container faq-layout">
+          <div class="faq-intro reveal">
+            <p class="section-kicker"><span>08</span> 常见问题</p>
+            <h2 id="faq-title">先回答<br class="mobile-only">最实际的问题。</h2>
+            <p>
+              还有更具体的协议或实现问题？请查阅
+              <a href="https://github.com/h995466039/EasyTopo/blob/main/README.md#docs" target="_blank" rel="noopener noreferrer">README 文档索引 ↗</a>
+              或直接到 GitHub 仓库查看源码。
+            </p>
+          </div>
+
+          <div class="faq-list reveal">
+            <details open>
+              <summary>
+                <span>这些界面截图是真实输出吗？</span>
+                <i aria-hidden="true"></i>
+              </summary>
+              <p>
+                是。五个场景都来自仓库已跟踪的 <code>artifacts/m0/ui-datacom-v2/</code>
+                真实桌面输出，截取环境为 macOS 2×。站点使用 1600px JPEG 优化副本，并保留原始 PNG 链接。
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span>“事故分析”能直接定位现网根因吗？</span>
+                <i aria-hidden="true"></i>
+              </summary>
+              <p>
+                不能。当前事故视图基于拓扑结构、方向和 1–8 跳邻接计算假设影响范围，并展开显式
+                <code>supports</code> 跨层依赖。它不读取实时遥测，也不代表现网故障或已确认切换。
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span>21 份样例是内置在程序里的吗？</span>
+                <i aria-hidden="true"></i>
+              </summary>
+              <p>
+                不是。21 份样例以外部 <code>.topo.json</code> 文件放在 <code>samples/</code>，
+                随分发包或开发工作区读取。文件缺失时会明确报错，不会静默回退到内置数据。
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span>离线解析插件能运行任意 Wasm 吗？</span>
+                <i aria-hidden="true"></i>
+              </summary>
+              <p>
+                不能。<code>.etplugin</code> 使用固定的 <code>et_v1</code> 受限 Core Wasm ABI，
+                只可调用受控宿主函数。解析器在独立子进程中执行，输出还需通过标准信息包校验；
+                当前没有操作系统级文件沙箱，也不应把未经验证的第三方插件视为可信。
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span>目前支持哪些平台？</span>
+                <i aria-hidden="true"></i>
+              </summary>
+              <p>
+                当前真实截图、冒烟记录与打包器主要针对 macOS arm64。
+                Windows x64 已有打包脚本与构建工作流配置，但仓库未附带运行结果，完整交互验收仍需 Windows 机器；
+                Linux 尚无同等平台证据。
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span>这个站点的运行依赖是什么？</span>
+                <i aria-hidden="true"></i>
+              </summary>
+              <p>
+                页面由静态 HTML、CSS、JavaScript、本地图标与图片组成，不使用 Node 构建管线、外部字体、CDN、
+                分析脚本或追踪器。交互在关闭 JavaScript 时保留基本阅读与导航能力。
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span>EasyTopo 采用什么许可证？</span>
+                <i aria-hidden="true"></i>
+              </summary>
+              <p>
+                仓库当前没有根级 <code>LICENSE</code>，因此不能视为已授予开源使用许可；
+                对外使用、修改或分发前需向维护者确认。桌面图标字体、插件运行依赖与 Iced 补丁的第三方声明已在仓库内单独列出。
+              </p>
+            </details>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-grid">
+        <div class="footer-brand">
+          <a class="brand brand-footer" href="#top" aria-label="返回 EasyTopo 顶部">
+            <img src="./assets/icons/icon-64.png" width="40" height="40" alt="">
+            <span class="brand-name">EasyTopo</span>
+          </a>
+          <p>离线数通拓扑理解、关系追踪与故障影响分析工作台。</p>
+          <span class="footer-status"><i></i> M0 原型 · 2026</span>
+        </div>
+        <div class="footer-column">
+          <h2>浏览站点</h2>
+          <a href="#approach">工作方式</a>
+          <a href="#capabilities">核心能力</a>
+          <a href="#workspace">真实工作台</a>
+          <a href="#quick-start">快速开始</a>
+        </div>
+        <div class="footer-column">
+          <h2>文档</h2>
+          <a href="https://github.com/h995466039/EasyTopo/blob/main/README.md#docs" target="_blank" rel="noopener noreferrer">README 索引 ↗</a>
+          <a href="https://github.com/h995466039/EasyTopo/blob/main/docs/数通信息包指南.md" target="_blank" rel="noopener noreferrer">数通信息包指南 ↗</a>
+          <a href="https://github.com/h995466039/EasyTopo/blob/main/docs/解析插件指南.md" target="_blank" rel="noopener noreferrer">解析插件指南 ↗</a>
+          <a href="https://github.com/h995466039/EasyTopo/blob/main/samples/README.md" target="_blank" rel="noopener noreferrer">21 份样例走查 ↗</a>
+        </div>
+        <div class="footer-column">
+          <h2>仓库</h2>
+          <a href="https://github.com/h995466039/EasyTopo" target="_blank" rel="noopener noreferrer">GitHub 源码 ↗</a>
+          <a href="https://github.com/h995466039/EasyTopo/blob/main/Spec.md" target="_blank" rel="noopener noreferrer">开发规格 Spec.md ↗</a>
+          <a href="https://github.com/h995466039/EasyTopo/blob/main/apps/desktop/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener noreferrer">第三方声明 ↗</a>
+        </div>
+      </div>
+      <div class="container footer-bottom">
+        <p>为可追溯的拓扑理解而做。</p>
+        <p>静态站点无外部运行时依赖 · <a href="./404.html">404 页面</a></p>
+      </div>
+    </footer>
+
+    <div class="sr-only" aria-live="polite" aria-atomic="true" data-copy-status></div>
+    <script src="./app.js" defer></script>
+  </body>
+</html>
