@@ -1,0 +1,712 @@
+{
+  "schema_version": "1.0",
+  "network_id": "provider-mpls-wan",
+  "name": "澄岚 BGP MPLS 承载网",
+  "groups": [
+    {
+      "id": "grp-provider",
+      "name": "承载核心"
+    },
+    {
+      "id": "grp-site-a",
+      "name": "客户 A 站点"
+    },
+    {
+      "id": "grp-site-b",
+      "name": "客户 B 站点"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "w04",
+      "name": "客户 CE-B",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "grp-site-b",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "router",
+          "domain": "access_network",
+          "role": "ce",
+          "site": "客户 B 站点",
+          "model": "EasyCE-R1"
+        }
+      }
+    },
+    {
+      "id": "w01",
+      "name": "边缘 PE-01",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "grp-provider",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "router",
+          "domain": "core_network",
+          "role": "pe",
+          "site": "虚拟承载网-01",
+          "model": "EasyPE-900"
+        }
+      }
+    },
+    {
+      "id": "w06",
+      "name": "核心 P-02",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "grp-provider",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "router",
+          "domain": "core_network",
+          "role": "p",
+          "site": "虚拟承载网-02",
+          "model": "EasyP-900"
+        }
+      }
+    },
+    {
+      "id": "w03",
+      "name": "客户 CE-A",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "grp-site-a",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "router",
+          "domain": "access_network",
+          "role": "ce",
+          "site": "客户 A 站点",
+          "model": "EasyCE-R1"
+        }
+      }
+    },
+    {
+      "id": "w05",
+      "name": "核心 P-01",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "grp-provider",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "router",
+          "domain": "core_network",
+          "role": "p",
+          "site": "虚拟承载网-01",
+          "model": "EasyP-900"
+        }
+      }
+    },
+    {
+      "id": "w02",
+      "name": "边缘 PE-02",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "grp-provider",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "router",
+          "domain": "core_network",
+          "role": "pe",
+          "site": "虚拟承载网-02",
+          "model": "EasyPE-900"
+        }
+      }
+    }
+  ],
+  "ports": [
+    {
+      "id": "w05:100ge1",
+      "node_id": "w05",
+      "name": "100GE1/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "w05:100ge2",
+      "node_id": "w05",
+      "name": "100GE1/0/2",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "w05:100ge3",
+      "node_id": "w05",
+      "name": "100GE1/0/3",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "w06:100ge1",
+      "node_id": "w06",
+      "name": "100GE1/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "w06:100ge2",
+      "node_id": "w06",
+      "name": "100GE1/0/2",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "w06:100ge3",
+      "node_id": "w06",
+      "name": "100GE1/0/3",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "w01:100ge1",
+      "node_id": "w01",
+      "name": "100GE1/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "w01:100ge2",
+      "node_id": "w01",
+      "name": "100GE1/0/2",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "w01:10ge1",
+      "node_id": "w01",
+      "name": "10GE1/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 10000,
+          "description": "客户 A 双归成员 1"
+        }
+      }
+    },
+    {
+      "id": "w01:10ge2",
+      "node_id": "w01",
+      "name": "10GE1/0/2",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 10000,
+          "description": "客户 B 双归成员 1"
+        }
+      }
+    },
+    {
+      "id": "w01:bgp0",
+      "node_id": "w01",
+      "name": "Loopback0",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "loopback",
+          "mode": "control",
+          "description": "MP-BGP 对等接口"
+        }
+      }
+    },
+    {
+      "id": "w01:mpls0",
+      "node_id": "w01",
+      "name": "Tunnel-MPLS0",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "tunnel",
+          "mode": "routed",
+          "description": "MPLS LSP 端点"
+        }
+      }
+    },
+    {
+      "id": "w02:100ge1",
+      "node_id": "w02",
+      "name": "100GE1/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "w02:100ge2",
+      "node_id": "w02",
+      "name": "100GE1/0/2",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "w02:10ge1",
+      "node_id": "w02",
+      "name": "10GE1/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 10000,
+          "description": "客户 A 双归成员 2"
+        }
+      }
+    },
+    {
+      "id": "w02:10ge2",
+      "node_id": "w02",
+      "name": "10GE1/0/2",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 10000,
+          "description": "客户 B 双归成员 2"
+        }
+      }
+    },
+    {
+      "id": "w02:bgp0",
+      "node_id": "w02",
+      "name": "Loopback0",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "loopback",
+          "mode": "control",
+          "description": "MP-BGP 对等接口"
+        }
+      }
+    },
+    {
+      "id": "w02:mpls0",
+      "node_id": "w02",
+      "name": "Tunnel-MPLS0",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "tunnel",
+          "mode": "routed",
+          "description": "MPLS LSP 端点"
+        }
+      }
+    },
+    {
+      "id": "w03:wan1",
+      "node_id": "w03",
+      "name": "GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 10000,
+          "description": "双归 PE-01"
+        }
+      }
+    },
+    {
+      "id": "w03:wan2",
+      "node_id": "w03",
+      "name": "GE0/0/2",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 10000,
+          "description": "双归 PE-02"
+        }
+      }
+    },
+    {
+      "id": "w03:vpn0",
+      "node_id": "w03",
+      "name": "Tunnel-L3VPN0",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "tunnel",
+          "mode": "overlay",
+          "description": "L3VPN 客户业务端点"
+        }
+      }
+    },
+    {
+      "id": "w04:wan1",
+      "node_id": "w04",
+      "name": "GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 10000,
+          "description": "双归 PE-01"
+        }
+      }
+    },
+    {
+      "id": "w04:wan2",
+      "node_id": "w04",
+      "name": "GE0/0/2",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 10000,
+          "description": "双归 PE-02"
+        }
+      }
+    },
+    {
+      "id": "w04:vpn0",
+      "node_id": "w04",
+      "name": "Tunnel-L3VPN0",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "tunnel",
+          "mode": "overlay",
+          "description": "L3VPN 客户业务端点"
+        }
+      }
+    }
+  ],
+  "links": [
+    {
+      "id": "wan-phy-p1-p2",
+      "name": "P-01 / P-02 承载互联",
+      "layer": "physical",
+      "source_port": "w05:100ge1",
+      "target_port": "w06:100ge1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "interconnect",
+          "plane": "underlay",
+          "protocol": "OSPF",
+          "bandwidth_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "wan-phy-p1-pe1",
+      "name": "P-01 至 PE-01",
+      "layer": "physical",
+      "source_port": "w05:100ge2",
+      "target_port": "w01:100ge1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "interconnect",
+          "plane": "underlay",
+          "protocol": "OSPF",
+          "bandwidth_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "wan-phy-p2-pe1",
+      "name": "P-02 至 PE-01",
+      "layer": "physical",
+      "source_port": "w06:100ge2",
+      "target_port": "w01:100ge2",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "interconnect",
+          "plane": "underlay",
+          "protocol": "OSPF",
+          "bandwidth_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "wan-phy-p1-pe2",
+      "name": "P-01 至 PE-02",
+      "layer": "physical",
+      "source_port": "w05:100ge3",
+      "target_port": "w02:100ge1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "interconnect",
+          "plane": "underlay",
+          "protocol": "OSPF",
+          "bandwidth_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "wan-phy-p2-pe2",
+      "name": "P-02 至 PE-02",
+      "layer": "physical",
+      "source_port": "w06:100ge3",
+      "target_port": "w02:100ge2",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "interconnect",
+          "plane": "underlay",
+          "protocol": "OSPF",
+          "bandwidth_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "wan-phy-pe1-cea",
+      "name": "PE-01 至 CE-A",
+      "layer": "physical",
+      "source_port": "w01:10ge1",
+      "target_port": "w03:wan1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "interconnect",
+          "plane": "underlay",
+          "protocol": "BGP",
+          "protection": "ecmp",
+          "bandwidth_mbps": 10000
+        }
+      }
+    },
+    {
+      "id": "wan-phy-pe2-cea",
+      "name": "PE-02 至 CE-A",
+      "layer": "physical",
+      "source_port": "w02:10ge1",
+      "target_port": "w03:wan2",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "interconnect",
+          "plane": "underlay",
+          "protocol": "BGP",
+          "protection": "ecmp",
+          "bandwidth_mbps": 10000
+        }
+      }
+    },
+    {
+      "id": "wan-phy-pe1-ceb",
+      "name": "PE-01 至 CE-B",
+      "layer": "physical",
+      "source_port": "w01:10ge2",
+      "target_port": "w04:wan1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "interconnect",
+          "plane": "underlay",
+          "protocol": "BGP",
+          "protection": "ecmp",
+          "bandwidth_mbps": 10000
+        }
+      }
+    },
+    {
+      "id": "wan-phy-pe2-ceb",
+      "name": "PE-02 至 CE-B",
+      "layer": "physical",
+      "source_port": "w02:10ge2",
+      "target_port": "w04:wan2",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "interconnect",
+          "plane": "underlay",
+          "protocol": "BGP",
+          "protection": "ecmp",
+          "bandwidth_mbps": 10000
+        }
+      }
+    },
+    {
+      "id": "wan-bgp-pe",
+      "name": "PE-01 / PE-02 MP-BGP 会话",
+      "layer": "l3",
+      "source_port": "w01:bgp0",
+      "target_port": "w02:bgp0",
+      "direction": "both",
+      "status": "up",
+      "supports": [
+        "wan-phy-p1-pe1",
+        "wan-phy-p1-p2",
+        "wan-phy-p2-pe2"
+      ],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "bgp",
+          "plane": "control",
+          "protocol": "MP-BGP",
+          "vrf": "l3vpn"
+        }
+      }
+    },
+    {
+      "id": "wan-lsp-pe",
+      "name": "PE-01 / PE-02 MPLS LSP",
+      "layer": "l3",
+      "source_port": "w01:mpls0",
+      "target_port": "w02:mpls0",
+      "direction": "both",
+      "status": "up",
+      "supports": [
+        "wan-phy-p1-pe1",
+        "wan-phy-p1-p2",
+        "wan-phy-p2-pe2"
+      ],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "mpls_lsp",
+          "plane": "underlay",
+          "protocol": "MPLS",
+          "bandwidth_mbps": 100000
+        }
+      }
+    },
+    {
+      "id": "wan-l3vpn-ab",
+      "name": "客户 A / B 站点 MPLS L3VPN",
+      "layer": "l3",
+      "source_port": "w03:vpn0",
+      "target_port": "w04:vpn0",
+      "direction": "both",
+      "status": "up",
+      "supports": [
+        "wan-phy-p1-p2",
+        "wan-phy-p1-pe1",
+        "wan-phy-p2-pe1",
+        "wan-phy-p1-pe2",
+        "wan-phy-p2-pe2",
+        "wan-phy-pe1-cea",
+        "wan-phy-pe2-cea",
+        "wan-phy-pe1-ceb",
+        "wan-phy-pe2-ceb"
+      ],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "vpn",
+          "plane": "overlay",
+          "protocol": "MPLS L3VPN",
+          "protection": "ecmp",
+          "bandwidth_mbps": 10000,
+          "vrf": "customer_a"
+        }
+      }
+    }
+  ],
+  "extensions": {
+    "cn.easytopo.datacom": {
+      "solution": "mpls_l3vpn",
+      "topology": "dual_homing",
+      "domain": "wan"
+    }
+  }
+}

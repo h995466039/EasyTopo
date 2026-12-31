@@ -5,6 +5,7 @@ pub mod cli;
 pub mod icons;
 pub mod pipeline;
 pub mod replay;
+pub mod samples;
 pub mod ui;
 pub mod worker;
 

@@ -41,14 +41,44 @@ jobs:
         shell: pwsh
         run: |
           $exe = "target/package/EasyTopo-Windows-x64/EasyTopo.exe"
+          $samples = "target/package/EasyTopo-Windows-x64/samples"
+          if (-not (Test-Path -LiteralPath (Join-Path $samples "README.md") -PathType Leaf)) {
+            throw "Packaged samples README is missing"
+          }
+          $expectedSamples = @(
+            "branch-security.topo.json",
+            "campus-workbench.topo.json",
+            "core-access-composites.topo.json",
+            "evpn-datacenter.topo.json",
+            "provider-mpls-wan.topo.json",
+            "spine-leaf-datacenter.topo.json"
+          )
+          $actualSamples = @(Get-ChildItem -LiteralPath $samples -Filter "*.topo.json" -File)
+          if ($actualSamples.Count -ne $expectedSamples.Count) {
+            throw "Expected $($expectedSamples.Count) packaged samples, found $($actualSamples.Count)"
+          }
+          foreach ($sample in $expectedSamples) {
+            if (-not (Test-Path -LiteralPath (Join-Path $samples $sample) -PathType Leaf)) {
+              throw "Packaged sample is missing: $sample"
+            }
+          }
           $process = Start-Process -FilePath $exe -ArgumentList "--help" -Wait -PassThru
           if ($process.ExitCode -ne 0) {
             throw "Packaged executable exited with code $($process.ExitCode)"
           }
 
-      - name: Upload Windows desktop artifact
+      - name: Upload Windows desktop directory
         uses: actions/upload-artifact@v7
         with:
           name: EasyTopo-Windows-x64
           path: target/package/EasyTopo-Windows-x64/
+          if-no-files-found: error
+
+      - name: Upload Windows desktop archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: EasyTopo-Windows-x64-archive
+          path: |
+            target/package/EasyTopo-*-windows-x64.zip
+            target/package/EasyTopo-*-windows-x64.sha256
           if-no-files-found: error

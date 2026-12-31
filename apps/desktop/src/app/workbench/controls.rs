@@ -1,13 +1,17 @@
 use std::time::Duration;
 
+use iced::widget::text::Wrapping;
 use iced::widget::{button, container, row, space, text, tooltip, Column};
 use iced::{Alignment, Color, Element, Length, Theme};
 use topo_core::Layer;
 
 use super::super::search_shortcuts::PointerRegion;
-use super::super::{builtin_display_name, AppState, Message, SceneOrigin};
+#[cfg(test)]
+use super::super::SceneOrigin;
+use super::super::{AppState, Message};
 use super::CanvasTool;
 use crate::icons::Icon;
+#[cfg(test)]
 use crate::pipeline::BuiltinNetwork;
 use crate::ui;
 
@@ -371,107 +375,109 @@ fn status_dot(color: Color) -> Element<'static, Message> {
         .into()
 }
 
-pub(super) fn builtin_selector(state: &AppState) -> Element<'static, Message> {
-    let selected = selected_builtin(state.scene_origin);
-    let current_label = selected.map(builtin_display_name).unwrap_or(
-        if state.scene_origin == Some(SceneOrigin::File) {
-            "外部文件"
-        } else {
-            "请选择网络"
-        },
-    );
-    let trigger = button(
+pub(super) fn current_package_card(state: &AppState) -> Element<'static, Message> {
+    let title = state
+        .scene
+        .as_ref()
+        .map(|scene| scene.snapshot().name.clone())
+        .unwrap_or_else(|| "当前信息包".to_owned());
+    let file_name = state
+        .fixture_path
+        .as_ref()
+        .and_then(|path| path.file_name())
+        .and_then(|name| name.to_str())
+        .map(str::to_owned)
+        .unwrap_or_else(|| "尚未载入".to_owned());
+    let counts = state.scene.as_ref().map(|scene| {
+        let snapshot = scene.snapshot();
+        format!(
+            "{} 台网元 · {} 条链路",
+            snapshot.nodes.len(),
+            snapshot.links.len()
+        )
+    });
+    let locked = state.pending_layout.is_some();
+    let save_enabled = state.scene.is_some() && !locked;
+    let open = button(
         row![
-            ui::icon(Icon::Network, 14.0, ui::PRIMARY),
-            text(current_label)
+            ui::icon(Icon::FolderOpen, 13.0, Color::WHITE),
+            text("打开")
                 .size(12)
                 .font(ui::medium_font())
-                .color(ui::TEXT)
-                .width(Length::Fill),
-            ui::icon(
-                if state.workbench.builtin_dropdown_open {
-                    Icon::ChevronDown
-                } else {
-                    Icon::ChevronRight
-                },
-                13.0,
-                ui::TEXT_SECONDARY
-            ),
+                .color(Color::WHITE),
         ]
-        .spacing(6)
+        .spacing(5)
         .align_y(Alignment::Center),
     )
-    .on_press(Message::ToggleBuiltinDropdown)
-    .style(ui::secondary_small_button_style)
-    .padding([7, 8])
+    .on_press_maybe((!locked).then_some(Message::OpenFile))
+    .style(ui::primary_small_button_style)
+    .padding([6, 8])
     .width(Length::Fill);
+    let save = button(
+        row![
+            ui::icon(Icon::FileText, 13.0, ui::TEXT_SECONDARY),
+            text("另存布局").size(12).color(ui::TEXT),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .on_press_maybe(save_enabled.then_some(Message::SaveLayout))
+    .style(ui::secondary_small_button_style)
+    .padding([6, 8])
+    .width(Length::Fill);
+
     let mut children: Vec<Element<'static, Message>> = vec![
         row![
-            text("示例网络")
+            ui::icon(Icon::FileText, 14.0, ui::PRIMARY),
+            text("当前信息包")
                 .size(12)
                 .font(ui::medium_font())
                 .color(ui::TEXT_SECONDARY),
-            space::horizontal(),
-            text(format!("{} 项", BuiltinNetwork::ALL.len()))
-                .size(11)
-                .color(ui::TEXT_MUTED),
         ]
+        .spacing(6)
         .align_y(Alignment::Center)
         .into(),
-        trigger.into(),
+        text(title)
+            .size(13)
+            .font(ui::semibold_font())
+            .color(ui::TEXT)
+            .wrapping(Wrapping::WordOrGlyph)
+            .into(),
+        text(super::truncate_chars(&file_name, 30))
+            .size(11)
+            .font(ui::mono_font())
+            .color(ui::TEXT_SECONDARY)
+            .wrapping(Wrapping::WordOrGlyph)
+            .into(),
     ];
-    if state.workbench.builtin_dropdown_open {
-        let items = BuiltinNetwork::ALL
-            .iter()
-            .copied()
-            .map(|entry| {
-                let active = selected == Some(entry);
-                button(
-                    row![
-                        ui::icon(
-                            if active { Icon::Check } else { Icon::CircleDot },
-                            12.0,
-                            if active { ui::PRIMARY } else { ui::TEXT_MUTED }
-                        ),
-                        text(builtin_display_name(entry))
-                            .size(12)
-                            .font(if active {
-                                ui::semibold_font()
-                            } else {
-                                ui::ui_font()
-                            })
-                            .color(if active { ui::PRIMARY } else { ui::TEXT }),
-                        space::horizontal(),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                )
-                .on_press(Message::OpenBuiltin(entry))
-                .style(ui::list_button_style(active))
-                .padding([5, 7])
-                .width(Length::Fill)
-                .into()
-            })
-            .collect::<Vec<Element<'static, Message>>>();
+    if let Some(counts) = counts {
         children.push(
-            iced::widget::scrollable(Column::with_children(items).spacing(1).width(Length::Fill))
-                .height(Length::Fixed(
-                    (BuiltinNetwork::ALL.len() as f32 * 30.0).min(210.0),
-                ))
-                .width(Length::Fill)
+            text(counts)
+                .size(11)
+                .color(ui::TEXT_MUTED)
+                .wrapping(Wrapping::WordOrGlyph)
                 .into(),
         );
     }
-    let selector = Column::with_children(children)
-        .spacing(5)
-        .width(Length::Fill);
-    PointerRegion::new(
-        selector,
-        Message::KeepPointerRegion(super::PointerRegionKind::Builtin),
+    children.push(
+        row![open, save]
+            .spacing(5)
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .into(),
+    );
+    container(
+        Column::with_children(children)
+            .spacing(6)
+            .width(Length::Fill),
     )
+    .padding(9)
+    .width(Length::Fill)
+    .style(|_| ui::card_style())
     .into()
 }
 
+#[cfg(test)]
 fn selected_builtin(origin: Option<SceneOrigin>) -> Option<BuiltinNetwork> {
     match origin {
         Some(SceneOrigin::Builtin(entry)) => Some(entry),
@@ -481,9 +487,11 @@ fn selected_builtin(origin: Option<SceneOrigin>) -> Option<BuiltinNetwork> {
 
 #[cfg(test)]
 mod tests {
-    use super::{selected_builtin, shortcut_rows};
-    use crate::app::SceneOrigin;
+    use super::{current_package_card, selected_builtin, shortcut_rows};
+    use crate::app::{boot, SceneOrigin};
+    use crate::cli::CliOptions;
     use crate::pipeline::BuiltinNetwork;
+    use crate::samples::{resolve_sample, SampleId};
     use crate::ui;
     use iced::advanced::{layout, widget::tree};
     use iced::Size;
@@ -525,5 +533,50 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn current_package_card_fits_sidebar_with_empty_and_external_scenes() {
+        let renderer = iced::Renderer::new(ui::ui_font(), 16.0.into());
+        let (mut state, _) = boot(CliOptions {
+            file: None,
+            capture_dir: None,
+            bench: None,
+            smoke_exit_ms: None,
+        });
+
+        let assert_fits = |mut card: iced::Element<'static, crate::app::Message>, label: &str| {
+            let mut tree = tree::Tree::new(&card);
+            let node = card.as_widget_mut().layout(
+                &mut tree,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(296.0, 600.0)),
+            );
+            let bounds = node.bounds();
+            assert!(
+                bounds.width <= 296.01,
+                "{label} card exceeds sidebar width: {:?}",
+                bounds
+            );
+            assert!(bounds.height > 80.0, "{label} card collapsed");
+            for child in layout::Layout::new(&node).children() {
+                let child = child.bounds();
+                assert!(
+                    child.x >= bounds.x - 0.01
+                        && child.x + child.width <= bounds.x + bounds.width + 0.01
+                        && child.y + child.height <= bounds.y + bounds.height + 0.01,
+                    "{label} card child escapes bounds: {child:?} outside {bounds:?}"
+                );
+            }
+        };
+
+        assert_fits(current_package_card(&state), "empty");
+
+        let path = resolve_sample(SampleId::CampusWorkbench).expect("external sample");
+        let loaded = crate::pipeline::load_pipeline(&path).expect("sample pipeline");
+        state.accept_normal_loaded(loaded, Some(SceneOrigin::File));
+        state.loading = false;
+        assert_fits(current_package_card(&state), "external");
+        state.tile_pool.cancel_all();
     }
 }

@@ -20,6 +20,11 @@ use crate::ui;
 
 const ANOMALY_PAGE_SIZE: usize = 3;
 const OVERVIEW_ISSUE_PAGE_SIZE: usize = super::PANEL_PAGE_SIZE;
+const DATACOM_OVERVIEW_NAME_LIMIT: usize = 4;
+const DATACOM_OVERVIEW_BUCKET_LIMIT: usize = 8;
+const DATACOM_OVERVIEW_LEVEL_LIMIT: usize = 8;
+const DATACOM_OVERVIEW_REDUNDANCY_LIMIT: usize = 6;
+const DATACOM_OVERVIEW_PLANE_LIMIT: usize = 6;
 pub(super) const REDUNDANCY_PARTNER_PAGE_SIZE: usize = 6;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +36,57 @@ pub(super) struct ClassificationView {
     pub(super) heuristic: NetworkKind,
     pub(super) confidence: &'static str,
     pub(super) evidence: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct DatacomOverviewBucket {
+    pub(super) label: String,
+    pub(super) count: usize,
+    pub(super) names: Vec<String>,
+    pub(super) omitted_names: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct DatacomOverviewLevel {
+    pub(super) order: u64,
+    pub(super) name: String,
+    pub(super) count: usize,
+    pub(super) source: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct DatacomOverviewRedundancy {
+    pub(super) group_id: String,
+    pub(super) scope: String,
+    pub(super) mode: String,
+    pub(super) count: usize,
+    pub(super) ambiguous: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct DatacomOverviewPlane {
+    pub(super) label: String,
+    pub(super) count: usize,
+    pub(super) layer_counts: [usize; 3],
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct DatacomOverviewView {
+    pub(super) has_data: bool,
+    pub(super) solution: Option<String>,
+    pub(super) topology: Option<String>,
+    pub(super) root_domain: Option<String>,
+    pub(super) device_types: Vec<DatacomOverviewBucket>,
+    pub(super) device_type_total: usize,
+    pub(super) roles: Vec<DatacomOverviewBucket>,
+    pub(super) role_total: usize,
+    pub(super) levels: Vec<DatacomOverviewLevel>,
+    pub(super) level_total: usize,
+    pub(super) redundancy_groups: Vec<DatacomOverviewRedundancy>,
+    pub(super) redundancy_group_total: usize,
+    pub(super) planes: Vec<DatacomOverviewPlane>,
+    pub(super) plane_total: usize,
+    pub(super) issue_count: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,15 +187,323 @@ fn declared_domain_label(domain: &str, solution: Option<&str>) -> Option<String>
     if solution.is_some_and(|solution| solution == domain) {
         return None;
     }
-    let label = match domain {
-        "dual_center" => "双中心".to_owned(),
-        "branch" => solution_label("branch"),
-        _ => domain_label(domain),
-    };
+    let label = normalized_domain_label(domain);
     if solution.is_some_and(|solution| solution_label(solution) == label) {
         return None;
     }
     Some(label)
+}
+
+fn normalized_domain_label(domain: &str) -> String {
+    match domain {
+        "dual_center" => "双中心".to_owned(),
+        "branch" => solution_label("branch"),
+        _ => domain_label(domain),
+    }
+}
+
+pub(super) fn datacom_overview_view(
+    scene: &Scene,
+    summary: &NetworkSummary,
+) -> DatacomOverviewView {
+    let datacom = &summary.datacom;
+    let snapshot = scene.snapshot();
+    let buckets = |source: &[crate::analysis::DatacomNodeBucket]| {
+        source
+            .iter()
+            .take(DATACOM_OVERVIEW_BUCKET_LIMIT)
+            .map(|bucket| {
+                let names = bucket
+                    .nodes
+                    .iter()
+                    .take(DATACOM_OVERVIEW_NAME_LIMIT)
+                    .filter_map(|index| snapshot.nodes.get(*index as usize))
+                    .map(|node| node.name.clone())
+                    .collect::<Vec<_>>();
+                let omitted_names = bucket.count.saturating_sub(names.len());
+                DatacomOverviewBucket {
+                    label: bucket.label.clone(),
+                    count: bucket.count,
+                    names,
+                    omitted_names,
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+
+    DatacomOverviewView {
+        has_data: datacom.has_data,
+        solution: datacom.solution.as_deref().map(solution_label),
+        topology: datacom.topology.as_deref().map(topology_label),
+        root_domain: datacom.domain.as_deref().map(normalized_domain_label),
+        device_types: buckets(&datacom.device_types),
+        device_type_total: datacom.device_types.len(),
+        roles: buckets(&datacom.roles),
+        role_total: datacom.roles.len(),
+        levels: datacom
+            .levels
+            .iter()
+            .take(DATACOM_OVERVIEW_LEVEL_LIMIT)
+            .map(|level| DatacomOverviewLevel {
+                order: level.order,
+                name: level.name.clone(),
+                count: level.count,
+                source: level.source_label.clone(),
+            })
+            .collect(),
+        level_total: datacom.levels.len(),
+        redundancy_groups: datacom
+            .redundancy_groups
+            .iter()
+            .take(DATACOM_OVERVIEW_REDUNDANCY_LIMIT)
+            .map(|group| DatacomOverviewRedundancy {
+                group_id: group.group_id.clone(),
+                scope: group.scope.clone().unwrap_or_else(|| "未声明".to_owned()),
+                mode: group
+                    .mode_label
+                    .clone()
+                    .unwrap_or_else(|| "未声明".to_owned()),
+                count: group.count,
+                ambiguous: group.ambiguous,
+            })
+            .collect(),
+        redundancy_group_total: datacom.redundancy_groups.len(),
+        planes: datacom
+            .planes
+            .iter()
+            .take(DATACOM_OVERVIEW_PLANE_LIMIT)
+            .map(|plane| DatacomOverviewPlane {
+                label: plane.label.clone(),
+                count: plane.count,
+                layer_counts: plane.layer_counts,
+            })
+            .collect(),
+        plane_total: datacom.planes.len(),
+        issue_count: datacom.semantic_issue_count(),
+    }
+}
+
+pub(super) fn datacom_overview_section(
+    scene: &Scene,
+    summary: &NetworkSummary,
+) -> Option<Element<'static, Message>> {
+    let view = datacom_overview_view(scene, summary);
+    if !view.has_data && view.issue_count == 0 {
+        return None;
+    }
+
+    let mut children: Vec<Element<'static, Message>> = vec![super::section_line(
+        "数通声明",
+        if view.issue_count == 0 {
+            "结构完整".to_owned()
+        } else {
+            format!("{} 个问题", view.issue_count)
+        },
+    )];
+    if let Some(solution) = view.solution {
+        children.push(super::detail_kv("网络方案", solution));
+    }
+    if let Some(topology) = view.topology {
+        children.push(super::detail_kv("组网拓扑", topology));
+    }
+    if let Some(domain) = view.root_domain {
+        children.push(super::detail_kv("根域", domain));
+    }
+    if view.has_data {
+        children.push(super::detail_kv(
+            "声明问题",
+            if view.issue_count == 0 {
+                "无".to_owned()
+            } else {
+                format!("{} 项", view.issue_count)
+            },
+        ));
+    }
+    children.extend(overview_buckets_section(
+        "设备类型",
+        "类",
+        "台",
+        view.device_types,
+        view.device_type_total,
+    ));
+    children.extend(overview_buckets_section(
+        "角色",
+        "类",
+        "台",
+        view.roles,
+        view.role_total,
+    ));
+
+    if view.level_total > 0 {
+        children.push(super::section_line(
+            "层级",
+            format!("{} 层", view.level_total),
+        ));
+        let omitted = view.level_total.saturating_sub(view.levels.len());
+        for level in view.levels {
+            children.push(overview_note_card(
+                format!("{} · {}", level.order, level.name),
+                format!("{} 台 · 来源 {}", level.count, level.source),
+                false,
+            ));
+        }
+        if omitted > 0 {
+            children.push(super::muted_note(format!(
+                "另有 {omitted} 项，可在网元导航查看"
+            )));
+        }
+    }
+
+    if view.redundancy_group_total > 0 {
+        children.push(super::section_line(
+            "冗余组",
+            format!("{} 组", view.redundancy_group_total),
+        ));
+        let omitted = view
+            .redundancy_group_total
+            .saturating_sub(view.redundancy_groups.len());
+        for group in view.redundancy_groups {
+            children.push(overview_note_card(
+                group.group_id,
+                format!(
+                    "{} · {} · {} 台{}",
+                    group.scope,
+                    group.mode,
+                    group.count,
+                    if group.ambiguous {
+                        " · 歧义待核"
+                    } else {
+                        ""
+                    }
+                ),
+                group.ambiguous,
+            ));
+        }
+        if omitted > 0 {
+            children.push(super::muted_note(format!(
+                "另有 {omitted} 项，可在网元导航查看"
+            )));
+        }
+    }
+
+    if view.plane_total > 0 {
+        children.push(super::section_line(
+            "承载平面",
+            format!("{} 个", view.plane_total),
+        ));
+        let omitted = view.plane_total.saturating_sub(view.planes.len());
+        for plane in view.planes {
+            let mut layer_parts = Vec::new();
+            for (label, count) in [
+                ("物理", plane.layer_counts[0]),
+                ("L2", plane.layer_counts[1]),
+                ("L3", plane.layer_counts[2]),
+            ] {
+                if count > 0 {
+                    layer_parts.push(format!("{label} {count}"));
+                }
+            }
+            let detail = if layer_parts.is_empty() {
+                format!("{} 条链路", plane.count)
+            } else {
+                format!("{} 条 · {}", plane.count, layer_parts.join(" / "))
+            };
+            children.push(overview_note_card(plane.label, detail, false));
+        }
+        if omitted > 0 {
+            children.push(super::muted_note(format!(
+                "另有 {omitted} 项，可在网元导航查看"
+            )));
+        }
+    }
+
+    Some(
+        Column::with_children(children)
+            .spacing(6)
+            .width(Length::Fill)
+            .into(),
+    )
+}
+
+fn overview_buckets_section(
+    heading: &'static str,
+    category_unit: &'static str,
+    count_unit: &'static str,
+    buckets: Vec<DatacomOverviewBucket>,
+    total: usize,
+) -> Vec<Element<'static, Message>> {
+    if buckets.is_empty() {
+        return Vec::new();
+    }
+    let omitted = total.saturating_sub(buckets.len());
+    let mut children = vec![super::section_line(
+        heading,
+        if total == 1 {
+            format!("1 {category_unit}")
+        } else {
+            format!("{total} {category_unit}")
+        },
+    )];
+    for bucket in buckets {
+        let detail = if bucket.names.is_empty() {
+            format!("{} {count_unit}", bucket.count)
+        } else if bucket.omitted_names > 0 {
+            format!(
+                "{} {count_unit} · 前 {} {count_unit}：{}；另 {} {count_unit}",
+                bucket.count,
+                bucket.names.len(),
+                bucket.names.join("、"),
+                bucket.omitted_names
+            )
+        } else {
+            format!(
+                "{} {count_unit} · {}",
+                bucket.count,
+                bucket.names.join("、")
+            )
+        };
+        children.push(overview_note_card(bucket.label, detail, false));
+    }
+    if omitted > 0 {
+        children.push(super::muted_note(format!(
+            "另有 {omitted} 项，可在网元导航查看"
+        )));
+    }
+    children
+}
+
+fn overview_note_card(title: String, detail: String, warning: bool) -> Element<'static, Message> {
+    container(
+        Column::with_children(vec![
+            row![
+                text(title)
+                    .size(12)
+                    .font(ui::semibold_font())
+                    .color(ui::TEXT)
+                    .wrapping(Wrapping::WordOrGlyph)
+                    .width(Length::Fill),
+                if warning {
+                    ui::badge("待核", status_bg(Status::Degraded), ui::DEGRADED)
+                } else {
+                    space::horizontal().width(Length::Fixed(1.0)).into()
+                },
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+            text(detail)
+                .size(11)
+                .color(ui::TEXT_SECONDARY)
+                .wrapping(Wrapping::WordOrGlyph)
+                .into(),
+        ])
+        .spacing(2)
+        .width(Length::Fill),
+    )
+    .padding(7)
+    .width(Length::Fill)
+    .style(|_| ui::soft_group_style())
+    .into()
 }
 
 pub(super) fn classification_summary(
@@ -999,17 +1363,24 @@ pub(super) fn render_redundancy_card(
 mod tests {
     use super::{
         anomaly_counts, anomaly_row, anomaly_rows, classification_view, datacom_issue_rows,
-        escape_control_chars, link_fact_rows, node_fact_rows, port_fact_rows, rate_label,
-        redundancy_card_page, redundancy_cards, redundancy_instance_count,
-        redundancy_partner_count, redundancy_state_value, AnomalyRow,
+        datacom_overview_section, datacom_overview_view, escape_control_chars, link_fact_rows,
+        node_fact_rows, port_fact_rows, rate_label, redundancy_card_page, redundancy_cards,
+        redundancy_instance_count, redundancy_partner_count, redundancy_state_value, AnomalyRow,
+        DATACOM_OVERVIEW_BUCKET_LIMIT, DATACOM_OVERVIEW_LEVEL_LIMIT, DATACOM_OVERVIEW_NAME_LIMIT,
+        DATACOM_OVERVIEW_PLANE_LIMIT, DATACOM_OVERVIEW_REDUNDANCY_LIMIT,
     };
-    use crate::analysis::{FocusTarget, NetworkSummary};
+    use crate::analysis::{
+        DatacomLevelBucket, DatacomNodeBucket, DatacomPlaneBucket, DatacomRedundancyBucket,
+        DatacomSummary, FocusTarget, NetworkSummary,
+    };
     use crate::icons::Icon;
+    use crate::samples::SampleId;
     use iced::advanced::layout::{self, Layout};
     use iced::advanced::widget::tree;
     use iced::{Element, Point, Rectangle, Size};
     use serde_json::json;
     use std::path::PathBuf;
+    use topo_core::datacom::LevelSource;
     use topo_core::{Limits, Point as WorldPoint, Status};
     use topo_render::Scene;
 
@@ -1025,6 +1396,13 @@ mod tests {
         let package = topo_core::validate_bytes(&bytes, &Limits::default(), &|| false).unwrap();
         let positions = vec![WorldPoint::new(0.0, 0.0); package.snapshot.nodes.len()];
         Scene::from_validated(&package, &positions, &|| false).unwrap()
+    }
+
+    fn curated_scene(sample: SampleId) -> Scene {
+        let path = crate::samples::resolve_sample(sample).expect("external curated sample");
+        crate::pipeline::load_pipeline(&path)
+            .expect("curated sample loads")
+            .scene
     }
 
     #[test]
@@ -1079,6 +1457,288 @@ mod tests {
         assert!(view.declared);
         assert_eq!(view.title, "双 Hub");
         assert_eq!(view.subtitle, "包内声明");
+    }
+
+    #[test]
+    fn datacom_overview_projects_branch_security_declarations() {
+        let scene = curated_scene(SampleId::BranchSecurity);
+        let summary = NetworkSummary::from_scene(&scene);
+        let view = datacom_overview_view(&scene, &summary);
+
+        assert!(view.has_data);
+        assert_eq!(view.solution.as_deref(), Some("分支网"));
+        assert_eq!(view.topology.as_deref(), Some("分层拓扑"));
+        assert_eq!(view.root_domain.as_deref(), Some("分支网"));
+        assert_eq!(view.issue_count, 0);
+        assert_eq!(view.levels.len(), 5);
+
+        let firewalls = view
+            .device_types
+            .iter()
+            .find(|bucket| bucket.label == "FW 防火墙")
+            .expect("firewall device-type bucket");
+        assert_eq!(firewalls.count, 2);
+        assert_eq!(firewalls.names.len(), 2);
+        assert!(firewalls.names.iter().any(|name| name.contains("FW-01")));
+        assert!(firewalls.names.iter().any(|name| name.contains("FW-02")));
+
+        let hrp = view
+            .redundancy_groups
+            .iter()
+            .find(|group| group.group_id == "hrp-branch-fw")
+            .expect("HRP redundancy group");
+        assert_eq!(hrp.scope, "branch-gateway");
+        assert_eq!(hrp.mode, "主备");
+        assert_eq!(hrp.count, 2);
+        assert!(!hrp.ambiguous);
+        assert!(datacom_overview_section(&scene, &summary).is_some());
+    }
+
+    #[test]
+    fn datacom_overview_projects_evpn_datacenter_relationships_and_planes() {
+        let scene = curated_scene(SampleId::EvpnDatacenter);
+        let summary = NetworkSummary::from_scene(&scene);
+        let view = datacom_overview_view(&scene, &summary);
+
+        assert!(view.has_data);
+        assert_eq!(view.solution.as_deref(), Some("EVPN/VXLAN"));
+        assert_eq!(view.topology.as_deref(), Some("Clos"));
+        assert_eq!(view.root_domain.as_deref(), Some("数据中心"));
+        assert_eq!(view.issue_count, 0);
+
+        let switches = view
+            .device_types
+            .iter()
+            .find(|bucket| bucket.label == "CE 数据中心交换机")
+            .expect("CE switch bucket");
+        assert_eq!(switches.count, 6);
+        assert_eq!(switches.names.len(), DATACOM_OVERVIEW_NAME_LIMIT);
+        assert_eq!(switches.omitted_names, 2);
+
+        let role_count = |label: &str| {
+            view.roles
+                .iter()
+                .find(|bucket| bucket.label == label)
+                .map_or(0, |bucket| bucket.count)
+        };
+        assert_eq!(role_count("Spine"), 2);
+        assert_eq!(role_count("Leaf"), 2);
+        assert_eq!(role_count("边界 Leaf"), 2);
+        assert_eq!(role_count("服务器"), 2);
+
+        let mlag = view
+            .redundancy_groups
+            .iter()
+            .find(|group| group.group_id == "mlag-leaf-pair")
+            .expect("M-LAG redundancy group");
+        assert_eq!(mlag.scope, "server-leaf");
+        assert_eq!(mlag.mode, "双活");
+        assert_eq!(mlag.count, 2);
+        assert!(!mlag.ambiguous);
+
+        let planes = view
+            .planes
+            .iter()
+            .map(|plane| plane.label.as_str())
+            .collect::<Vec<_>>();
+        assert!(planes.contains(&"Underlay"));
+        assert!(planes.contains(&"Overlay"));
+        assert!(planes.contains(&"管理面"));
+    }
+
+    #[test]
+    fn datacom_overview_normalizes_composite_device_types_and_keeps_issue_count() {
+        let composite = curated_scene(SampleId::CoreAccessComposites);
+        let summary = NetworkSummary::from_scene(&composite);
+        let view = datacom_overview_view(&composite, &summary);
+
+        assert_eq!(view.solution.as_deref(), Some("园区网"));
+        assert_eq!(view.topology.as_deref(), Some("分层拓扑"));
+        assert_eq!(view.root_domain.as_deref(), Some("园区网"));
+        assert_eq!(view.issue_count, 0);
+        assert_eq!(
+            view.device_types
+                .iter()
+                .find(|bucket| bucket.label == "路由器")
+                .map(|bucket| bucket.count),
+            Some(4)
+        );
+        assert_eq!(
+            view.device_types
+                .iter()
+                .find(|bucket| bucket.label == "交换机")
+                .map(|bucket| bucket.count),
+            Some(6)
+        );
+        assert_eq!(
+            view.device_types
+                .iter()
+                .find(|bucket| bucket.label == "交换机 (S)")
+                .map(|bucket| bucket.count),
+            Some(4)
+        );
+        assert_eq!(
+            view.roles
+                .iter()
+                .find(|bucket| bucket.label == "接入")
+                .map(|bucket| bucket.count),
+            Some(8)
+        );
+
+        let invalid = scene_from_value(json!({
+            "schema_version": "1.0",
+            "network_id": "datacom-overview-issues",
+            "name": "Datacom overview issues",
+            "nodes": [
+                {
+                    "id": "n1",
+                    "name": "N1",
+                    "layers": ["physical"],
+                    "extensions": {
+                        "cn.easytopo.datacom": {
+                            "device_type": 1
+                        }
+                    }
+                }
+            ],
+            "ports": [],
+            "links": []
+        }));
+        let invalid_summary = NetworkSummary::from_scene(&invalid);
+        let invalid_view = datacom_overview_view(&invalid, &invalid_summary);
+        assert_eq!(invalid_view.issue_count, 1);
+        assert!(datacom_overview_section(&invalid, &invalid_summary).is_some());
+    }
+
+    #[test]
+    fn datacom_overview_caps_large_summaries_without_losing_totals() {
+        let nodes = (0..12)
+            .map(|index| {
+                json!({
+                    "id": format!("n{index}"),
+                    "name": format!("N{index}"),
+                    "layers": ["physical"]
+                })
+            })
+            .collect::<Vec<_>>();
+        let scene = scene_from_value(json!({
+            "schema_version": "1.0",
+            "network_id": "large-datacom-overview",
+            "name": "Large datacom overview",
+            "nodes": nodes,
+            "ports": [],
+            "links": []
+        }));
+        let node_indices = (0..12).collect::<Vec<_>>();
+        let mut summary = NetworkSummary::from_scene(&scene);
+        let mut device_types = vec![DatacomNodeBucket {
+            key: "router".to_owned(),
+            label: "路由器".to_owned(),
+            count: 12,
+            nodes: node_indices.clone(),
+        }];
+        device_types.extend((0..11).map(|index| DatacomNodeBucket {
+            key: format!("unknown-type-{index}"),
+            label: format!("未知类型 {index}"),
+            count: 1,
+            nodes: vec![index % 12],
+        }));
+        let mut roles = vec![DatacomNodeBucket {
+            key: "access".to_owned(),
+            label: "接入".to_owned(),
+            count: 12,
+            nodes: node_indices.clone(),
+        }];
+        roles.extend((0..11).map(|index| DatacomNodeBucket {
+            key: format!("unknown-role-{index}"),
+            label: format!("未知角色 {index}"),
+            count: 1,
+            nodes: vec![index % 12],
+        }));
+        summary.datacom = DatacomSummary {
+            has_data: true,
+            solution: Some("campus".to_owned()),
+            topology: Some("hierarchical".to_owned()),
+            domain: Some("campus".to_owned()),
+            device_types,
+            roles,
+            levels: (0..12)
+                .map(|index| DatacomLevelBucket {
+                    order: index,
+                    name: format!("Level {index}"),
+                    level_id: Some(format!("level-{index}")),
+                    source: LevelSource::Explicit,
+                    source_label: "显式层级".to_owned(),
+                    count: 1,
+                    nodes: vec![0],
+                })
+                .collect(),
+            redundancy_groups: (0..10)
+                .map(|index| DatacomRedundancyBucket {
+                    group_id: format!("group-{index}"),
+                    scope: Some("scope".to_owned()),
+                    mode: Some("active_standby".to_owned()),
+                    mode_label: Some("主备".to_owned()),
+                    ambiguous: false,
+                    count: 2,
+                    nodes: vec![0, 1],
+                })
+                .collect(),
+            planes: (0..9)
+                .map(|index| DatacomPlaneBucket {
+                    plane: Some(format!("plane-{index}")),
+                    label: format!("Plane {index}"),
+                    count: index + 1,
+                    layer_counts: [index + 1, 0, 0],
+                    links: Vec::new(),
+                })
+                .collect(),
+            issue_count: 2,
+            ..DatacomSummary::default()
+        };
+
+        let view = datacom_overview_view(&scene, &summary);
+        assert_eq!(view.device_types.len(), DATACOM_OVERVIEW_BUCKET_LIMIT);
+        assert_eq!(view.device_type_total, 12);
+        assert_eq!(view.roles.len(), DATACOM_OVERVIEW_BUCKET_LIMIT);
+        assert_eq!(view.role_total, 12);
+        for bucket in [&view.device_types[0], &view.roles[0]] {
+            assert_eq!(bucket.count, 12);
+            assert_eq!(bucket.names, ["N0", "N1", "N2", "N3"]);
+            assert_eq!(bucket.omitted_names, 8);
+        }
+        for bucket in view
+            .device_types
+            .iter()
+            .skip(1)
+            .chain(view.roles.iter().skip(1))
+        {
+            assert_eq!(bucket.count, 1);
+            assert_eq!(bucket.names.len(), 1);
+            assert_eq!(bucket.omitted_names, 0);
+        }
+        assert_eq!(view.levels.len(), DATACOM_OVERVIEW_LEVEL_LIMIT);
+        assert_eq!(view.level_total, 12);
+        assert_eq!(
+            view.redundancy_groups.len(),
+            DATACOM_OVERVIEW_REDUNDANCY_LIMIT
+        );
+        assert_eq!(view.redundancy_group_total, 10);
+        assert_eq!(view.planes.len(), DATACOM_OVERVIEW_PLANE_LIMIT);
+        assert_eq!(view.plane_total, 9);
+        assert_eq!(view.issue_count, 2);
+
+        let mut section = datacom_overview_section(&scene, &summary).expect("overview section");
+        let renderer = iced::Renderer::new(crate::ui::ui_font(), 16.0.into());
+        let mut tree = tree::Tree::new(&section);
+        let node = section.as_widget_mut().layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, Size::new(280.0, 10_000.0)),
+        );
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(280.0, node.size().height));
+        assert!(node.size().width <= 280.01);
+        assert_layout_within(Layout::new(&node), bounds);
     }
 
     #[test]

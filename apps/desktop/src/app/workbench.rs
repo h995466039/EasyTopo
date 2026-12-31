@@ -24,6 +24,7 @@ use crate::analysis::{
 use crate::canvas::{topology_canvas, Selection};
 use crate::icons::Icon;
 use crate::pipeline::BuiltinNetwork;
+use crate::samples::{SampleDefinition, SampleId, SAMPLE_CATALOG};
 use crate::ui;
 
 mod compact;
@@ -68,6 +69,33 @@ const BRAND_TITLE_GAP: f32 = 5.0;
 const BRAND_STAR_SLOT_WIDTH: f32 = 10.0;
 const BRAND_BADGE_HORIZONTAL_PADDING: f32 = 14.0;
 const SEARCH_PREVIOUS_GLYPH: &str = "‹";
+const WELCOME_TITLE: &str = "打开信息包，快速理解拓扑与影响";
+const WELCOME_SUBTITLE: &str = "本机完成严格校验、语义布局与关系分析，信息包数据不会离开当前设备。";
+const WELCOME_PRIMARY_ACTION: &str = "打开信息包";
+const WELCOME_DROP_HINT: &str = "也可将 .topo.json 拖入窗口";
+const WELCOME_FOOTER: &str = "EasyTopo 信息包 v1.0 · 仅本机读取 · CPU 软件渲染 · 无需联网";
+const WELCOME_CAPABILITIES: [(&str, &str, Icon); 4] = [
+    (
+        "分层视图",
+        "在综合、物理、L2、L3 与逻辑业务之间切换。",
+        Icon::Layers,
+    ),
+    (
+        "关系追踪",
+        "沿直接关系、承载链与上下游路径定位对象。",
+        Icon::Route,
+    ),
+    (
+        "影响分析",
+        "从所选对象估算影响范围，区分中断与劣化。",
+        Icon::Siren,
+    ),
+    (
+        "布局保存",
+        "调整坐标后另存布局副本，保留原始信息包事实。",
+        Icon::FileText,
+    ),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointerRegionKind {
@@ -591,6 +619,10 @@ fn is_incident_page(page: PanelPage) -> bool {
 }
 
 pub(super) fn view(state: &AppState) -> Element<'_, Message> {
+    if uses_welcome_page(state) {
+        return welcome_view(state);
+    }
+
     let top = top_bar(state);
     let body = body(state);
     let bottom = status_bar(state);
@@ -627,6 +659,383 @@ pub(super) fn view(state: &AppState) -> Element<'_, Message> {
         .height(Length::Fill)
         .into();
     PointerRegion::new(workspace, Message::WorkbenchPointerPressed).into()
+}
+
+pub(super) fn uses_welcome_page(state: &AppState) -> bool {
+    state.scene.is_none() && state.bench.is_none()
+}
+
+#[cfg(test)]
+pub(super) fn load_error_overlay_visible(state: &AppState) -> bool {
+    load_error_overlay(state).is_some()
+}
+
+fn welcome_view(state: &AppState) -> Element<'_, Message> {
+    let base: Element<'_, Message> =
+        Column::with_children(vec![welcome_header(state), welcome_body(state)])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    let mut layers = vec![base];
+    if let Some(loading) = loading_overlay(state) {
+        layers.push(
+            PointerRegion::blocking(overlay(
+                loading,
+                Alignment::Center,
+                Alignment::Center,
+                Padding::ZERO,
+            ))
+            .into(),
+        );
+    }
+    if let Some(error) = load_error_overlay(state) {
+        layers.push(
+            PointerRegion::blocking(overlay(
+                error,
+                Alignment::Center,
+                Alignment::Start,
+                Padding {
+                    top: 68.0,
+                    right: 16.0,
+                    bottom: 16.0,
+                    left: 16.0,
+                },
+            ))
+            .into(),
+        );
+    }
+    stack(layers)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .clip(true)
+        .into()
+}
+
+fn welcome_header(state: &AppState) -> Element<'_, Message> {
+    let compact = state.content_logical_size.width < 820.0;
+    let mut cues: Vec<Element<'static, Message>> = if compact {
+        vec![ui::badge(
+            "离线 · CPU 软件渲染",
+            ui::SURFACE_SUBTLE,
+            ui::TEXT_SECONDARY,
+        )]
+    } else {
+        vec![
+            ui::badge("本机离线", ui::SELECTED_BG, ui::PRIMARY),
+            ui::badge("数据不上传", ui::SURFACE_SUBTLE, ui::TEXT_SECONDARY),
+            ui::badge("CPU 软件渲染", ui::SURFACE_SUBTLE, ui::TEXT_SECONDARY),
+        ]
+    };
+    let brand = row![
+        container(ui::icon(Icon::Network, 18.0, Color::WHITE))
+            .width(Length::Fixed(34.0))
+            .height(Length::Fixed(34.0))
+            .center_x(Length::Fixed(34.0))
+            .center_y(Length::Fixed(34.0))
+            .style(|_| ui::brand_mark_primary_style()),
+        Column::with_children(vec![
+            text("EasyTopo")
+                .size(16)
+                .font(ui::semibold_font())
+                .color(ui::TEXT)
+                .into(),
+            text("离线数通拓扑工作台")
+                .size(11)
+                .color(ui::TEXT_SECONDARY)
+                .into(),
+        ])
+        .spacing(1),
+    ]
+    .spacing(9)
+    .align_y(Alignment::Center);
+    let mut header_children: Vec<Element<'static, Message>> = vec![brand.into()];
+    header_children.push(space::horizontal().into());
+    header_children.append(&mut cues);
+    container(
+        Row::with_children(header_children)
+            .spacing(8)
+            .align_y(Alignment::Center),
+    )
+    .padding([10, 18])
+    .width(Length::Fill)
+    .style(|_| ui::welcome_header_style())
+    .into()
+}
+
+fn welcome_body(state: &AppState) -> Element<'_, Message> {
+    let available_width = (state.content_logical_size.width - 48.0).clamp(300.0, 1_120.0);
+    let mut children: Vec<Element<'static, Message>> = vec![
+        welcome_hero(available_width),
+        welcome_section_title("工作台能力", "从结构到关系，再把变化写回布局副本"),
+        welcome_capability_grid(available_width),
+        welcome_section_title("试用场景", "直接打开本地信息包，无需联网或导入账号"),
+        welcome_sample_grid(available_width),
+    ];
+    children.push(
+        text(WELCOME_FOOTER)
+            .size(11)
+            .color(ui::TEXT_MUTED)
+            .wrapping(Wrapping::WordOrGlyph)
+            .into(),
+    );
+    let centered = row![
+        space::horizontal(),
+        container(
+            Column::with_children(children)
+                .spacing(18)
+                .width(Length::Fill)
+        )
+        .width(Length::Fixed(available_width)),
+        space::horizontal(),
+    ]
+    .width(Length::Fill)
+    .align_y(Alignment::Start);
+    scrollable(container(centered).padding([24, 0]).width(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+fn welcome_hero(width: f32) -> Element<'static, Message> {
+    let narrow = width < 680.0;
+    let mut actions: Vec<Element<'static, Message>> = vec![
+        button(
+            row![
+                ui::icon(Icon::FolderOpen, 16.0, Color::WHITE),
+                text(WELCOME_PRIMARY_ACTION)
+                    .size(14)
+                    .font(ui::semibold_font())
+                    .color(Color::WHITE),
+            ]
+            .spacing(7)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::OpenFile)
+        .style(ui::primary_button_style)
+        .padding([10, 16])
+        .into(),
+        container(
+            text(WELCOME_DROP_HINT)
+                .size(12)
+                .color(ui::TEXT_SECONDARY)
+                .wrapping(Wrapping::WordOrGlyph),
+        )
+        .padding([8, 0])
+        .into(),
+    ];
+    let shortcut = ui::shortcut_labels().open_file;
+    actions.push(
+        container(
+            row![
+                text("快捷键").size(11).color(ui::TEXT_MUTED),
+                container(text(shortcut).size(11).color(ui::TEXT))
+                    .padding([2, 5])
+                    .style(|_| ui::keycap_style()),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([8, 0])
+        .into(),
+    );
+    let action_row = if narrow {
+        Column::with_children(actions).spacing(4)
+    } else {
+        Column::with_children(vec![Row::with_children(actions)
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into()])
+    };
+    let children: Vec<Element<'static, Message>> = vec![
+        ui::badge("离线数通工作台", ui::SELECTED_BG, ui::PRIMARY),
+        text(WELCOME_TITLE)
+            .size(if narrow { 25 } else { 30 })
+            .font(ui::semibold_font())
+            .color(ui::TEXT)
+            .wrapping(Wrapping::WordOrGlyph)
+            .into(),
+        text(WELCOME_SUBTITLE)
+            .size(14)
+            .color(ui::TEXT_SECONDARY)
+            .wrapping(Wrapping::WordOrGlyph)
+            .into(),
+        action_row.into(),
+    ];
+    container(
+        Column::with_children(children)
+            .spacing(12)
+            .width(Length::Fill),
+    )
+    .padding(if narrow { [22, 20] } else { [28, 30] })
+    .width(Length::Fill)
+    .style(|_| ui::welcome_hero_style())
+    .into()
+}
+
+fn welcome_section_title(title: &'static str, subtitle: &'static str) -> Element<'static, Message> {
+    Column::with_children(vec![
+        text(title)
+            .size(17)
+            .font(ui::semibold_font())
+            .color(ui::TEXT)
+            .into(),
+        text(subtitle)
+            .size(12)
+            .color(ui::TEXT_SECONDARY)
+            .wrapping(Wrapping::WordOrGlyph)
+            .into(),
+    ])
+    .spacing(2)
+    .into()
+}
+
+fn welcome_capability_grid(width: f32) -> Element<'static, Message> {
+    let columns = if width >= 820.0 { 4 } else { 2 };
+    let rows = WELCOME_CAPABILITIES
+        .chunks(columns)
+        .map(|capabilities| {
+            let mut cells = capabilities
+                .iter()
+                .map(|(title, detail, icon)| welcome_capability_card(title, detail, *icon))
+                .collect::<Vec<Element<'static, Message>>>();
+            while cells.len() < columns {
+                cells.push(space::horizontal().width(Length::Fill).into());
+            }
+            Row::with_children(cells)
+                .spacing(10)
+                .width(Length::Fill)
+                .into()
+        })
+        .collect::<Vec<Element<'static, Message>>>();
+    Column::with_children(rows).spacing(10).into()
+}
+
+fn welcome_capability_card(
+    title: &'static str,
+    detail: &'static str,
+    icon: Icon,
+) -> Element<'static, Message> {
+    container(
+        Column::with_children(vec![
+            container(ui::icon(icon, 17.0, ui::PRIMARY))
+                .width(Length::Fixed(32.0))
+                .height(Length::Fixed(32.0))
+                .center_x(Length::Fixed(32.0))
+                .center_y(Length::Fixed(32.0))
+                .style(|_| ui::result_icon_style())
+                .into(),
+            text(title)
+                .size(13)
+                .font(ui::semibold_font())
+                .color(ui::TEXT)
+                .into(),
+            text(detail)
+                .size(11)
+                .color(ui::TEXT_SECONDARY)
+                .wrapping(Wrapping::WordOrGlyph)
+                .into(),
+        ])
+        .spacing(6)
+        .width(Length::Fill),
+    )
+    .padding(12)
+    .width(Length::Fill)
+    .height(Length::Fixed(126.0))
+    .style(|_| ui::welcome_capability_style())
+    .into()
+}
+
+fn welcome_sample_grid(width: f32) -> Element<'static, Message> {
+    let columns = if width >= 960.0 {
+        3
+    } else if width >= 600.0 {
+        2
+    } else {
+        1
+    };
+    let rows = SAMPLE_CATALOG
+        .chunks(columns)
+        .map(|samples| {
+            let mut cells = samples
+                .iter()
+                .copied()
+                .map(welcome_sample_card)
+                .collect::<Vec<Element<'static, Message>>>();
+            while cells.len() < columns {
+                cells.push(space::horizontal().width(Length::Fill).into());
+            }
+            Row::with_children(cells)
+                .spacing(10)
+                .width(Length::Fill)
+                .into()
+        })
+        .collect::<Vec<Element<'static, Message>>>();
+    Column::with_children(rows).spacing(10).into()
+}
+
+fn welcome_sample_card(definition: SampleDefinition) -> Element<'static, Message> {
+    let tags = definition
+        .tags
+        .iter()
+        .map(|tag| ui::badge(*tag, ui::SURFACE_SUBTLE, ui::TEXT_SECONDARY))
+        .collect::<Vec<_>>();
+    let content = Column::with_children(vec![
+        row![
+            container(ui::icon(sample_icon(definition.id), 17.0, ui::PRIMARY))
+                .width(Length::Fixed(34.0))
+                .height(Length::Fixed(34.0))
+                .center_x(Length::Fixed(34.0))
+                .center_y(Length::Fixed(34.0))
+                .style(|_| ui::result_icon_style()),
+            space::horizontal(),
+            ui::icon(Icon::ChevronRight, 15.0, ui::TEXT_MUTED),
+        ]
+        .align_y(Alignment::Center)
+        .into(),
+        text(definition.title)
+            .size(14)
+            .font(ui::semibold_font())
+            .color(ui::TEXT)
+            .wrapping(Wrapping::WordOrGlyph)
+            .into(),
+        text(definition.summary)
+            .size(12)
+            .color(ui::TEXT_SECONDARY)
+            .wrapping(Wrapping::WordOrGlyph)
+            .into(),
+        Row::with_children(tags)
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into(),
+        text(format!(
+            "{} 网元 · {} 链路",
+            definition.nodes, definition.links
+        ))
+        .size(11)
+        .font(ui::medium_font())
+        .color(ui::TEXT_MUTED)
+        .into(),
+    ])
+    .spacing(7)
+    .width(Length::Fill);
+    button(content)
+        .on_press(Message::OpenSample(definition.id))
+        .style(ui::welcome_card_style)
+        .padding(14)
+        .width(Length::Fill)
+        .height(Length::Fixed(190.0))
+        .into()
+}
+
+fn sample_icon(sample: SampleId) -> Icon {
+    match sample {
+        SampleId::CampusWorkbench => Icon::Layers,
+        SampleId::BranchSecurity => Icon::ShieldAlert,
+        SampleId::EvpnDatacenter => Icon::GitBranch,
+        SampleId::ProviderMplsWan => Icon::Globe,
+        SampleId::SpineLeafDatacenter => Icon::Network,
+        SampleId::CoreAccessComposites => Icon::Workflow,
+    }
 }
 
 fn top_bar(state: &AppState) -> Element<'_, Message> {
@@ -740,7 +1149,7 @@ fn brand_name_budget(
 fn brand_section(state: &AppState, compact: bool, narrow: bool) -> Element<'static, Message> {
     let origin_label = match state.scene_origin {
         Some(SceneOrigin::Builtin(BuiltinNetwork::Sample)) => Some("小样本"),
-        Some(SceneOrigin::Builtin(_)) => Some("示例"),
+        Some(SceneOrigin::Builtin(_)) => Some("内置"),
         _ => None,
     };
     let network_name = state.network_name();
@@ -1648,7 +2057,9 @@ fn load_error_overlay(state: &AppState) -> Option<Element<'static, Message>> {
                     .on_press(Message::RetryLoad)
                     .style(ui::secondary_toolbar_button_style)
                     .padding([5, 10]),
-                text("当前网络保持不变").size(12).color(ui::TEXT_SECONDARY),
+                text(retry_status_copy(state.scene.is_some()))
+                    .size(12)
+                    .color(ui::TEXT_SECONDARY),
             ]
             .spacing(8)
             .align_y(Alignment::Center)
@@ -1668,6 +2079,14 @@ fn load_error_overlay(state: &AppState) -> Option<Element<'static, Message>> {
         .style(|_| ui::error_banner_style())
         .into(),
     )
+}
+
+fn retry_status_copy(has_scene: bool) -> &'static str {
+    if has_scene {
+        "当前网络保持不变"
+    } else {
+        "重试成功后将打开信息包"
+    }
 }
 
 fn return_banner(state: &AppState) -> Element<'static, Message> {
@@ -1713,7 +2132,7 @@ fn replacement_prompt(state: &AppState) -> Element<'static, Message> {
             )
         }
         PendingDestination::Builtin(entry) => (
-            "切换示例网络前，是否保存当前布局？",
+            "切换内置网络前，是否保存当前布局？",
             format!(
                 "即将切换到 “{}”。当前网络的位置修改尚未保存。",
                 builtin_display_name(*entry)
@@ -2260,7 +2679,7 @@ fn left_panel(state: &AppState, drawer: bool) -> Element<'static, Message> {
         .align_y(Alignment::Center)
         .into(),
     );
-    children.push(controls::builtin_selector(state));
+    children.push(controls::current_package_card(state));
 
     let Some(summary) = state.summary.as_ref() else {
         children.push(ui::hairline());
@@ -2989,6 +3408,12 @@ fn overview_details(state: &AppState, scene: &Scene) -> Element<'static, Message
     if let Some(aggregate_hint) = overview_aggregate_hint(state) {
         children.push(muted_note(aggregate_hint));
     }
+    if let Some(summary) = state.summary.as_ref() {
+        if let Some(datacom) = inspector::datacom_overview_section(scene, summary) {
+            children.push(ui::hairline());
+            children.push(datacom);
+        }
+    }
     if let Some(navigation) = navigation::section(state) {
         children.push(ui::hairline());
         children.push(navigation);
@@ -3715,7 +4140,7 @@ fn empty_details_card(message: Option<&'static str>) -> Element<'static, Message
             .font(ui::semibold_font())
             .color(ui::TEXT)
             .into(),
-        text("从左侧示例网络下拉选择拓扑，或将 .topo.json 拖入窗口。全部识别、关系与事故范围估算都在本机完成。")
+        text("打开本机 .topo.json 信息包，或将文件拖入窗口。全部识别、关系与事故范围估算都在本机完成。")
             .size(12)
             .color(ui::TEXT_SECONDARY)
             .wrapping(Wrapping::WordOrGlyph)
@@ -3723,18 +4148,11 @@ fn empty_details_card(message: Option<&'static str>) -> Element<'static, Message
     ];
     if message.is_none() {
         children.push(
-            row![
-                button(text("打开示例网络").size(13).color(Color::WHITE))
-                    .on_press(Message::OpenBuiltin(BuiltinNetwork::Campus))
-                    .style(ui::primary_button_style)
-                    .padding([7, 12]),
-                button(text("打开文件").size(13).color(ui::TEXT))
-                    .on_press(Message::OpenFile)
-                    .style(ui::secondary_toolbar_button_style)
-                    .padding([7, 12]),
-            ]
-            .spacing(6)
-            .into(),
+            button(text("打开信息包").size(13).color(Color::WHITE))
+                .on_press(Message::OpenFile)
+                .style(ui::primary_button_style)
+                .padding([7, 12])
+                .into(),
         );
     }
     container(
@@ -4071,18 +4489,20 @@ mod tests {
         brand_name_budget, brand_title_fixed_width, brand_title_name_width, brand_title_row,
         brand_title_width, builtin_display_name, compact, compact_empty_hint_label,
         compact_group_name, default_collapsed_groups, empty_view_card, filter_empty_hint_layer,
-        left_panel, link_endpoints, search_field, search_field_width, search_field_with_shortcut,
-        search_page_button, search_text_budget, selection_short, sidebar_group_tree_height,
-        top_actions, top_bar, truncate_chars, visible_group_tree_indices, zoom_controls,
-        CanvasTool, GroupTreeIndex, PointerRegionKind, WorkbenchState, BRAND_STAR_SLOT_WIDTH,
-        BRAND_TITLE_GAP, GROUP_TREE_NAME_CHARS, GROUP_TREE_PAGE_SIZE, GROUP_TREE_ROW_PITCH,
-        SEARCH_PREVIOUS_GLYPH,
+        left_panel, link_endpoints, load_error_overlay, retry_status_copy, search_field,
+        search_field_width, search_field_with_shortcut, search_page_button, search_text_budget,
+        selection_short, sidebar_group_tree_height, top_actions, top_bar, truncate_chars,
+        uses_welcome_page, visible_group_tree_indices, zoom_controls, CanvasTool, GroupTreeIndex,
+        PointerRegionKind, WorkbenchState, BRAND_STAR_SLOT_WIDTH, BRAND_TITLE_GAP,
+        GROUP_TREE_NAME_CHARS, GROUP_TREE_PAGE_SIZE, GROUP_TREE_ROW_PITCH, SEARCH_PREVIOUS_GLYPH,
+        WELCOME_CAPABILITIES, WELCOME_DROP_HINT, WELCOME_FOOTER, WELCOME_PRIMARY_ACTION,
+        WELCOME_SUBTITLE, WELCOME_TITLE,
     };
     use crate::analysis::{FocusTarget, GroupTreeEntry, NetworkSummary, ViewMode};
     use crate::app::search_shortcuts::PointerRegion;
     use crate::app::{
-        boot, update, AppState, DrawerSide, Message, PanelPage, SceneOrigin, TemporaryReturnKind,
-        BOTTOM_BAR_HEIGHT, LEFT_PANEL_WIDTH, TOP_BAR_HEIGHT,
+        boot, update, AppState, DrawerSide, LoadRequest, Message, PanelPage, SceneOrigin,
+        TemporaryReturnKind, UiError, BOTTOM_BAR_HEIGHT, LEFT_PANEL_WIDTH, TOP_BAR_HEIGHT,
     };
     use crate::canvas::Selection;
     use crate::cli::CliOptions;
@@ -4096,6 +4516,7 @@ mod tests {
     use serde_json::json;
     use std::cell::RefCell;
     use std::collections::HashSet;
+    use std::path::PathBuf;
     use std::rc::Rc;
     use std::sync::Arc;
     use topo_render::Scene;
@@ -5105,6 +5526,87 @@ mod tests {
         ] {
             assert!(labels.contains(&expected), "missing {expected}");
         }
+    }
+
+    #[test]
+    fn clean_startup_renders_full_width_welcome_contract_without_scene_controls() {
+        let (mut state, _) = boot(CliOptions {
+            file: None,
+            capture_dir: None,
+            bench: None,
+            smoke_exit_ms: None,
+        });
+        assert!(uses_welcome_page(&state));
+        assert_eq!(WELCOME_PRIMARY_ACTION, "打开信息包");
+        assert!(WELCOME_TITLE.contains("拓扑"));
+        assert!(WELCOME_SUBTITLE.contains("本机"));
+        assert!(WELCOME_DROP_HINT.contains(".topo.json"));
+        let capability_labels = WELCOME_CAPABILITIES
+            .iter()
+            .map(|(label, _, _)| *label)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            capability_labels,
+            ["分层视图", "关系追踪", "影响分析", "布局保存"]
+        );
+        let contract_copy = format!(
+            "{} {} {} {} {} {}",
+            WELCOME_TITLE,
+            WELCOME_SUBTITLE,
+            WELCOME_PRIMARY_ACTION,
+            WELCOME_DROP_HINT,
+            WELCOME_FOOTER,
+            capability_labels.join(" ")
+        );
+        assert!(!contract_copy.contains("示例网络"));
+        assert!(!contract_copy.contains("11 项"));
+        assert!(!contract_copy.contains("0%"));
+        assert_eq!(
+            WELCOME_FOOTER,
+            "EasyTopo 信息包 v1.0 · 仅本机读取 · CPU 软件渲染 · 无需联网"
+        );
+        assert!(!WELCOME_FOOTER.contains("--file"));
+        assert!(!WELCOME_FOOTER.contains("samples"));
+
+        let renderer = iced::Renderer::new(ui::ui_font(), 16.0.into());
+        for (width, height) in [(1_440.0, 900.0), (720.0, 480.0)] {
+            state.content_logical_size = Size::new(width, height);
+            let mut view = super::view(&state);
+            let mut tree = tree::Tree::new(&view);
+            let node = view.as_widget_mut().layout(
+                &mut tree,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(width, height)),
+            );
+            assert_eq!(node.size(), Size::new(width, height));
+        }
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn initial_retry_uses_landing_copy_without_claiming_a_scene_is_preserved() {
+        let (mut state, _) = boot(CliOptions {
+            file: None,
+            capture_dir: None,
+            bench: None,
+            smoke_exit_ms: None,
+        });
+        state.load_error = Some(UiError {
+            code: "E_LOAD".to_owned(),
+            path: Some("/tmp/missing.topo.json".to_owned()),
+            message: "文件不存在".to_owned(),
+            source_path: Some("missing.topo.json".to_owned()),
+        });
+        state.retry_request = Some(LoadRequest::File(PathBuf::from("/tmp/missing.topo.json")));
+
+        assert!(state.scene.is_none());
+        assert!(load_error_overlay(&state).is_some());
+        assert_eq!(
+            retry_status_copy(state.scene.is_some()),
+            "重试成功后将打开信息包"
+        );
+        assert_eq!(retry_status_copy(true), "当前网络保持不变");
+        state.tile_pool.cancel_all();
     }
 
     #[test]

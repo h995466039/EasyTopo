@@ -1,0 +1,650 @@
+{
+  "schema_version": "1.0",
+  "network_id": "spine-leaf-datacenter",
+  "name": "岚芯一号叶脊机房",
+  "groups": [
+    {
+      "id": "spine",
+      "name": "脊层"
+    },
+    {
+      "id": "leaf",
+      "name": "叶层"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "s1",
+      "name": "脊-01",
+      "tier": "core",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "spine",
+      "position": {
+        "x": 280,
+        "y": 220
+      },
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "ce_switch",
+          "domain": "data_center",
+          "role": "spine"
+        }
+      }
+    },
+    {
+      "id": "s2",
+      "name": "脊-02",
+      "tier": "core",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "spine",
+      "position": {
+        "x": 620,
+        "y": 220
+      },
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "ce_switch",
+          "domain": "data_center",
+          "role": "spine"
+        }
+      }
+    },
+    {
+      "id": "l1",
+      "name": "叶-01",
+      "tier": "aggregation",
+      "status": "degraded",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "leaf",
+      "position": {
+        "x": 150,
+        "y": 610
+      },
+      "extensions": {
+        "cn.easytopo.incident": {
+          "summary": "聚合成员 2 中断，ERP 业务降级"
+        },
+        "cn.easytopo.datacom": {
+          "device_type": "ce_switch",
+          "domain": "data_center",
+          "role": "leaf"
+        }
+      }
+    },
+    {
+      "id": "l2",
+      "name": "叶-02",
+      "tier": "aggregation",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2"
+      ],
+      "group_id": "leaf",
+      "position": {
+        "x": 334,
+        "y": 610
+      },
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "ce_switch",
+          "domain": "data_center",
+          "role": "leaf"
+        }
+      }
+    },
+    {
+      "id": "l3",
+      "name": "叶-03",
+      "tier": "aggregation",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2"
+      ],
+      "group_id": "leaf",
+      "position": {
+        "x": 518,
+        "y": 610
+      },
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "ce_switch",
+          "domain": "data_center",
+          "role": "leaf"
+        }
+      }
+    },
+    {
+      "id": "l4",
+      "name": "叶-04",
+      "tier": "aggregation",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2"
+      ],
+      "group_id": "leaf",
+      "position": {
+        "x": 702,
+        "y": 610
+      },
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "ce_switch",
+          "domain": "data_center",
+          "role": "leaf"
+        }
+      }
+    }
+  ],
+  "ports": [
+    {
+      "id": "s1:p1",
+      "node_id": "s1",
+      "name": "GE1/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "s1:p2",
+      "node_id": "s1",
+      "name": "GE1/0/2",
+      "status": "down",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000,
+          "description": "ERP LAG 成员 2，光功率骤降"
+        }
+      }
+    },
+    {
+      "id": "s1:p3",
+      "node_id": "s1",
+      "name": "GE1/0/3",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "s1:p4",
+      "node_id": "s1",
+      "name": "GE1/0/4",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "s1:p5",
+      "node_id": "s1",
+      "name": "GE1/0/5",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "s1:l2",
+      "node_id": "s1",
+      "name": "Eth-Trunk10",
+      "status": "degraded",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "aggregate",
+          "mode": "trunk",
+          "speed_mbps": 2000
+        }
+      }
+    },
+    {
+      "id": "s1:l3",
+      "node_id": "s1",
+      "name": "Vlanif10",
+      "status": "degraded",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "vlanif",
+          "mode": "routed"
+        }
+      }
+    },
+    {
+      "id": "s2:p1",
+      "node_id": "s2",
+      "name": "GE1/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "s2:p2",
+      "node_id": "s2",
+      "name": "GE1/0/2",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "s2:p3",
+      "node_id": "s2",
+      "name": "GE1/0/3",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "s2:p4",
+      "node_id": "s2",
+      "name": "GE1/0/4",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "l1:p1",
+      "node_id": "l1",
+      "name": "GE1/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "l1:p2",
+      "node_id": "l1",
+      "name": "GE1/0/2",
+      "status": "down",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000,
+          "description": "ERP LAG 成员 2，光功率骤降"
+        }
+      }
+    },
+    {
+      "id": "l1:p3",
+      "node_id": "l1",
+      "name": "GE1/0/3",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "l1:l2",
+      "node_id": "l1",
+      "name": "Eth-Trunk10",
+      "status": "degraded",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "aggregate",
+          "mode": "trunk",
+          "speed_mbps": 2000
+        }
+      }
+    },
+    {
+      "id": "l1:l3",
+      "node_id": "l1",
+      "name": "Vlanif10",
+      "status": "degraded",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "vlanif",
+          "mode": "routed"
+        }
+      }
+    },
+    {
+      "id": "l2:p1",
+      "node_id": "l2",
+      "name": "GE1/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "l2:p2",
+      "node_id": "l2",
+      "name": "GE1/0/2",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "l3:p1",
+      "node_id": "l3",
+      "name": "GE1/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "l3:p2",
+      "node_id": "l3",
+      "name": "GE1/0/2",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "l4:p1",
+      "node_id": "l4",
+      "name": "GE1/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "l4:p2",
+      "node_id": "l4",
+      "name": "GE1/0/2",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    }
+  ],
+  "links": [
+    {
+      "id": "phy-s1-l1-a",
+      "name": "脊-01 至 叶-01 成员 1",
+      "layer": "physical",
+      "source_port": "s1:p1",
+      "target_port": "l1:p1",
+      "direction": "both",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "member",
+          "plane": "underlay",
+          "protocol": "LACP",
+          "protection": "ecmp",
+          "bundle_id": "lag-10",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-s1-l1-b",
+      "name": "脊-01 至 叶-01 成员 2",
+      "layer": "physical",
+      "source_port": "s1:p2",
+      "target_port": "l1:p2",
+      "direction": "both",
+      "status": "down",
+      "extensions": {
+        "cn.easytopo.incident": {
+          "cause": "光功率骤降"
+        },
+        "cn.easytopo.datacom": {
+          "kind": "member",
+          "plane": "underlay",
+          "protocol": "LACP",
+          "protection": "ecmp",
+          "bundle_id": "lag-10",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-s1-l2",
+      "name": "脊-01 至 叶-02",
+      "layer": "physical",
+      "source_port": "s1:p3",
+      "target_port": "l2:p1",
+      "direction": "both",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "uplink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-s1-l3",
+      "name": "脊-01 至 叶-03",
+      "layer": "physical",
+      "source_port": "s1:p4",
+      "target_port": "l3:p1",
+      "direction": "both",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "uplink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-s1-l4",
+      "name": "脊-01 至 叶-04",
+      "layer": "physical",
+      "source_port": "s1:p5",
+      "target_port": "l4:p1",
+      "direction": "both",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "uplink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-s2-l1",
+      "name": "脊-02 至 叶-01",
+      "layer": "physical",
+      "source_port": "s2:p1",
+      "target_port": "l1:p3",
+      "direction": "both",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "uplink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-s2-l2",
+      "name": "脊-02 至 叶-02",
+      "layer": "physical",
+      "source_port": "s2:p2",
+      "target_port": "l2:p2",
+      "direction": "both",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "uplink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-s2-l3",
+      "name": "脊-02 至 叶-03",
+      "layer": "physical",
+      "source_port": "s2:p3",
+      "target_port": "l3:p2",
+      "direction": "both",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "uplink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-s2-l4",
+      "name": "脊-02 至 叶-04",
+      "layer": "physical",
+      "source_port": "s2:p4",
+      "target_port": "l4:p2",
+      "direction": "both",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "uplink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "l2-pod-a",
+      "name": "聚合链路",
+      "layer": "l2",
+      "source_port": "s1:l2",
+      "target_port": "l1:l2",
+      "direction": "both",
+      "status": "degraded",
+      "supports": [
+        "phy-s1-l1-a",
+        "phy-s1-l1-b"
+      ],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "lag",
+          "plane": "underlay",
+          "protocol": "LACP",
+          "protection": "ecmp",
+          "bundle_id": "lag-10",
+          "bandwidth_mbps": 2000
+        }
+      }
+    },
+    {
+      "id": "l3-erp",
+      "name": "ERP 业务",
+      "layer": "l3",
+      "source_port": "s1:l3",
+      "target_port": "l1:l3",
+      "direction": "forward",
+      "status": "degraded",
+      "supports": [
+        "l2-pod-a"
+      ],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "routed",
+          "plane": "underlay",
+          "vlan_id": 10
+        }
+      }
+    }
+  ],
+  "extensions": {
+    "cn.easytopo.scenario": {
+      "scenario": "spine-leaf"
+    },
+    "cn.easytopo.datacom": {
+      "solution": "data_center",
+      "topology": "spine_leaf",
+      "domain": "data_center"
+    }
+  }
+}

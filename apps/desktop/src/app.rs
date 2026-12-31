@@ -41,6 +41,7 @@ use crate::replay::{
     StartupRecord, TrackKind, TrackRecord, WindowRecord, CLEAR_TIMEOUT_MS, INPUT_TIMEOUT_MS,
     PRESENTATION_PROXY,
 };
+use crate::samples::SampleId;
 use crate::ui;
 use crate::worker::{TileJob, TilePool, MAX_INFLIGHT_TILES};
 
@@ -238,8 +239,6 @@ fn boot(options: CliOptions) -> (AppState, Task<Message>) {
         tasks.push(state.begin_bench_load(path, true));
     } else if let Some(path) = options.file.clone() {
         tasks.push(state.begin_normal_load(path));
-    } else {
-        tasks.push(state.begin_builtin_load(BuiltinNetwork::Campus));
     }
     state.sync_model();
     (state, Task::batch(tasks))
@@ -802,6 +801,7 @@ pub enum Message {
     PickedFile(Option<PathBuf>),
     Screenshot(window::Screenshot),
     OpenFile,
+    OpenSample(SampleId),
     OpenBuiltin(BuiltinNetwork),
     ToggleBuiltinDropdown,
     ToggleViewMenu,
@@ -948,6 +948,7 @@ fn keeps_search_focus(message: &Message) -> bool {
             | Message::KeepPointerRegion(_)
             | Message::WorkbenchPointerPressed
             | Message::OpenFile
+            | Message::OpenSample(_)
             | Message::PickedFile(_)
             | Message::SaveLayout
             | Message::Keyboard(_)
@@ -1057,6 +1058,7 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
                 .pick_file();
             request_picked_file(state, picked)
         }
+        Message::OpenSample(sample) => state.request_sample_load(sample),
         Message::OpenBuiltin(entry) => {
             state.workbench.builtin_dropdown_open = false;
             state.request_builtin_load(entry)
@@ -1540,6 +1542,39 @@ impl AppState {
 
     fn begin_builtin_load(&mut self, entry: BuiltinNetwork) -> Task<Message> {
         self.begin_load(LoadRequest::Builtin(entry))
+    }
+
+    fn request_sample_load(&mut self, sample: SampleId) -> Task<Message> {
+        match crate::samples::resolve_sample(sample) {
+            Ok(path) => self.request_normal_load(path),
+            Err(error) => {
+                self.record_sample_resolve_error(sample, &error);
+                self.sync_model();
+                Task::none()
+            }
+        }
+    }
+
+    fn record_sample_resolve_error(
+        &mut self,
+        sample: SampleId,
+        error: &crate::samples::SampleResolveError,
+    ) {
+        self.loading = false;
+        self.load_cancel_requested = false;
+        self.load_cancel = None;
+        self.retry_request = None;
+        self.load_request = None;
+        self.load_error = Some(UiError {
+            code: "E_SAMPLE".to_owned(),
+            path: None,
+            message: error.to_string(),
+            source_path: Some(format!(
+                "{} / {}",
+                crate::samples::definition(sample).title,
+                sample.file_name()
+            )),
+        });
     }
 
     fn request_normal_load(&mut self, path: PathBuf) -> Task<Message> {
@@ -4448,9 +4483,13 @@ impl AppState {
         if !self.normal_capture_done
             && self.bench.is_none()
             && self.options.capture_dir.is_some()
-            && self.projection.is_some()
-            && self.tiles_ready()
-            && drawn_ready_revision >= self.revision
+            && if self.scene.is_some() {
+                self.projection.is_some()
+                    && self.tiles_ready()
+                    && drawn_ready_revision >= self.revision
+            } else {
+                self.window_id.is_some() && !self.loading
+            }
         {
             if let (Some(id), Some(capture_dir)) =
                 (self.window_id, self.options.capture_dir.clone())
@@ -5914,6 +5953,7 @@ mod tests {
         load_builtin, load_demo, load_pipeline, load_pipeline_cancellable, load_sample,
         BuiltinNetwork, GroupBox, LoadedScene,
     };
+    use crate::samples::{resolve_sample_in_directories, SampleId};
     use iced::{keyboard, mouse, window, Size};
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
@@ -5942,6 +5982,84 @@ mod tests {
         state.load_cancel = None;
         state.tile_pool.cancel_all();
         state
+    }
+
+    #[test]
+    fn no_argument_boot_starts_with_clean_landing_and_no_loaded_network() {
+        let (state, _) = boot(CliOptions {
+            file: None,
+            capture_dir: None,
+            bench: None,
+            smoke_exit_ms: None,
+        });
+
+        assert!(state.scene.is_none());
+        assert!(state.package.is_none());
+        assert!(state.summary.is_none());
+        assert!(state.fixture_path.is_none());
+        assert!(state.scene_origin.is_none());
+        assert!(state.load_request.is_none());
+        assert!(!state.loading);
+        assert!(state.load_error.is_none());
+        assert!(super::workbench::uses_welcome_page(&state));
+        assert_eq!(window_title(&state), "EasyTopo");
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn landing_sample_action_loads_external_file_without_builtin_fallback() {
+        let (mut state, _) = boot(CliOptions {
+            file: None,
+            capture_dir: None,
+            bench: None,
+            smoke_exit_ms: None,
+        });
+
+        let _ = update(&mut state, Message::OpenSample(SampleId::CampusWorkbench));
+        assert!(state.loading);
+        assert!(state.scene.is_none());
+        match state.load_request.as_ref() {
+            Some(LoadRequest::File(path)) => {
+                assert_eq!(
+                    path.file_name().and_then(|name| name.to_str()),
+                    Some("campus-workbench.topo.json")
+                );
+                assert_eq!(
+                    path.parent().and_then(|parent| parent.file_name()),
+                    Some(std::ffi::OsStr::new("samples"))
+                );
+            }
+            other => panic!("sample card did not request an external file: {other:?}"),
+        }
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn missing_landing_sample_surfaces_visible_error_and_never_loads_builtin() {
+        let (mut state, _) = boot(CliOptions {
+            file: None,
+            capture_dir: None,
+            bench: None,
+            smoke_exit_ms: None,
+        });
+        let missing = vec![PathBuf::from("/definitely/missing/easytopo-samples")];
+        let error = resolve_sample_in_directories(SampleId::BranchSecurity, &missing).unwrap_err();
+
+        state.record_sample_resolve_error(SampleId::BranchSecurity, &error);
+
+        assert!(state.scene.is_none());
+        assert!(state.package.is_none());
+        assert!(!state.loading);
+        assert!(super::workbench::uses_welcome_page(&state));
+        assert!(super::workbench::load_error_overlay_visible(&state));
+        let load_error = state.load_error.as_ref().expect("visible load error");
+        assert_eq!(load_error.code, "E_SAMPLE");
+        assert!(load_error.message.contains("branch-security.topo.json"));
+        assert!(load_error
+            .source_path
+            .as_deref()
+            .is_some_and(|source| source.contains("branch-security.topo.json")));
+        state.tile_pool.cancel_all();
     }
 
     fn empty_group_app_state() -> AppState {

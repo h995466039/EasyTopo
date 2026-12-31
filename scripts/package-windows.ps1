@@ -52,6 +52,88 @@ function Assert-WindowsX64Executable {
     }
 }
 
+function Assert-CuratedSamples {
+    param(
+        [Parameter(Mandatory = $true)][string]$Directory,
+        [Parameter(Mandatory = $true)][string[]]$ExpectedFiles
+    )
+
+    if (-not (Test-Path -LiteralPath $Directory -PathType Container)) {
+        Fail "missing curated samples directory: $Directory"
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $Directory 'README.md') -PathType Leaf)) {
+        Fail "missing curated samples README: $Directory\README.md"
+    }
+
+    $actualFiles = @(Get-ChildItem -LiteralPath $Directory -Filter '*.topo.json' -File)
+    if ($actualFiles.Count -ne $ExpectedFiles.Count) {
+        Fail "expected $($ExpectedFiles.Count) curated .topo.json files in $Directory, found $($actualFiles.Count)"
+    }
+    foreach ($fileName in $ExpectedFiles) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Directory $fileName) -PathType Leaf)) {
+            Fail "missing curated sample file: $(Join-Path $Directory $fileName)"
+        }
+    }
+}
+
+function Assert-WindowsArchive {
+    param(
+        [Parameter(Mandatory = $true)][string]$ArchivePath,
+        [Parameter(Mandatory = $true)][string[]]$ExpectedSampleFiles
+    )
+
+    if (-not (Test-Path -LiteralPath $ArchivePath -PathType Leaf)) {
+        Fail "missing Windows archive: $ArchivePath"
+    }
+
+    $archive = [System.IO.Compression.ZipFile]::Open(
+        $ArchivePath,
+        [System.IO.Compression.ZipArchiveMode]::Read
+    )
+    try {
+        foreach ($required in @(
+            'EasyTopo.exe',
+            'THIRD_PARTY_NOTICES.md',
+            'LICENSES/iced-LICENSE',
+            'samples/README.md'
+        )) {
+            $entries = @($archive.Entries | Where-Object { $_.FullName -ceq $required })
+            if ($entries.Count -ne 1) {
+                Fail "Windows archive must contain exactly one $required entry, found $($entries.Count)"
+            }
+            if ($entries[0].Length -le 0) {
+                Fail "Windows archive entry is empty: $required"
+            }
+        }
+
+        $expectedSampleEntries = @(
+            $ExpectedSampleFiles |
+                ForEach-Object { "samples/$_" } |
+                Sort-Object
+        )
+        $actualSampleEntries = @(
+            $archive.Entries |
+                Where-Object { $_.FullName -match '^samples/[^/]+\.topo\.json$' } |
+                Sort-Object FullName
+        )
+        if ($actualSampleEntries.Count -ne $expectedSampleEntries.Count) {
+            Fail "expected $($expectedSampleEntries.Count) curated .topo.json entries in Windows archive, found $($actualSampleEntries.Count)"
+        }
+        for ($index = 0; $index -lt $expectedSampleEntries.Count; $index++) {
+            $actualName = $actualSampleEntries[$index].FullName
+            if ($actualName -cne $expectedSampleEntries[$index]) {
+                Fail "unexpected Windows archive sample entry: $actualName"
+            }
+            if ($actualSampleEntries[$index].Length -le 0) {
+                Fail "Windows archive entry is empty: $actualName"
+            }
+        }
+    }
+    finally {
+        $archive.Dispose()
+    }
+}
+
 if ($env:OS -ne 'Windows_NT') {
     Fail 'Windows packaging must run on Windows'
 }
@@ -104,6 +186,15 @@ if (-not $packageParent.StartsWith($targetPrefix, [System.StringComparison]::Ord
 $binaryPath = Join-Path $targetRoot (Join-Path $target 'release\desktop.exe')
 $noticeSource = Join-Path $repoRoot 'apps\desktop\THIRD_PARTY_NOTICES.md'
 $licenseSource = Join-Path $repoRoot 'vendor\iced_tiny_skia\LICENSE'
+$samplesSource = Join-Path $repoRoot 'samples'
+$expectedSampleFiles = @(
+    'branch-security.topo.json',
+    'campus-workbench.topo.json',
+    'core-access-composites.topo.json',
+    'evpn-datacenter.topo.json',
+    'provider-mpls-wan.topo.json',
+    'spine-leaf-datacenter.topo.json'
+)
 $stageDir = Join-Path $packageParent 'EasyTopo-Windows-x64'
 $archiveName = "EasyTopo-$version-windows-x64.zip"
 $archivePath = Join-Path $packageParent $archiveName
@@ -119,6 +210,7 @@ foreach ($required in @($noticeSource, $licenseSource)) {
         Fail "missing required package file: $required"
     }
 }
+Assert-CuratedSamples -Directory $samplesSource -ExpectedFiles $expectedSampleFiles
 
 foreach ($path in @($stageDir, $archivePath, $checksumPath)) {
     if (Test-Path -LiteralPath $path) {
@@ -132,6 +224,8 @@ New-Item -ItemType Directory -Path $licensesDir -Force | Out-Null
 Copy-Item -LiteralPath $binaryPath -Destination (Join-Path $stageDir 'EasyTopo.exe')
 Copy-Item -LiteralPath $noticeSource -Destination (Join-Path $stageDir 'THIRD_PARTY_NOTICES.md')
 Copy-Item -LiteralPath $licenseSource -Destination (Join-Path $licensesDir 'iced-LICENSE')
+Copy-Item -LiteralPath $samplesSource -Destination (Join-Path $stageDir 'samples') -Recurse
+Assert-CuratedSamples -Directory (Join-Path $stageDir 'samples') -ExpectedFiles $expectedSampleFiles
 
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -154,6 +248,8 @@ try {
 finally {
     $archive.Dispose()
 }
+
+Assert-WindowsArchive -ArchivePath $archivePath -ExpectedSampleFiles $expectedSampleFiles
 
 $archiveHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
 [System.IO.File]::WriteAllText(

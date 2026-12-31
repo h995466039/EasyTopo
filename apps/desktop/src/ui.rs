@@ -126,6 +126,64 @@ pub fn top_bar_style() -> container::Style {
     }
 }
 
+pub fn welcome_header_style() -> container::Style {
+    container::Style {
+        background: Some(SURFACE.into()),
+        border: Border {
+            color: BORDER,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn welcome_hero_style() -> container::Style {
+    container::Style {
+        background: Some(Color::from_rgb8(239, 246, 255).into()),
+        border: Border {
+            color: Color::from_rgb8(196, 216, 242),
+            width: 1.0,
+            radius: 16.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn welcome_capability_style() -> container::Style {
+    container::Style {
+        background: Some(SURFACE.into()),
+        border: Border {
+            color: BORDER,
+            width: 1.0,
+            radius: 12.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn welcome_card_style(_theme: &Theme, status: button::Status) -> button::Style {
+    let (background, border) = match status {
+        button::Status::Active => (SURFACE, BORDER),
+        button::Status::Hovered => (
+            Color::from_rgb8(245, 249, 255),
+            Color::from_rgb8(163, 190, 226),
+        ),
+        button::Status::Pressed => (SELECTED_BG, FOCUS),
+        button::Status::Disabled => (SURFACE_SUBTLE, BORDER),
+    };
+    button::Style {
+        background: Some(background.into()),
+        text_color: TEXT,
+        border: Border {
+            color: border,
+            width: 1.0,
+            radius: 12.0.into(),
+        },
+        ..button::Style::default()
+    }
+}
+
 pub fn panel_style() -> container::Style {
     container::Style {
         background: Some(SURFACE.into()),

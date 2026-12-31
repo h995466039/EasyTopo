@@ -1,0 +1,1558 @@
+{
+  "schema_version": "1.0",
+  "network_id": "core-access-composites",
+  "name": "北区园区网",
+  "groups": [
+    {
+      "id": "grp-core",
+      "name": "骨干核心",
+      "extensions": {
+        "cn.easytopo.group": {
+          "role": "core"
+        }
+      }
+    },
+    {
+      "id": "grp-office",
+      "name": "A 区 · 办公网",
+      "extensions": {
+        "cn.easytopo.group": {
+          "role": "office"
+        }
+      }
+    },
+    {
+      "id": "grp-production",
+      "name": "B 区 · 生产网",
+      "extensions": {
+        "cn.easytopo.group": {
+          "role": "production"
+        }
+      }
+    }
+  ],
+  "nodes": [
+    {
+      "id": "pe-01",
+      "name": "PE-01",
+      "tier": "core",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "grp-core",
+      "position": {
+        "x": 160,
+        "y": 0
+      },
+      "extensions": {
+        "cn.easytopo.device": {
+          "vendor": "EasyNet",
+          "model": "CX-9600"
+        },
+        "cn.easytopo.datacom": {
+          "device_type": "core_network_router",
+          "role": "core",
+          "roles": [
+            "gateway"
+          ],
+          "redundancy": [
+            {
+              "group_id": "vrrp-campus-10",
+              "scope": "核心互联 IPv4 · VRID 10",
+              "protocol": "VRRP",
+              "mode": "active_standby",
+              "state": "active"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "pe-02",
+      "name": "PE-02",
+      "tier": "core",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "grp-core",
+      "position": {
+        "x": 610,
+        "y": 0
+      },
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "core_network_router",
+          "role": "core",
+          "roles": [
+            "gateway"
+          ],
+          "redundancy": [
+            {
+              "group_id": "vrrp-campus-10",
+              "scope": "核心互联 IPv4 · VRID 10",
+              "protocol": "VRRP",
+              "mode": "active_standby",
+              "state": "standby"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ag-01",
+      "name": "AG-01",
+      "tier": "aggregation",
+      "status": "degraded",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "grp-office",
+      "position": {
+        "x": 66,
+        "y": 185
+      },
+      "extensions": {
+        "cn.easytopo.health": {
+          "summary": "备链路中断，VPN 降级"
+        },
+        "cn.easytopo.datacom": {
+          "device_type": "s_switch",
+          "domain": "campus",
+          "role": "aggregation"
+        }
+      }
+    },
+    {
+      "id": "ag-02",
+      "name": "AG-02",
+      "tier": "aggregation",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2"
+      ],
+      "group_id": "grp-office",
+      "position": {
+        "x": 264,
+        "y": 185
+      },
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "s_switch",
+          "domain": "campus",
+          "role": "aggregation"
+        }
+      }
+    },
+    {
+      "id": "ag-03",
+      "name": "AG-03",
+      "tier": "aggregation",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "grp-production",
+      "position": {
+        "x": 506,
+        "y": 185
+      },
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "s_switch",
+          "domain": "campus",
+          "role": "aggregation"
+        }
+      }
+    },
+    {
+      "id": "ag-04",
+      "name": "AG-04",
+      "tier": "aggregation",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "grp-production",
+      "position": {
+        "x": 704,
+        "y": 185
+      },
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "s_switch",
+          "domain": "campus",
+          "role": "aggregation"
+        }
+      }
+    },
+    {
+      "id": "as-01",
+      "name": "AS-01",
+      "tier": "access",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2"
+      ],
+      "group_id": "grp-office",
+      "position": {
+        "x": 12,
+        "y": 387
+      },
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "access_network_switch",
+          "role": "access"
+        }
+      }
+    },
+    {
+      "id": "as-02",
+      "name": "AS-02",
+      "tier": "access",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2"
+      ],
+      "group_id": "grp-office",
+      "position": {
+        "x": 120,
+        "y": 387
+      },
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "access_network_switch",
+          "role": "access"
+        }
+      }
+    },
+    {
+      "id": "as-03",
+      "name": "AS-03",
+      "tier": "access",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2"
+      ],
+      "group_id": "grp-office",
+      "position": {
+        "x": 210,
+        "y": 387
+      },
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "access_network_switch",
+          "role": "access"
+        }
+      }
+    },
+    {
+      "id": "as-04",
+      "name": "AS-04",
+      "tier": "access",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2"
+      ],
+      "group_id": "grp-office",
+      "position": {
+        "x": 318,
+        "y": 387
+      },
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "access_network_switch",
+          "role": "access"
+        }
+      }
+    },
+    {
+      "id": "as-05",
+      "name": "AS-05",
+      "tier": "access",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2"
+      ],
+      "group_id": "grp-production",
+      "position": {
+        "x": 452,
+        "y": 387
+      },
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "access_network_switch",
+          "role": "access"
+        }
+      }
+    },
+    {
+      "id": "as-06",
+      "name": "AS-06",
+      "tier": "access",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2"
+      ],
+      "group_id": "grp-production",
+      "position": {
+        "x": 560,
+        "y": 387
+      },
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "access_network_switch",
+          "role": "access"
+        }
+      }
+    },
+    {
+      "id": "as-07",
+      "name": "AS-07",
+      "tier": "access",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "grp-production",
+      "position": {
+        "x": 650,
+        "y": 387
+      },
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "access_network_router",
+          "role": "access"
+        }
+      }
+    },
+    {
+      "id": "as-08",
+      "name": "AS-08",
+      "tier": "access",
+      "status": "up",
+      "layers": [
+        "physical",
+        "l2",
+        "l3"
+      ],
+      "group_id": "grp-production",
+      "position": {
+        "x": 758,
+        "y": 387
+      },
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "device_type": "access_network_router",
+          "role": "access"
+        }
+      }
+    }
+  ],
+  "ports": [
+    {
+      "id": "pe-01:10ge0-0-1",
+      "node_id": "pe-01",
+      "name": "10GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 10000,
+          "description": "核心互联 IPv4 · VRID 10 · VRRP 主用"
+        }
+      }
+    },
+    {
+      "id": "pe-01:ge0-0-1",
+      "node_id": "pe-01",
+      "name": "GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "pe-01:ge0-0-2",
+      "node_id": "pe-01",
+      "name": "GE0/0/2",
+      "status": "down",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000,
+          "description": "备用链路末端，光路中断"
+        }
+      }
+    },
+    {
+      "id": "pe-01:ge0-0-3",
+      "node_id": "pe-01",
+      "name": "GE0/0/3",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "pe-01:ge0-0-1.10",
+      "node_id": "pe-01",
+      "name": "GE0/0/1.10",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "subinterface",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "pe-01:ge0-0-3.20",
+      "node_id": "pe-01",
+      "name": "GE0/0/3.20",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "subinterface",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "pe-01:vlanif10",
+      "node_id": "pe-01",
+      "name": "Vlanif10",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "vlanif",
+          "mode": "routed"
+        }
+      }
+    },
+    {
+      "id": "pe-01:tunnel100",
+      "node_id": "pe-01",
+      "name": "Tunnel100",
+      "status": "degraded",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "tunnel",
+          "mode": "overlay"
+        }
+      }
+    },
+    {
+      "id": "pe-02:10ge0-0-1",
+      "node_id": "pe-02",
+      "name": "10GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "routed",
+          "speed_mbps": 10000,
+          "description": "核心互联 IPv4 · VRID 10 · VRRP 备用"
+        }
+      }
+    },
+    {
+      "id": "pe-02:ge0-0-1",
+      "node_id": "pe-02",
+      "name": "GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "pe-02:ge0-0-2",
+      "node_id": "pe-02",
+      "name": "GE0/0/2",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "pe-02:ge0-0-1.30",
+      "node_id": "pe-02",
+      "name": "GE0/0/1.30",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "subinterface",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "pe-02:ge0-0-2.40",
+      "node_id": "pe-02",
+      "name": "GE0/0/2.40",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "subinterface",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "pe-02:vlanif30",
+      "node_id": "pe-02",
+      "name": "Vlanif30",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "vlanif",
+          "mode": "routed"
+        }
+      }
+    },
+    {
+      "id": "ag-01:ge0-0-1",
+      "node_id": "ag-01",
+      "name": "GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "ag-01:ge0-0-2",
+      "node_id": "ag-01",
+      "name": "GE0/0/2",
+      "status": "down",
+      "extensions": {
+        "cn.easytopo.port": {
+          "lastChange": "optical-loss"
+        },
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000,
+          "description": "备用链路末端，光路中断"
+        }
+      }
+    },
+    {
+      "id": "ag-01:ge0-0-10",
+      "node_id": "ag-01",
+      "name": "GE0/0/10",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "ag-01:ge0-0-11",
+      "node_id": "ag-01",
+      "name": "GE0/0/11",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "ag-01:ge0-0-1.10",
+      "node_id": "ag-01",
+      "name": "GE0/0/1.10",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "subinterface",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "ag-01:vlanif10",
+      "node_id": "ag-01",
+      "name": "Vlanif10",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "vlanif",
+          "mode": "routed"
+        }
+      }
+    },
+    {
+      "id": "ag-01:tunnel100",
+      "node_id": "ag-01",
+      "name": "Tunnel100",
+      "status": "degraded",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "tunnel",
+          "mode": "overlay"
+        }
+      }
+    },
+    {
+      "id": "ag-02:ge0-0-1",
+      "node_id": "ag-02",
+      "name": "GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "ag-02:ge0-0-10",
+      "node_id": "ag-02",
+      "name": "GE0/0/10",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "ag-02:ge0-0-11",
+      "node_id": "ag-02",
+      "name": "GE0/0/11",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "ag-02:ge0-0-12",
+      "node_id": "ag-02",
+      "name": "GE0/0/12",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "ag-02:ge0-0-1.20",
+      "node_id": "ag-02",
+      "name": "GE0/0/1.20",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "subinterface",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "ag-03:ge0-0-1",
+      "node_id": "ag-03",
+      "name": "GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "ag-03:ge0-0-10",
+      "node_id": "ag-03",
+      "name": "GE0/0/10",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "ag-03:ge0-0-11",
+      "node_id": "ag-03",
+      "name": "GE0/0/11",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "ag-03:ge0-0-12",
+      "node_id": "ag-03",
+      "name": "GE0/0/12",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "ag-03:ge0-0-12.70",
+      "node_id": "ag-03",
+      "name": "GE0/0/12.70",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "subinterface",
+          "mode": "routed",
+          "speed_mbps": 1000,
+          "description": "AS-07 备用 OSPF 上行 · VLAN 70"
+        }
+      }
+    },
+    {
+      "id": "ag-03:ge0-0-1.30",
+      "node_id": "ag-03",
+      "name": "GE0/0/1.30",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "subinterface",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "ag-03:vlanif30",
+      "node_id": "ag-03",
+      "name": "Vlanif30",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "vlanif",
+          "mode": "routed"
+        }
+      }
+    },
+    {
+      "id": "ag-04:ge0-0-1",
+      "node_id": "ag-04",
+      "name": "GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "ag-04:ge0-0-10",
+      "node_id": "ag-04",
+      "name": "GE0/0/10",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "ag-04:ge0-0-11",
+      "node_id": "ag-04",
+      "name": "GE0/0/11",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "ag-04:ge0-0-10.70",
+      "node_id": "ag-04",
+      "name": "GE0/0/10.70",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "subinterface",
+          "mode": "routed",
+          "speed_mbps": 1000,
+          "description": "AS-07 主用 OSPF 上行 · VLAN 70"
+        }
+      }
+    },
+    {
+      "id": "ag-04:ge0-0-11.80",
+      "node_id": "ag-04",
+      "name": "GE0/0/11.80",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "subinterface",
+          "mode": "routed",
+          "speed_mbps": 1000,
+          "description": "AS-08 OSPF 上行 · VLAN 80"
+        }
+      }
+    },
+    {
+      "id": "ag-04:ge0-0-1.40",
+      "node_id": "ag-04",
+      "name": "GE0/0/1.40",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "subinterface",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "as-01:ge0-0-1",
+      "node_id": "as-01",
+      "name": "GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "as-02:ge0-0-1",
+      "node_id": "as-02",
+      "name": "GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "as-02:ge0-0-2",
+      "node_id": "as-02",
+      "name": "GE0/0/2",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "as-03:ge0-0-1",
+      "node_id": "as-03",
+      "name": "GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "as-04:ge0-0-1",
+      "node_id": "as-04",
+      "name": "GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "as-05:ge0-0-1",
+      "node_id": "as-05",
+      "name": "GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "as-06:ge0-0-1",
+      "node_id": "as-06",
+      "name": "GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "as-07:ge0-0-1",
+      "node_id": "as-07",
+      "name": "GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "as-07:ge0-0-2",
+      "node_id": "as-07",
+      "name": "GE0/0/2",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "as-07:ge0-0-1.70",
+      "node_id": "as-07",
+      "name": "GE0/0/1.70",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "subinterface",
+          "mode": "routed",
+          "speed_mbps": 1000,
+          "description": "AS-07 主用 OSPF 上行 · VLAN 70"
+        }
+      }
+    },
+    {
+      "id": "as-07:ge0-0-2.70",
+      "node_id": "as-07",
+      "name": "GE0/0/2.70",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "subinterface",
+          "mode": "routed",
+          "speed_mbps": 1000,
+          "description": "AS-07 备用 OSPF 上行 · VLAN 70"
+        }
+      }
+    },
+    {
+      "id": "as-08:ge0-0-1",
+      "node_id": "as-08",
+      "name": "GE0/0/1",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ethernet",
+          "mode": "trunk",
+          "speed_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "as-08:ge0-0-1.80",
+      "node_id": "as-08",
+      "name": "GE0/0/1.80",
+      "status": "up",
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "subinterface",
+          "mode": "routed",
+          "speed_mbps": 1000,
+          "description": "AS-08 OSPF 上行 · VLAN 80"
+        }
+      }
+    }
+  ],
+  "links": [
+    {
+      "id": "phy-core-peer",
+      "name": "核心路由互联",
+      "layer": "physical",
+      "source_port": "pe-01:10ge0-0-1",
+      "target_port": "pe-02:10ge0-0-1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "interconnect",
+          "plane": "underlay",
+          "bandwidth_mbps": 10000
+        }
+      }
+    },
+    {
+      "id": "phy-1",
+      "name": "PE-01 至 AG-01 主链路",
+      "layer": "physical",
+      "source_port": "pe-01:ge0-0-1",
+      "target_port": "ag-01:ge0-0-1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "downlink",
+          "plane": "underlay",
+          "protection": "primary",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-2",
+      "name": "PE-01 至 AG-01 备链路",
+      "layer": "physical",
+      "source_port": "pe-01:ge0-0-2",
+      "target_port": "ag-01:ge0-0-2",
+      "direction": "both",
+      "status": "down",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.telemetry": {
+          "cause": "optical-loss",
+          "lossPct": 100
+        },
+        "cn.easytopo.datacom": {
+          "kind": "downlink",
+          "plane": "underlay",
+          "protection": "backup",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-01-02",
+      "name": "核心至办公汇聚 AG-02",
+      "layer": "physical",
+      "source_port": "pe-01:ge0-0-3",
+      "target_port": "ag-02:ge0-0-1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "downlink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-02-03",
+      "name": "核心至生产汇聚 AG-03",
+      "layer": "physical",
+      "source_port": "pe-02:ge0-0-1",
+      "target_port": "ag-03:ge0-0-1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "downlink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-02-04",
+      "name": "核心至生产汇聚 AG-04",
+      "layer": "physical",
+      "source_port": "pe-02:ge0-0-2",
+      "target_port": "ag-04:ge0-0-1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "downlink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-ag01-as01",
+      "name": "办公汇聚 AG-01 至 AS-01",
+      "layer": "physical",
+      "source_port": "ag-01:ge0-0-10",
+      "target_port": "as-01:ge0-0-1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "downlink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-ag01-as02",
+      "name": "办公汇聚 AG-01 至 AS-02",
+      "layer": "physical",
+      "source_port": "ag-01:ge0-0-11",
+      "target_port": "as-02:ge0-0-1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "downlink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-ag02-as03",
+      "name": "办公汇聚 AG-02 至 AS-03",
+      "layer": "physical",
+      "source_port": "ag-02:ge0-0-10",
+      "target_port": "as-03:ge0-0-1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "downlink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-ag02-as04",
+      "name": "办公汇聚 AG-02 至 AS-04",
+      "layer": "physical",
+      "source_port": "ag-02:ge0-0-11",
+      "target_port": "as-04:ge0-0-1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "downlink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-ag03-as05",
+      "name": "生产汇聚 AG-03 至 AS-05",
+      "layer": "physical",
+      "source_port": "ag-03:ge0-0-10",
+      "target_port": "as-05:ge0-0-1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "downlink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-ag03-as06",
+      "name": "生产汇聚 AG-03 至 AS-06",
+      "layer": "physical",
+      "source_port": "ag-03:ge0-0-11",
+      "target_port": "as-06:ge0-0-1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "downlink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-ag04-as07",
+      "name": "生产汇聚 AG-04 至 AS-07",
+      "layer": "physical",
+      "source_port": "ag-04:ge0-0-10",
+      "target_port": "as-07:ge0-0-1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "downlink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-ag04-as08",
+      "name": "生产汇聚 AG-04 至 AS-08",
+      "layer": "physical",
+      "source_port": "ag-04:ge0-0-11",
+      "target_port": "as-08:ge0-0-1",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "downlink",
+          "plane": "underlay",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-redundant-ag02-as02",
+      "name": "办公接入冗余上联",
+      "layer": "physical",
+      "source_port": "ag-02:ge0-0-12",
+      "target_port": "as-02:ge0-0-2",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "downlink",
+          "plane": "underlay",
+          "protection": "backup",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "phy-redundant-ag03-as07",
+      "name": "生产接入冗余上联",
+      "layer": "physical",
+      "source_port": "ag-03:ge0-0-12",
+      "target_port": "as-07:ge0-0-2",
+      "direction": "both",
+      "status": "up",
+      "supports": [],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "downlink",
+          "plane": "underlay",
+          "protection": "backup",
+          "bandwidth_mbps": 1000
+        }
+      }
+    },
+    {
+      "id": "l2-vlan-10",
+      "name": "VLAN 10 · 办公核心互联",
+      "layer": "l2",
+      "source_port": "pe-01:ge0-0-1.10",
+      "target_port": "ag-01:ge0-0-1.10",
+      "direction": "both",
+      "status": "up",
+      "supports": [
+        "phy-1"
+      ],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "trunk",
+          "plane": "underlay",
+          "protocol": "802.1Q",
+          "bandwidth_mbps": 1000,
+          "vlan_id": 10
+        }
+      }
+    },
+    {
+      "id": "l2-vlan-20",
+      "name": "VLAN 20 · 办公汇聚互联",
+      "layer": "l2",
+      "source_port": "pe-01:ge0-0-3.20",
+      "target_port": "ag-02:ge0-0-1.20",
+      "direction": "both",
+      "status": "up",
+      "supports": [
+        "phy-01-02"
+      ],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "trunk",
+          "plane": "underlay",
+          "protocol": "802.1Q",
+          "bandwidth_mbps": 1000,
+          "vlan_id": 20
+        }
+      }
+    },
+    {
+      "id": "l2-vlan-30",
+      "name": "VLAN 30 · 生产核心互联",
+      "layer": "l2",
+      "source_port": "pe-02:ge0-0-1.30",
+      "target_port": "ag-03:ge0-0-1.30",
+      "direction": "both",
+      "status": "up",
+      "supports": [
+        "phy-02-03"
+      ],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "trunk",
+          "plane": "underlay",
+          "protocol": "802.1Q",
+          "bandwidth_mbps": 1000,
+          "vlan_id": 30
+        }
+      }
+    },
+    {
+      "id": "l2-vlan-40",
+      "name": "VLAN 40 · 生产汇聚互联",
+      "layer": "l2",
+      "source_port": "pe-02:ge0-0-2.40",
+      "target_port": "ag-04:ge0-0-1.40",
+      "direction": "both",
+      "status": "up",
+      "supports": [
+        "phy-02-04"
+      ],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "trunk",
+          "plane": "underlay",
+          "protocol": "802.1Q",
+          "bandwidth_mbps": 1000,
+          "vlan_id": 40
+        }
+      }
+    },
+    {
+      "id": "l3-office-10",
+      "name": "10.10.10.0/24 · 办公管理",
+      "layer": "l3",
+      "source_port": "pe-01:vlanif10",
+      "target_port": "ag-01:vlanif10",
+      "direction": "both",
+      "status": "up",
+      "supports": [
+        "l2-vlan-10"
+      ],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "routed",
+          "plane": "underlay",
+          "vlan_id": 10
+        }
+      }
+    },
+    {
+      "id": "l3-prod-30",
+      "name": "10.30.30.0/24 · 生产控制",
+      "layer": "l3",
+      "source_port": "pe-02:vlanif30",
+      "target_port": "ag-03:vlanif30",
+      "direction": "both",
+      "status": "up",
+      "supports": [
+        "l2-vlan-30"
+      ],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "routed",
+          "plane": "underlay",
+          "vlan_id": 30
+        }
+      }
+    },
+    {
+      "id": "l3-prod-as07-primary",
+      "name": "AS-07 主用 OSPF 上行",
+      "layer": "l3",
+      "source_port": "ag-04:ge0-0-10.70",
+      "target_port": "as-07:ge0-0-1.70",
+      "direction": "both",
+      "status": "up",
+      "supports": [
+        "phy-ag04-as07"
+      ],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ospf",
+          "plane": "underlay",
+          "protocol": "OSPF",
+          "bandwidth_mbps": 1000,
+          "vlan_id": 70
+        }
+      }
+    },
+    {
+      "id": "l3-prod-as07-backup",
+      "name": "AS-07 备用 OSPF 上行",
+      "layer": "l3",
+      "source_port": "ag-03:ge0-0-12.70",
+      "target_port": "as-07:ge0-0-2.70",
+      "direction": "both",
+      "status": "up",
+      "supports": [
+        "phy-redundant-ag03-as07"
+      ],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ospf",
+          "plane": "underlay",
+          "protocol": "OSPF",
+          "bandwidth_mbps": 1000,
+          "vlan_id": 70
+        }
+      }
+    },
+    {
+      "id": "l3-prod-as08-primary",
+      "name": "AS-08 OSPF 上行",
+      "layer": "l3",
+      "source_port": "ag-04:ge0-0-11.80",
+      "target_port": "as-08:ge0-0-1.80",
+      "direction": "both",
+      "status": "up",
+      "supports": [
+        "phy-ag04-as08"
+      ],
+      "extensions": {
+        "cn.easytopo.datacom": {
+          "kind": "ospf",
+          "plane": "underlay",
+          "protocol": "OSPF",
+          "bandwidth_mbps": 1000,
+          "vlan_id": 80
+        }
+      }
+    },
+    {
+      "id": "vpn-100",
+      "name": "VPN 100",
+      "layer": "l3",
+      "source_port": "pe-01:tunnel100",
+      "target_port": "ag-01:tunnel100",
+      "direction": "forward",
+      "status": "degraded",
+      "supports": [
+        "phy-1",
+        "phy-2"
+      ],
+      "extensions": {
+        "cn.easytopo.service": {
+          "owner": "办公网运维组",
+          "sla": "gold"
+        },
+        "cn.easytopo.datacom": {
+          "kind": "vpn",
+          "plane": "overlay"
+        }
+      }
+    }
+  ],
+  "extensions": {
+    "cn.easytopo.scenario": {
+      "scenario": "enterprise-campus",
+      "revision": 1
+    },
+    "cn.easytopo.datacom": {
+      "solution": "campus",
+      "topology": "hierarchical",
+      "domain": "campus"
+    }
+  }
+}

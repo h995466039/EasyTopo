@@ -60,6 +60,15 @@ repo_root="$(cd "$script_dir/.." && pwd)"
 binary_path="$repo_root/target/release/desktop"
 icon_source="$repo_root/apps/desktop/assets/EasyTopo.icns"
 notice_source="$repo_root/apps/desktop/THIRD_PARTY_NOTICES.md"
+samples_source="$repo_root/samples"
+expected_sample_files=(
+    "branch-security.topo.json"
+    "campus-workbench.topo.json"
+    "core-access-composites.topo.json"
+    "evpn-datacenter.topo.json"
+    "provider-mpls-wan.topo.json"
+    "spine-leaf-datacenter.topo.json"
+)
 lockfile="$repo_root/Cargo.lock"
 dist_dir="$repo_root/dist"
 app_destination="$dist_dir/$APP_NAME.app"
@@ -77,6 +86,19 @@ fi
     fail "missing third-party notices at $notice_source"
 [[ -f "$icon_source" ]] ||
     fail "missing $icon_source; regenerate it with scripts/make-macos-icon.swift"
+[[ -d "$samples_source" ]] ||
+    fail "missing curated samples directory at $samples_source"
+[[ -f "$samples_source/README.md" ]] ||
+    fail "missing curated samples README at $samples_source/README.md"
+actual_sample_count="$(
+    find "$samples_source" -maxdepth 1 -type f -name '*.topo.json' | wc -l | tr -d ' '
+)"
+[[ "$actual_sample_count" -eq "${#expected_sample_files[@]}" ]] ||
+    fail "expected ${#expected_sample_files[@]} curated .topo.json files in $samples_source, found $actual_sample_count"
+for sample_file in "${expected_sample_files[@]}"; do
+    [[ -f "$samples_source/$sample_file" ]] ||
+        fail "missing curated sample file: $samples_source/$sample_file"
+done
 
 iced_version="$(
     awk '
@@ -237,10 +259,12 @@ chmod 0755 "$app_executable"
 cp "$icon_source" "$resources_dir/$APP_NAME.icns"
 cp "$notice_source" "$resources_dir/THIRD_PARTY_NOTICES.md"
 cp "$iced_license" "$resources_dir/Licenses/iced-LICENSE"
+cp -R "$samples_source" "$resources_dir/samples"
 chmod 0644 \
     "$resources_dir/$APP_NAME.icns" \
     "$resources_dir/THIRD_PARTY_NOTICES.md" \
     "$resources_dir/Licenses/iced-LICENSE"
+chmod -R u+rwX,go+rX "$resources_dir/samples"
 
 plutil -lint "$info_plist"
 codesign --force --sign - --timestamp=none "$app_bundle"
@@ -256,6 +280,14 @@ ditto -x -k "$zip_artifact" "$stage_dir/archive-check"
 extracted_app="$stage_dir/archive-check/$APP_NAME.app"
 [[ -d "$extracted_app" ]] ||
     fail "archive did not extract to $APP_NAME.app"
+[[ -f "$extracted_app/Contents/Resources/samples/README.md" ]] ||
+    fail "archive omitted samples/README.md"
+extracted_sample_count="$(
+    find "$extracted_app/Contents/Resources/samples" -maxdepth 1 -type f -name '*.topo.json' |
+        wc -l | tr -d ' '
+)"
+[[ "$extracted_sample_count" -eq "${#expected_sample_files[@]}" ]] ||
+    fail "archive contained $extracted_sample_count samples instead of ${#expected_sample_files[@]}"
 plutil -lint "$extracted_app/Contents/Info.plist"
 codesign --verify --deep --strict --verbose=2 "$extracted_app"
 
