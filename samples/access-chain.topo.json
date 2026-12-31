@@ -1,0 +1,42 @@
+{
+  "schema_version": "1.0",
+  "network_id": "access-chain",
+  "name": "岚汐沿线分级接入链",
+  "nodes": [
+    {"id":"cloud1","name":"云端出口","tier":"core","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"cloud","role":"gateway","domain":"wan","site":"云端"}}},
+    {"id":"gw1","name":"线路网关 AR-01","tier":"core","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"ar","role":"gateway","roles":["edge"],"domain":"wan","site":"线路中心"}}},
+    {"id":"agg1","name":"西段汇聚 S-01","tier":"aggregation","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"s_switch","role":"aggregation","domain":"campus","site":"西段"}}},
+    {"id":"agg2","name":"中段汇聚 S-02","tier":"aggregation","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"s_switch","role":"aggregation","domain":"campus","site":"中段"}}},
+    {"id":"acc1","name":"中段接入 SW-01","tier":"access","status":"up","layers":["physical","l2"],"extensions":{"cn.easytopo.datacom":{"device_type":"switch","role":"access","domain":"access_network","site":"中段"}}},
+    {"id":"acc2","name":"东段接入 SW-02","tier":"access","status":"degraded","layers":["physical","l2"],"extensions":{"cn.easytopo.datacom":{"device_type":"switch","role":"access","domain":"access_network","site":"东段"}}},
+    {"id":"srv1","name":"站点服务器","tier":"access","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"server","role":"server","domain":"campus","site":"东段"}}}
+  ],
+  "ports": [
+    {"id":"cloud1:gw","node_id":"cloud1","name":"eth0","status":"up"},
+    {"id":"gw1:wan","node_id":"gw1","name":"10GE0/0/1","status":"up"},
+    {"id":"gw1:agg1","node_id":"gw1","name":"10GE0/0/2","status":"up"},
+    {"id":"agg1:gw","node_id":"agg1","name":"10GE0/0/1","status":"up"},
+    {"id":"agg1:agg2a","node_id":"agg1","name":"100GE0/0/1","status":"up"},
+    {"id":"agg1:agg2b","node_id":"agg1","name":"100GE0/0/2","status":"up"},
+    {"id":"agg2:agg1a","node_id":"agg2","name":"100GE0/0/1","status":"up"},
+    {"id":"agg2:agg1b","node_id":"agg2","name":"100GE0/0/2","status":"up"},
+    {"id":"agg2:acc1","node_id":"agg2","name":"GE0/0/1","status":"up"},
+    {"id":"acc1:agg2","node_id":"acc1","name":"GE0/0/1","status":"up"},
+    {"id":"acc1:acc2","node_id":"acc1","name":"GE0/0/2","status":"up"},
+    {"id":"acc2:acc1","node_id":"acc2","name":"GE0/0/1","status":"degraded"},
+    {"id":"acc2:srv","node_id":"acc2","name":"GE0/0/2","status":"degraded"},
+    {"id":"srv1:nic","node_id":"srv1","name":"eth0","status":"up"}
+  ],
+  "links": [
+    {"id":"phy-cloud-gw","name":"云端至线路网关","layer":"physical","source_port":"cloud1:gw","target_port":"gw1:wan","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"routed","plane":"underlay","protocol":"bgp","protection":"primary","bandwidth_mbps":1000}}},
+    {"id":"phy-gw-agg1","name":"线路网关至西段汇聚","layer":"physical","source_port":"gw1:agg1","target_port":"agg1:gw","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"routed","plane":"underlay","protocol":"ospf","protection":"primary","bandwidth_mbps":10000}}},
+    {"id":"phy-agg1-agg2a","name":"汇聚互联主链路","layer":"physical","source_port":"agg1:agg2a","target_port":"agg2:agg1a","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"trunk","plane":"underlay","protocol":"lacp","protection":"primary","bandwidth_mbps":100000}}},
+    {"id":"phy-agg1-agg2b","name":"汇聚互联备链路","layer":"physical","source_port":"agg1:agg2b","target_port":"agg2:agg1b","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"trunk","plane":"underlay","protocol":"lacp","protection":"backup","bandwidth_mbps":100000}}},
+    {"id":"phy-agg2-acc1","name":"中段接入上行","layer":"physical","source_port":"agg2:acc1","target_port":"acc1:agg2","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"trunk","plane":"underlay","protocol":"lacp","protection":"primary","bandwidth_mbps":1000}}},
+    {"id":"phy-acc1-acc2","name":"中段至东段中继","layer":"physical","source_port":"acc1:acc2","target_port":"acc2:acc1","direction":"both","status":"degraded","extensions":{"cn.easytopo.datacom":{"kind":"trunk","plane":"underlay","protocol":"802.1Q","protection":"primary","vlan_id":200,"bandwidth_mbps":1000}}},
+    {"id":"phy-acc2-srv","name":"东段终端接入","layer":"physical","source_port":"acc2:srv","target_port":"srv1:nic","direction":"both","status":"degraded","extensions":{"cn.easytopo.datacom":{"kind":"access","plane":"underlay","protection":"none","vlan_id":200,"bandwidth_mbps":1000}}}
+  ],
+  "extensions": {
+    "cn.easytopo.datacom": {"solution":"campus","topology":"chain","domain":"campus"}
+  }
+}

@@ -65,7 +65,7 @@ impl fmt::Display for LayoutError {
 impl std::error::Error for LayoutError {}
 
 fn poll_cancel(cancel: &(dyn Fn() -> bool + Sync), progress: usize) -> Result<(), LayoutError> {
-    if progress % CANCEL_POLL_INTERVAL == 0 && cancel() {
+    if progress.is_multiple_of(CANCEL_POLL_INTERVAL) && cancel() {
         Err(LayoutError::Cancelled)
     } else {
         Ok(())

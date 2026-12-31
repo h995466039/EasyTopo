@@ -394,7 +394,7 @@ fn bipartition(
         let mut queue = VecDeque::from([start]);
         while let Some(node) = queue.pop_front() {
             processed += 1;
-            if processed % CANCEL_POLL_INTERVAL == 0 && cancel() {
+            if processed.is_multiple_of(CANCEL_POLL_INTERVAL) && cancel() {
                 return Err(LayoutError::Cancelled);
             }
             for &neighbor in &graph.adjacency[node] {
@@ -535,7 +535,7 @@ fn groups_are_compatible(
     let mut processed = 0usize;
     while let Some(group) = queue.pop_front() {
         processed += 1;
-        if processed % CANCEL_POLL_INTERVAL == 0 && cancel() {
+        if processed.is_multiple_of(CANCEL_POLL_INTERVAL) && cancel() {
             return Err(LayoutError::Cancelled);
         }
         let Some(parent) = parents[group] else {
@@ -560,7 +560,7 @@ fn groups_are_compatible(
         sibling_boxes.clear();
         for &group in siblings {
             checked_groups += 1;
-            if checked_groups % CANCEL_POLL_INTERVAL == 0 && cancel() {
+            if checked_groups.is_multiple_of(CANCEL_POLL_INTERVAL) && cancel() {
                 return Err(LayoutError::Cancelled);
             }
             let group_bounds = bounds[group];

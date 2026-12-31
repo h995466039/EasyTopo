@@ -481,7 +481,7 @@ pub(super) fn current_package_card(state: &AppState) -> Element<'static, Message
 fn selected_builtin(origin: Option<SceneOrigin>) -> Option<BuiltinNetwork> {
     match origin {
         Some(SceneOrigin::Builtin(entry)) => Some(entry),
-        Some(SceneOrigin::File) | None => None,
+        Some(SceneOrigin::File | SceneOrigin::Plugin) | None => None,
     }
 }
 

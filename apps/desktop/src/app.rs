@@ -12,6 +12,7 @@ use iced_tiny_skia::{renderer_timings, RendererTimings};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use topo_core::{Diagnostic, Layer, LayerMask, LinkIndex, NodeIndex, Point as WorldPoint};
+use topo_plugin::PluginVersion;
 use topo_render::{
     layout_labels, pick_at_default, Camera, DetailLevel, LabelBudget, LabelBudgetTier,
     LabelPriority, LogicalPoint, PickHit, Projection, ProjectionConfig, ProjectionStats, Scene,
@@ -41,7 +42,7 @@ use crate::replay::{
     StartupRecord, TrackKind, TrackRecord, WindowRecord, CLEAR_TIMEOUT_MS, INPUT_TIMEOUT_MS,
     PRESENTATION_PROXY,
 };
-use crate::samples::SampleId;
+use crate::samples::{SampleCategory, SampleId, SampleScale};
 use crate::ui;
 use crate::worker::{TileJob, TilePool, MAX_INFLIGHT_TILES};
 
@@ -49,6 +50,7 @@ mod arrange;
 mod drill;
 mod filters;
 mod history;
+mod plugin_ui;
 mod search_shortcuts;
 mod selection;
 mod workbench;
@@ -188,6 +190,9 @@ fn boot(options: CliOptions) -> (AppState, Task<Message>) {
         edit_version: 0,
         modified: false,
         pending_replacement: None,
+        pending_plugin_result: None,
+        plugin_parse_info: None,
+        plugin_ui: plugin_ui::PluginUiState::default(),
         save_request_seq: 0,
         save_in_flight: None,
         notice: None,
@@ -352,6 +357,7 @@ struct IncidentState {
 enum SceneOrigin {
     Builtin(BuiltinNetwork),
     File,
+    Plugin,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -380,6 +386,7 @@ impl LoadRequest {
 pub(super) enum PendingDestination {
     File(PathBuf),
     Builtin(BuiltinNetwork),
+    Plugin,
     Close,
 }
 
@@ -630,6 +637,9 @@ struct AppState {
     edit_version: u64,
     modified: bool,
     pending_replacement: Option<PendingReplacement>,
+    pending_plugin_result: Option<plugin_ui::PluginRunSuccess>,
+    plugin_parse_info: Option<plugin_ui::PluginParseInfo>,
+    plugin_ui: plugin_ui::PluginUiState,
     save_request_seq: u64,
     save_in_flight: Option<SaveIdentity>,
     notice: Option<WorkbenchNotice>,
@@ -802,6 +812,52 @@ pub enum Message {
     Screenshot(window::Screenshot),
     OpenFile,
     OpenSample(SampleId),
+    OpenSampleLibrary,
+    CloseSampleLibrary,
+    OpenPluginCenter,
+    OpenPluginImport,
+    OpenPluginInstall,
+    ClosePluginCenter,
+    RefreshPlugins,
+    PickPluginBundle,
+    InstallBundledPlugin,
+    PickPluginInputFile,
+    PickPluginInputDirectory,
+    PickPluginInputZip,
+    UseSampleDualTable,
+    UseSampleDump,
+    SelectPluginCandidate(plugin_ui::PluginSelection),
+    StartPluginRun,
+    CancelPluginRun,
+    PluginSetEnabled {
+        id: String,
+        enabled: bool,
+    },
+    PluginActivate {
+        id: String,
+        version: PluginVersion,
+    },
+    PluginRollback {
+        id: String,
+    },
+    PluginRegistryFinished {
+        request_id: u64,
+        completion: Box<plugin_ui::PluginRegistryCompletion>,
+    },
+    PluginInputNormalized {
+        generation: u64,
+        result: Box<Result<plugin_ui::NormalizedInputData, String>>,
+    },
+    PluginRunFinished {
+        run_id: u64,
+        result: Box<Result<plugin_ui::PluginRunSuccess, plugin_ui::PluginRunFailure>>,
+    },
+    SelectSampleLibraryTab(workbench::SampleLibraryFilterTab),
+    SetSampleLibraryCategory(Option<SampleCategory>),
+    SetSampleLibraryScale(Option<SampleScale>),
+    SetSampleLibrarySolutionLabel(Option<String>),
+    SetSampleLibraryTopologyLabel(Option<String>),
+    ClearSampleLibraryFilters,
     OpenBuiltin(BuiltinNetwork),
     ToggleBuiltinDropdown,
     ToggleViewMenu,
@@ -898,6 +954,8 @@ fn subscription(state: &AppState) -> Subscription<Message> {
             Duration::from_millis(8)
         };
         subscriptions.push(tick_subscription(interval));
+    } else if state.plugin_ui.run_in_progress() {
+        subscriptions.push(tick_subscription(Duration::from_millis(100)));
     }
     Subscription::batch(subscriptions)
 }
@@ -964,6 +1022,9 @@ fn keeps_search_focus(message: &Message) -> bool {
             | Message::SaveAndContinue
             | Message::DiscardChangesAndContinue
             | Message::CancelPendingReplacement
+            | Message::PluginRegistryFinished { .. }
+            | Message::PluginInputNormalized { .. }
+            | Message::PluginRunFinished { .. }
     )
 }
 
@@ -1006,6 +1067,9 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
                 | Message::SaveAndContinue
                 | Message::DiscardChangesAndContinue
                 | Message::CancelPendingReplacement
+                | Message::PluginRegistryFinished { .. }
+                | Message::PluginInputNormalized { .. }
+                | Message::PluginRunFinished { .. }
         )
     {
         return Task::none();
@@ -1022,6 +1086,8 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
                 | Message::CanvasSize { .. }
                 | Message::Screenshot(_)
                 | Message::CloseWindow
+                | Message::StartPluginRun
+                | Message::PluginRegistryFinished { .. }
         )
     {
         return Task::none();
@@ -1053,12 +1119,213 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
         Message::PickedFile(path) => request_picked_file(state, path),
         Message::Screenshot(screenshot) => state.handle_screenshot(screenshot),
         Message::OpenFile => {
+            if state.plugin_ui.run_in_progress() {
+                let task = state.open_plugin_center_with_error(
+                    "插件解析正在运行，请等待完成或取消后再打开其他信息包。",
+                );
+                state.sync_model();
+                return task;
+            }
             let picked = rfd::FileDialog::new()
                 .add_filter("EasyTopo 信息包", &["json"])
                 .pick_file();
             request_picked_file(state, picked)
         }
-        Message::OpenSample(sample) => state.request_sample_load(sample),
+        Message::OpenSample(sample) => {
+            state.workbench.close_sample_library();
+            state.plugin_ui.close();
+            state.request_sample_load(sample)
+        }
+        Message::OpenSampleLibrary => {
+            if workbench::uses_welcome_page(state) && !state.loading && state.load_error.is_none() {
+                state.plugin_ui.close();
+                state.workbench.open_sample_library();
+            }
+            Task::none()
+        }
+        Message::CloseSampleLibrary => {
+            state.workbench.close_sample_library();
+            Task::none()
+        }
+        Message::SelectSampleLibraryTab(tab) => {
+            state.workbench.select_sample_library_tab(tab);
+            Task::none()
+        }
+        Message::SetSampleLibraryCategory(category) => {
+            state.workbench.set_sample_library_category(category);
+            Task::none()
+        }
+        Message::SetSampleLibraryScale(scale) => {
+            state.workbench.set_sample_library_scale(scale);
+            Task::none()
+        }
+        Message::SetSampleLibrarySolutionLabel(label) => {
+            state.workbench.set_sample_library_solution_label(label);
+            Task::none()
+        }
+        Message::SetSampleLibraryTopologyLabel(label) => {
+            state.workbench.set_sample_library_topology_label(label);
+            Task::none()
+        }
+        Message::ClearSampleLibraryFilters => {
+            state.workbench.clear_sample_library_filters();
+            Task::none()
+        }
+        Message::OpenPluginCenter => {
+            let task = state.open_plugin_center();
+            state.sync_model();
+            task
+        }
+        Message::OpenPluginImport => {
+            let task = state.open_plugin_center();
+            state.sync_model();
+            task
+        }
+        Message::OpenPluginInstall => {
+            if !state.open_plugin_center_for_action() {
+                return Task::none();
+            }
+            state.sync_model();
+            let picked = rfd::FileDialog::new()
+                .add_filter("EasyTopo 解析插件", &["etplugin"])
+                .pick_file();
+            let task = match picked {
+                Some(path) => state.plugin_ui.install_bundle_path(&path),
+                None => state.plugin_ui.refresh_registry(false),
+            };
+            state.sync_model();
+            task
+        }
+        Message::ClosePluginCenter => {
+            state.plugin_ui.close();
+            state.sync_model();
+            Task::none()
+        }
+        Message::RefreshPlugins => {
+            let task = state.plugin_ui.refresh_registry(true);
+            state.sync_model();
+            task
+        }
+        Message::PickPluginBundle => {
+            let picked = rfd::FileDialog::new()
+                .add_filter("EasyTopo 解析插件", &["etplugin"])
+                .pick_file();
+            let task = match picked {
+                Some(path) => state.plugin_ui.install_bundle_path(&path),
+                None => state.plugin_ui.refresh_registry(false),
+            };
+            state.sync_model();
+            task
+        }
+        Message::InstallBundledPlugin => {
+            let task = state.plugin_ui.install_bundled_plugin();
+            state.sync_model();
+            task
+        }
+        Message::PickPluginInputFile => {
+            let picked = rfd::FileDialog::new().pick_file();
+            if let Some(path) = picked {
+                let label = path.display().to_string();
+                let task = state.plugin_ui.begin_input(path, label);
+                state.sync_model();
+                return task.unwrap_or_else(Task::none);
+            }
+            Task::none()
+        }
+        Message::PickPluginInputDirectory => {
+            let picked = rfd::FileDialog::new().pick_folder();
+            if let Some(path) = picked {
+                let label = path.display().to_string();
+                let task = state.plugin_ui.begin_input(path, label);
+                state.sync_model();
+                return task.unwrap_or_else(Task::none);
+            }
+            Task::none()
+        }
+        Message::PickPluginInputZip => {
+            let picked = rfd::FileDialog::new()
+                .add_filter("ZIP 采集包", &["zip"])
+                .pick_file();
+            if let Some(path) = picked {
+                let label = path.display().to_string();
+                let task = state.plugin_ui.begin_input(path, label);
+                state.sync_model();
+                return task.unwrap_or_else(Task::none);
+            }
+            Task::none()
+        }
+        Message::UseSampleDualTable => {
+            let task = state
+                .plugin_ui
+                .begin_sample_input(plugin_ui::SampleInputKind::DualTable);
+            state.sync_model();
+            task.unwrap_or_else(Task::none)
+        }
+        Message::UseSampleDump => {
+            let task = state
+                .plugin_ui
+                .begin_sample_input(plugin_ui::SampleInputKind::Dump);
+            state.sync_model();
+            task.unwrap_or_else(Task::none)
+        }
+        Message::SelectPluginCandidate(selection) => {
+            state.plugin_ui.select_candidate(selection);
+            state.sync_model();
+            Task::none()
+        }
+        Message::StartPluginRun => {
+            if state.pending_layout.is_some() {
+                state.notice = Some(WorkbenchNotice {
+                    text: "正在重排布局，请等待完成或取消后再开始插件解析".to_owned(),
+                    tone: NoticeTone::Neutral,
+                });
+                state.sync_model();
+                return Task::none();
+            }
+            let task = state.plugin_ui.start_run();
+            state.sync_model();
+            task.unwrap_or_else(Task::none)
+        }
+        Message::CancelPluginRun => {
+            state.plugin_ui.cancel_run();
+            state.sync_model();
+            Task::none()
+        }
+        Message::PluginSetEnabled { id, enabled } => {
+            let task = state.plugin_ui.set_enabled(&id, enabled);
+            state.sync_model();
+            task
+        }
+        Message::PluginActivate { id, version } => {
+            let task = state.plugin_ui.activate(&id, version);
+            state.sync_model();
+            task
+        }
+        Message::PluginRollback { id } => {
+            let task = state.plugin_ui.rollback(&id);
+            state.sync_model();
+            task
+        }
+        Message::PluginRegistryFinished {
+            request_id,
+            completion,
+        } => {
+            if state
+                .plugin_ui
+                .handle_registry_finished(request_id, *completion)
+            {
+                state.sync_model();
+            }
+            Task::none()
+        }
+        Message::PluginInputNormalized { generation, result } => {
+            state.plugin_ui.handle_input_normalized(generation, *result);
+            state.sync_model();
+            Task::none()
+        }
+        Message::PluginRunFinished { run_id, result } => {
+            state.handle_plugin_run_finished(run_id, *result)
+        }
         Message::OpenBuiltin(entry) => {
             state.workbench.builtin_dropdown_open = false;
             state.request_builtin_load(entry)
@@ -1173,10 +1440,26 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::SetLayout(layout) => {
+            if state.plugin_ui.run_in_progress() {
+                state.notice = Some(WorkbenchNotice {
+                    text: "插件解析正在运行，请等待完成或取消后再调整布局".to_owned(),
+                    tone: NoticeTone::Neutral,
+                });
+                state.sync_model();
+                return Task::none();
+            }
             state.workbench.close_filter_panel();
             state.set_layout(layout)
         }
         Message::RearrangeSolution => {
+            if state.plugin_ui.run_in_progress() {
+                state.notice = Some(WorkbenchNotice {
+                    text: "插件解析正在运行，请等待完成或取消后再调整布局".to_owned(),
+                    tone: NoticeTone::Neutral,
+                });
+                state.sync_model();
+                return Task::none();
+            }
             state.workbench.close_filter_panel();
             state.rearrange_solution_layout()
         }
@@ -1545,6 +1828,14 @@ impl AppState {
     }
 
     fn request_sample_load(&mut self, sample: SampleId) -> Task<Message> {
+        self.workbench.close_sample_library();
+        self.plugin_ui.close();
+        if self.plugin_ui.run_in_progress() {
+            let task = self
+                .open_plugin_center_with_error("插件解析正在运行，请等待完成或取消后再切换网络。");
+            self.sync_model();
+            return task;
+        }
         match crate::samples::resolve_sample(sample) {
             Ok(path) => self.request_normal_load(path),
             Err(error) => {
@@ -1577,7 +1868,145 @@ impl AppState {
         });
     }
 
+    fn open_plugin_center(&mut self) -> Task<Message> {
+        if self.loading || self.pending_layout.is_some() || self.pending_replacement.is_some() {
+            return Task::none();
+        }
+        self.workbench.close_sample_library();
+        self.workbench.close_builtin_dropdown();
+        self.workbench.close_view_menu();
+        self.workbench.close_shortcuts();
+        self.workbench.close_filter_panel();
+        self.workbench.close_diagnostics();
+        self.workbench.dismiss_keep_query();
+        self.plugin_ui.open()
+    }
+
+    fn open_plugin_center_for_action(&mut self) -> bool {
+        if self.loading || self.pending_layout.is_some() || self.pending_replacement.is_some() {
+            return false;
+        }
+        self.workbench.close_sample_library();
+        self.workbench.close_builtin_dropdown();
+        self.workbench.close_view_menu();
+        self.workbench.close_shortcuts();
+        self.workbench.close_filter_panel();
+        self.workbench.close_diagnostics();
+        self.workbench.dismiss_keep_query();
+        self.plugin_ui.open_for_action();
+        true
+    }
+
+    fn open_plugin_center_with_error(&mut self, message: &str) -> Task<Message> {
+        let task = self.open_plugin_center();
+        self.plugin_ui.show_error(message);
+        task
+    }
+
+    fn handle_plugin_run_finished(
+        &mut self,
+        run_id: u64,
+        result: Result<plugin_ui::PluginRunSuccess, plugin_ui::PluginRunFailure>,
+    ) -> Task<Message> {
+        let Some(completion) = self.plugin_ui.finish_run(run_id, result) else {
+            return Task::none();
+        };
+        if self.pending_replacement.is_some() {
+            self.plugin_ui.close();
+            self.notice = Some(WorkbenchNotice {
+                text: "插件解析已结束，但当前网络仍在等待未保存布局确认，本次结果未提交".to_owned(),
+                tone: NoticeTone::Neutral,
+            });
+            self.sync_model();
+            return Task::none();
+        }
+        match completion.result {
+            Ok(success) => {
+                self.abandon_pending_layout();
+                let warning_count = completion.warning_count;
+                if self.modified && self.bench.is_none() {
+                    self.pending_plugin_result = Some(success);
+                    self.pending_replacement = Some(PendingReplacement {
+                        destination: PendingDestination::Plugin,
+                        error: None,
+                    });
+                    self.plugin_ui.close();
+                    self.workbench.close_builtin_dropdown();
+                    self.workbench.close_shortcuts();
+                    self.workbench.close_filter_panel();
+                    self.workbench.dismiss_keep_query();
+                    self.notice = None;
+                    self.sync_model();
+                    return Task::none();
+                }
+                self.accept_plugin_success(success);
+                if warning_count > 0 && completion.was_open {
+                    self.plugin_ui.keep_open_for_warnings();
+                } else {
+                    self.plugin_ui.close();
+                }
+                self.sync_model();
+                Task::none()
+            }
+            Err(failure) => {
+                let cancelled = failure.cancelled;
+                let text = if cancelled {
+                    "已取消解析，当前网络保持不变".to_owned()
+                } else {
+                    format!(
+                        "解析失败（{}）：{}；当前网络保持不变",
+                        failure.code, failure.message
+                    )
+                };
+                self.notice = Some(WorkbenchNotice {
+                    text,
+                    tone: if cancelled {
+                        NoticeTone::Neutral
+                    } else {
+                        NoticeTone::Danger
+                    },
+                });
+                if !completion.was_open {
+                    self.plugin_ui.close();
+                }
+                self.sync_model();
+                Task::none()
+            }
+        }
+    }
+
+    fn accept_plugin_success(&mut self, success: plugin_ui::PluginRunSuccess) {
+        let info = plugin_ui::PluginParseInfo {
+            plugin_name: success.plugin_name.clone(),
+            plugin_version: success.plugin_version,
+            input_source: success.input_source.clone(),
+            warning_count: success.warning_count,
+        };
+        self.accept_normal_loaded(success.loaded, Some(SceneOrigin::Plugin));
+        self.plugin_parse_info = Some(info.clone());
+        self.notice = Some(WorkbenchNotice {
+            text: format!(
+                "已通过 {} v{} 解析 · 输入 {}",
+                info.plugin_name, info.plugin_version, info.input_source
+            ),
+            tone: if info.warning_count > 0 {
+                NoticeTone::Neutral
+            } else {
+                NoticeTone::Success
+            },
+        });
+    }
+
     fn request_normal_load(&mut self, path: PathBuf) -> Task<Message> {
+        self.workbench.close_sample_library();
+        self.plugin_ui.close();
+        if self.plugin_ui.run_in_progress() {
+            let task = self.open_plugin_center_with_error(
+                "插件解析正在运行，请等待完成或取消后再打开其他信息包。",
+            );
+            self.sync_model();
+            return task;
+        }
         if self.pending_replacement.is_some() || self.pending_layout.is_some() {
             return Task::none();
         }
@@ -1596,6 +2025,14 @@ impl AppState {
     }
 
     fn request_builtin_load(&mut self, entry: BuiltinNetwork) -> Task<Message> {
+        self.workbench.close_sample_library();
+        self.plugin_ui.close();
+        if self.plugin_ui.run_in_progress() {
+            let task = self
+                .open_plugin_center_with_error("插件解析正在运行，请等待完成或取消后再切换网络。");
+            self.sync_model();
+            return task;
+        }
         if self.pending_replacement.is_some() || self.pending_layout.is_some() {
             return Task::none();
         }
@@ -1806,6 +2243,8 @@ impl AppState {
         self.cancel_aggregate_click();
         self.modified = false;
         self.pending_replacement = None;
+        self.pending_plugin_result = None;
+        self.plugin_parse_info = None;
         self.notice = None;
         self.scene_origin = origin.or(Some(SceneOrigin::File));
         self.fixture_path = Some(loaded.path);
@@ -1988,6 +2427,7 @@ impl AppState {
 
     fn cancel_pending_replacement(&mut self) {
         self.pending_replacement = None;
+        self.pending_plugin_result = None;
     }
 
     fn complete_pending_replacement(&mut self) -> Task<Message> {
@@ -2001,6 +2441,13 @@ impl AppState {
         match destination {
             PendingDestination::File(path) => self.begin_normal_load(path),
             PendingDestination::Builtin(entry) => self.begin_builtin_load(entry),
+            PendingDestination::Plugin => {
+                if let Some(success) = self.pending_plugin_result.take() {
+                    self.accept_plugin_success(success);
+                    self.sync_model();
+                }
+                Task::none()
+            }
             PendingDestination::Close => self.close_now(),
         }
     }
@@ -2606,11 +3053,12 @@ impl AppState {
                 if self.bench.is_some() || self.pending_layout.is_some() {
                     Task::none()
                 } else {
-                    self.request_normal_load(path)
+                    self.handle_dropped_file(path)
                 }
             }
             window::Event::CloseRequested => self.request_close(),
             window::Event::Closed => {
+                self.plugin_ui.cancel_run();
                 self.abandon_pending_layout();
                 self.closing = true;
                 Task::none()
@@ -2623,6 +3071,7 @@ impl AppState {
         if self.closing {
             return Task::none();
         }
+        self.plugin_ui.cancel_run();
         if self.pending_layout.is_some() {
             self.cancel_pending_layout();
         }
@@ -2630,6 +3079,7 @@ impl AppState {
             return Task::none();
         }
         if self.modified && self.bench.is_none() {
+            self.plugin_ui.close();
             self.pending_replacement = Some(PendingReplacement {
                 destination: PendingDestination::Close,
                 error: None,
@@ -2642,7 +3092,52 @@ impl AppState {
         self.close_now()
     }
 
+    fn handle_dropped_file(&mut self, path: PathBuf) -> Task<Message> {
+        if self.pending_replacement.is_some() || self.pending_layout.is_some() {
+            return Task::none();
+        }
+        if self.plugin_ui.run_in_progress() {
+            let task = self.open_plugin_center_with_error(
+                "插件解析正在运行，请等待完成或取消后再拖入其他文件。",
+            );
+            self.sync_model();
+            return task;
+        }
+        match plugin_ui::route_dropped_path(path) {
+            plugin_ui::DropRoute::Standard(path) => self.request_normal_load(path),
+            plugin_ui::DropRoute::PluginBundle(path) => {
+                if !self.open_plugin_center_for_action() {
+                    return Task::none();
+                }
+                let task = self.plugin_ui.install_bundle_path(&path);
+                self.sync_model();
+                task
+            }
+            plugin_ui::DropRoute::Collection(path) => {
+                if !self.open_plugin_center_for_action() {
+                    return Task::none();
+                }
+                let label = path.display().to_string();
+                let task = self.plugin_ui.begin_input(path, label);
+                self.sync_model();
+                task.unwrap_or_else(Task::none)
+            }
+            plugin_ui::DropRoute::Unrecognized(path) => {
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map_or_else(|| path.display().to_string(), str::to_owned);
+                let task = self.open_plugin_center_with_error(&format!(
+                    "无法识别拖入的文件 “{name}”。请拖入 .topo.json、.etplugin、采集目录、.zip 或常见采集文件（如 .csv/.dump）。"
+                ));
+                self.sync_model();
+                task
+            }
+        }
+    }
+
     fn close_now(&mut self) -> Task<Message> {
+        self.plugin_ui.cancel_run();
         if self.closing {
             return Task::none();
         }
@@ -2707,6 +3202,20 @@ impl AppState {
             }
             return Task::none();
         }
+        if self.plugin_ui.is_open() {
+            if let keyboard::Event::KeyPressed {
+                key, repeat: false, ..
+            } = event
+            {
+                if matches!(
+                    key.as_ref(),
+                    keyboard::Key::Named(keyboard::key::Named::Escape)
+                ) {
+                    self.plugin_ui.close();
+                }
+            }
+            return Task::none();
+        }
         if self.loading || self.load_error.is_some() {
             if let keyboard::Event::KeyPressed {
                 key, repeat: false, ..
@@ -2730,6 +3239,20 @@ impl AppState {
                 )
             ) {
                 self.space_down = false;
+            }
+            return Task::none();
+        }
+        if workbench::uses_welcome_page(self) && self.workbench.sample_library_open() {
+            if let keyboard::Event::KeyPressed {
+                key, repeat: false, ..
+            } = event
+            {
+                if matches!(
+                    key.as_ref(),
+                    keyboard::Key::Named(keyboard::key::Named::Escape)
+                ) {
+                    self.workbench.close_sample_library();
+                }
             }
             return Task::none();
         }
@@ -2847,6 +3370,8 @@ impl AppState {
         self.cancel_aggregate_click();
         if self.pending_layout.is_some() {
             self.cancel_pending_layout();
+        } else if self.plugin_ui.is_open() {
+            self.plugin_ui.close();
         } else if self.workbench.search_focused {
             self.workbench.dismiss_and_clear();
         } else if self.cancel_active_pointer_interaction() {
@@ -2855,6 +3380,8 @@ impl AppState {
             self.retry_request = None;
         } else if self.loading {
             return Task::none();
+        } else if workbench::uses_welcome_page(self) && self.workbench.sample_library_open() {
+            self.workbench.close_sample_library();
         } else if self.workbench.filter_panel_open {
             self.workbench.close_filter_panel();
         } else if self.workbench.shortcuts_open {
@@ -4450,9 +4977,11 @@ impl AppState {
     }
 
     fn handle_tick(&mut self, now: Instant) -> Task<Message> {
+        self.plugin_ui.poll_progress();
         self.expire_layout_task_if_due(now);
         if let Some(deadline) = self.smoke_deadline {
             if now >= deadline && !self.closing {
+                self.plugin_ui.cancel_run();
                 self.closing = true;
                 return iced::exit();
             }
@@ -5866,7 +6395,7 @@ fn screenshot_summary(screenshot: &window::Screenshot, png_name: &str) -> Value 
     let mut colored_pixels = 0u64;
     let mut sampled_colors = HashSet::new();
     let pixel_count = (screenshot.rgba.len() / 4) as u64;
-    for (index, pixel) in screenshot.rgba.chunks_exact(4).enumerate() {
+    for (index, pixel) in screenshot.rgba.as_chunks::<4>().0.iter().enumerate() {
         let [r, g, b, _a] = [pixel[0], pixel[1], pixel[2], pixel[3]];
         sum_r += u64::from(r);
         sum_g += u64::from(g);
@@ -5956,13 +6485,84 @@ mod tests {
     use crate::samples::{resolve_sample_in_directories, SampleId};
     use iced::{keyboard, mouse, window, Size};
     use std::collections::HashSet;
+    use std::fs;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
     use topo_core::Point as WorldPoint;
+    use topo_plugin::{PluginVersion, RunStats};
     use topo_render::{
         Camera, DetailLevel, LogicalPoint, Projection, ProjectionConfig, Scene, Viewport, WorldRect,
     };
+
+    static PLUGIN_TEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+    struct PluginTestDir(PathBuf);
+
+    impl PluginTestDir {
+        fn new(label: &str) -> Self {
+            let sequence = PLUGIN_TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "easytopo-desktop-app-{label}-{}-{sequence}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn registry_root(&self) -> PathBuf {
+            self.0.join("registry")
+        }
+    }
+
+    impl Drop for PluginTestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn plugin_selection() -> super::plugin_ui::PluginSelection {
+        super::plugin_ui::PluginSelection {
+            id: "com.example.campus".to_owned(),
+            version: PluginVersion::new(1, 2, 0),
+        }
+    }
+
+    fn plugin_success(loaded: LoadedScene) -> super::plugin_ui::PluginRunSuccess {
+        super::plugin_ui::PluginRunSuccess {
+            loaded,
+            plugin_id: "com.example.campus".to_owned(),
+            plugin_name: "园区双表解析器".to_owned(),
+            plugin_version: PluginVersion::new(1, 2, 0),
+            input_source: "测试采集包".to_owned(),
+            diagnostics: Vec::new(),
+            total_diagnostics: 0,
+            warning_count: 0,
+            stats: RunStats::default(),
+        }
+    }
+
+    fn plugin_failure(cancelled: bool) -> super::plugin_ui::PluginRunFailure {
+        super::plugin_ui::PluginRunFailure {
+            cancelled,
+            code: if cancelled {
+                "E_CANCEL".to_owned()
+            } else {
+                "E_PROCESS".to_owned()
+            },
+            message: if cancelled {
+                "cancelled".to_owned()
+            } else {
+                "runner failed".to_owned()
+            },
+            plugin_name: "园区双表解析器".to_owned(),
+            plugin_version: PluginVersion::new(1, 2, 0),
+            input_source: "测试采集包".to_owned(),
+            diagnostics: Vec::new(),
+            total_diagnostics: 0,
+        }
+    }
 
     fn app_state() -> AppState {
         let (mut state, _) = boot(CliOptions {
@@ -8771,5 +9371,259 @@ mod tests {
         assert_eq!(state.modifiers, keyboard::Modifiers::empty());
         assert!(!state.geometry_history.can_undo());
         assert!(!state.geometry_history.can_redo());
+    }
+
+    #[test]
+    fn plugin_center_escape_close_and_sample_library_are_mutually_exclusive() {
+        let temp = PluginTestDir::new("center");
+        let (mut state, _) = boot(CliOptions {
+            file: None,
+            capture_dir: None,
+            bench: None,
+            smoke_exit_ms: None,
+        });
+        state
+            .plugin_ui
+            .set_registry_root_for_test(temp.registry_root());
+
+        state.workbench.diagnostics_open = true;
+        let _ = update(&mut state, Message::OpenSampleLibrary);
+        assert!(state.workbench.sample_library_open());
+        let _ = update(&mut state, Message::OpenPluginCenter);
+        assert!(state.plugin_ui.is_open());
+        assert!(!state.workbench.sample_library_open());
+        assert!(!state.workbench.diagnostics_open);
+
+        let _ = update(&mut state, Message::ClosePluginCenter);
+        assert!(!state.plugin_ui.is_open());
+
+        let _ = update(&mut state, Message::OpenPluginCenter);
+        let _ = state.handle_escape();
+        assert!(!state.plugin_ui.is_open());
+
+        let _ = update(&mut state, Message::OpenPluginCenter);
+        let _ = update(&mut state, Message::OpenSampleLibrary);
+        assert!(state.workbench.sample_library_open());
+        assert!(!state.plugin_ui.is_open());
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn closing_cancels_an_active_plugin_run() {
+        let mut state = app_state();
+        state.modified = true;
+        let _ = state
+            .plugin_ui
+            .force_active_run_for_test(plugin_selection());
+
+        let _ = state.request_close();
+
+        assert!(state.plugin_ui.active_run_cancel_requested_for_test());
+        assert!(matches!(
+            state
+                .pending_replacement
+                .as_ref()
+                .map(|pending| &pending.destination),
+            Some(PendingDestination::Close)
+        ));
+        assert!(!state.plugin_ui.is_open());
+        state.tile_pool.cancel_all();
+
+        let mut state = app_state();
+        let _ = state
+            .plugin_ui
+            .force_active_run_for_test(plugin_selection());
+
+        let _ = state.close_now();
+
+        assert!(state.plugin_ui.active_run_cancel_requested_for_test());
+        assert!(state.closing);
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn plugin_run_rejects_layout_changes_and_success_abandons_pending_layout() {
+        let mut state = app_state();
+        let original_mode = state.layout_mode;
+        let run_id = state
+            .plugin_ui
+            .force_active_run_for_test(plugin_selection());
+
+        let _ = update(&mut state, Message::SetLayout(LayoutMode::Circular));
+        assert_eq!(state.layout_mode, original_mode);
+        assert!(state.pending_layout.is_none());
+        assert!(state
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text.contains("插件解析正在运行")));
+
+        let _ = update(&mut state, Message::RearrangeSolution);
+        assert_eq!(state.layout_mode, original_mode);
+        assert!(state.pending_layout.is_none());
+        assert!(state
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text.contains("插件解析正在运行")));
+
+        state.layout_force_async = true;
+        let _ = state.set_layout(LayoutMode::Hierarchical);
+        assert!(state.pending_layout.is_some());
+        let _ =
+            state.handle_plugin_run_finished(run_id, Ok(plugin_success(load_sample().unwrap())));
+        assert!(state.pending_layout.is_none());
+        assert_eq!(state.scene_origin, Some(SceneOrigin::Plugin));
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn plugin_run_start_is_rejected_while_layout_is_pending() {
+        let mut state = app_state();
+        state.layout_force_async = true;
+        let _ = state.set_layout(LayoutMode::Hierarchical);
+        assert!(state.pending_layout.is_some());
+
+        let _ = update(&mut state, Message::StartPluginRun);
+
+        assert!(state.pending_layout.is_some());
+        assert!(!state.plugin_ui.run_in_progress());
+        assert!(state
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text.contains("正在重排布局")));
+        state.abandon_pending_layout();
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn failed_or_cancelled_plugin_run_preserves_current_scene() {
+        for cancelled in [false, true] {
+            let temp = PluginTestDir::new("failure");
+            let mut state = app_state();
+            state
+                .plugin_ui
+                .set_registry_root_for_test(temp.registry_root());
+            let _ = update(&mut state, Message::OpenPluginCenter);
+            let scene_before = state.scene.clone().expect("current scene");
+            let origin_before = state.scene_origin;
+            let run_id = state
+                .plugin_ui
+                .force_active_run_for_test(plugin_selection());
+
+            let _ = state.handle_plugin_run_finished(run_id, Err(plugin_failure(cancelled)));
+
+            assert!(Arc::ptr_eq(
+                state.scene.as_ref().expect("scene remains"),
+                &scene_before
+            ));
+            assert_eq!(state.scene_origin, origin_before);
+            assert!(!state.modified);
+            assert!(state.pending_replacement.is_none());
+            assert!(state.plugin_ui.is_open());
+            let notice = state.notice.as_ref().expect("plugin failure notice");
+            assert!(notice.text.contains("当前网络保持不变"));
+            assert_eq!(
+                notice.tone,
+                if cancelled {
+                    NoticeTone::Neutral
+                } else {
+                    NoticeTone::Danger
+                }
+            );
+            state.tile_pool.cancel_all();
+        }
+    }
+
+    #[test]
+    fn modified_network_plugin_result_waits_and_cancel_discard_or_save_continue() {
+        let temp = PluginTestDir::new("pending");
+        let mut state = app_state();
+        state
+            .plugin_ui
+            .set_registry_root_for_test(temp.registry_root());
+        state.modified = true;
+        let original = state.scene.clone().expect("current scene");
+        let run_id = state
+            .plugin_ui
+            .force_active_run_for_test(plugin_selection());
+        let _ =
+            state.handle_plugin_run_finished(run_id, Ok(plugin_success(load_sample().unwrap())));
+
+        assert_eq!(
+            state
+                .pending_replacement
+                .as_ref()
+                .map(|pending| &pending.destination),
+            Some(&PendingDestination::Plugin)
+        );
+        assert!(state.pending_plugin_result.is_some());
+        assert!(Arc::ptr_eq(
+            state.scene.as_ref().expect("current scene"),
+            &original
+        ));
+
+        state.cancel_pending_replacement();
+        assert!(state.pending_replacement.is_none());
+        assert!(state.pending_plugin_result.is_none());
+        assert!(state.modified);
+        assert!(Arc::ptr_eq(
+            state.scene.as_ref().expect("current scene"),
+            &original
+        ));
+
+        let run_id = state
+            .plugin_ui
+            .force_active_run_for_test(plugin_selection());
+        let _ =
+            state.handle_plugin_run_finished(run_id, Ok(plugin_success(load_sample().unwrap())));
+        let _ = state.discard_changes_and_continue();
+        assert!(state.pending_replacement.is_none());
+        assert!(!state.modified);
+        assert_eq!(state.scene_origin, Some(SceneOrigin::Plugin));
+        assert_eq!(
+            state.scene.as_ref().unwrap().snapshot().network_id,
+            "campus-north"
+        );
+        assert!(state.plugin_parse_info.is_some());
+        state.tile_pool.cancel_all();
+
+        let mut state = app_state();
+        state
+            .plugin_ui
+            .set_registry_root_for_test(temp.registry_root());
+        state.modified = true;
+        let run_id = state
+            .plugin_ui
+            .force_active_run_for_test(plugin_selection());
+        let _ =
+            state.handle_plugin_run_finished(run_id, Ok(plugin_success(load_sample().unwrap())));
+        let positions = state
+            .scene
+            .as_ref()
+            .expect("current scene")
+            .positions()
+            .to_vec();
+        let _ = state.begin_save_layout_to(
+            PathBuf::from("unsaved-layout.topo.json"),
+            state.scene.clone().expect("current scene"),
+            true,
+        );
+        let identity = state.save_in_flight.expect("pending save");
+        let _ = state.handle_layout_saved(
+            PathBuf::from("unsaved-layout.topo.json"),
+            Ok(()),
+            identity,
+            state.edit_version,
+            positions,
+            true,
+        );
+
+        assert!(state.pending_replacement.is_none());
+        assert!(!state.modified);
+        assert_eq!(state.scene_origin, Some(SceneOrigin::Plugin));
+        assert_eq!(
+            state.scene.as_ref().unwrap().snapshot().network_id,
+            "campus-north"
+        );
+        state.tile_pool.cancel_all();
     }
 }

@@ -30,6 +30,7 @@ serde_json.workspace = true
 sha2.workspace = true
 topo-core = { path = "../../crates/topo-core" }
 topo-layout = { path = "../../crates/topo-layout" }
+topo-plugin = { path = "../../crates/topo-plugin" }
 topo-render = { path = "../../crates/topo-render" }
 
 [dev-dependencies]

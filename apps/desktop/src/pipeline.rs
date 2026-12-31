@@ -29,17 +29,6 @@ const HUB_SPOKE_DISPLAY_PATH: &str = "fixtures/sample/hub-spoke.topo.json";
 const MESH_DISPLAY_PATH: &str = "fixtures/sample/mesh.topo.json";
 const CHAIN_DISPLAY_PATH: &str = "fixtures/sample/chain.topo.json";
 const MIXED_DISPLAY_PATH: &str = "fixtures/sample/mixed.topo.json";
-const DEMO_BYTES: &[u8] = include_bytes!("../../../fixtures/sample/operations.topo.json");
-const BRANCH_HA_BYTES: &[u8] = include_bytes!("../../../fixtures/sample/branch-ha.topo.json");
-const EVPN_FABRIC_BYTES: &[u8] = include_bytes!("../../../fixtures/sample/evpn-fabric.topo.json");
-const PROVIDER_WAN_BYTES: &[u8] = include_bytes!("../../../fixtures/sample/provider-wan.topo.json");
-const SAMPLE_BYTES: &[u8] = include_bytes!("../../../fixtures/sample/campus.topo.json");
-const SPINE_LEAF_BYTES: &[u8] = include_bytes!("../../../fixtures/sample/spine-leaf.topo.json");
-const RING_BYTES: &[u8] = include_bytes!("../../../fixtures/sample/ring.topo.json");
-const HUB_SPOKE_BYTES: &[u8] = include_bytes!("../../../fixtures/sample/hub-spoke.topo.json");
-const MESH_BYTES: &[u8] = include_bytes!("../../../fixtures/sample/mesh.topo.json");
-const CHAIN_BYTES: &[u8] = include_bytes!("../../../fixtures/sample/chain.topo.json");
-const MIXED_BYTES: &[u8] = include_bytes!("../../../fixtures/sample/mixed.topo.json");
 const FILE_READ_CHUNK_BYTES: usize = 64 * 1024;
 const HASH_CHUNK_BYTES: usize = 256 * 1024;
 const TEMP_FILE_ATTEMPTS: usize = 128;
@@ -96,22 +85,65 @@ impl BuiltinNetwork {
         }
     }
 
-    const fn source(self) -> (&'static str, &'static [u8]) {
+    const fn display_path(self) -> &'static str {
         match self {
-            Self::Campus => (DEMO_DISPLAY_PATH, DEMO_BYTES),
-            Self::BranchHa => (BRANCH_HA_DISPLAY_PATH, BRANCH_HA_BYTES),
-            Self::EvpnFabric => (EVPN_FABRIC_DISPLAY_PATH, EVPN_FABRIC_BYTES),
-            Self::ProviderWan => (PROVIDER_WAN_DISPLAY_PATH, PROVIDER_WAN_BYTES),
-            Self::SpineLeaf => (SPINE_LEAF_DISPLAY_PATH, SPINE_LEAF_BYTES),
-            Self::Ring => (RING_DISPLAY_PATH, RING_BYTES),
-            Self::HubSpoke => (HUB_SPOKE_DISPLAY_PATH, HUB_SPOKE_BYTES),
-            Self::Mesh => (MESH_DISPLAY_PATH, MESH_BYTES),
-            Self::Chain => (CHAIN_DISPLAY_PATH, CHAIN_BYTES),
-            Self::Mixed => (MIXED_DISPLAY_PATH, MIXED_BYTES),
-            Self::Sample => (SAMPLE_DISPLAY_PATH, SAMPLE_BYTES),
+            Self::Campus => DEMO_DISPLAY_PATH,
+            Self::BranchHa => BRANCH_HA_DISPLAY_PATH,
+            Self::EvpnFabric => EVPN_FABRIC_DISPLAY_PATH,
+            Self::ProviderWan => PROVIDER_WAN_DISPLAY_PATH,
+            Self::SpineLeaf => SPINE_LEAF_DISPLAY_PATH,
+            Self::Ring => RING_DISPLAY_PATH,
+            Self::HubSpoke => HUB_SPOKE_DISPLAY_PATH,
+            Self::Mesh => MESH_DISPLAY_PATH,
+            Self::Chain => CHAIN_DISPLAY_PATH,
+            Self::Mixed => MIXED_DISPLAY_PATH,
+            Self::Sample => SAMPLE_DISPLAY_PATH,
         }
     }
+
+    fn repository_path(self) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(self.display_path())
+    }
 }
+
+#[cfg(test)]
+mod fixture_bytes {
+    use std::fs;
+    use std::sync::LazyLock;
+
+    use super::BuiltinNetwork;
+
+    fn load(entry: BuiltinNetwork) -> Vec<u8> {
+        let path = entry.repository_path();
+        fs::read(&path).unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()))
+    }
+
+    static DEMO_DATA: LazyLock<Vec<u8>> = LazyLock::new(|| load(BuiltinNetwork::Campus));
+    static SPINE_LEAF_DATA: LazyLock<Vec<u8>> = LazyLock::new(|| load(BuiltinNetwork::SpineLeaf));
+    static RING_DATA: LazyLock<Vec<u8>> = LazyLock::new(|| load(BuiltinNetwork::Ring));
+    static HUB_SPOKE_DATA: LazyLock<Vec<u8>> = LazyLock::new(|| load(BuiltinNetwork::HubSpoke));
+    static MESH_DATA: LazyLock<Vec<u8>> = LazyLock::new(|| load(BuiltinNetwork::Mesh));
+    static CHAIN_DATA: LazyLock<Vec<u8>> = LazyLock::new(|| load(BuiltinNetwork::Chain));
+    static MIXED_DATA: LazyLock<Vec<u8>> = LazyLock::new(|| load(BuiltinNetwork::Mixed));
+    static SAMPLE_DATA: LazyLock<Vec<u8>> = LazyLock::new(|| load(BuiltinNetwork::Sample));
+
+    pub(super) const DEMO_BYTES: &LazyLock<Vec<u8>> = &DEMO_DATA;
+    pub(super) const SPINE_LEAF_BYTES: &LazyLock<Vec<u8>> = &SPINE_LEAF_DATA;
+    pub(super) const RING_BYTES: &LazyLock<Vec<u8>> = &RING_DATA;
+    pub(super) const HUB_SPOKE_BYTES: &LazyLock<Vec<u8>> = &HUB_SPOKE_DATA;
+    pub(super) const MESH_BYTES: &LazyLock<Vec<u8>> = &MESH_DATA;
+    pub(super) const CHAIN_BYTES: &LazyLock<Vec<u8>> = &CHAIN_DATA;
+    pub(super) const MIXED_BYTES: &LazyLock<Vec<u8>> = &MIXED_DATA;
+    pub(super) const SAMPLE_BYTES: &LazyLock<Vec<u8>> = &SAMPLE_DATA;
+}
+
+#[cfg(test)]
+use fixture_bytes::{
+    CHAIN_BYTES, DEMO_BYTES, HUB_SPOKE_BYTES, MESH_BYTES, MIXED_BYTES, RING_BYTES, SAMPLE_BYTES,
+    SPINE_LEAF_BYTES,
+};
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct LoadPhases {
@@ -212,6 +244,27 @@ pub fn load_pipeline(path: &Path) -> Result<LoadedScene, LoadFailure> {
     load_pipeline_cancellable(path, &cancel)
 }
 
+pub fn load_pipeline_bytes(path: &Path, bytes: &[u8]) -> Result<LoadedScene, LoadFailure> {
+    let cancel = || false;
+    load_pipeline_bytes_cancellable(path, bytes, &cancel)
+}
+
+pub fn load_pipeline_bytes_cancellable(
+    path: &Path,
+    bytes: &[u8],
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Result<LoadedScene, LoadFailure> {
+    let limits = Limits::default();
+    if bytes.len() > limits.max_bytes {
+        return Err(input_limit_failure(
+            bytes.len(),
+            limits.max_bytes,
+            "bytes-input",
+        ));
+    }
+    finish_load(path.to_path_buf(), bytes, cancel, 0.0)
+}
+
 pub fn load_pipeline_cancellable(
     path: &Path,
     cancel: &(dyn Fn() -> bool + Sync),
@@ -280,9 +333,12 @@ pub fn load_sample() -> Result<LoadedScene, LoadFailure> {
 }
 
 pub fn load_builtin(entry: BuiltinNetwork) -> Result<LoadedScene, LoadFailure> {
+    let display_path = entry.display_path();
+    let source_path = entry.repository_path();
     let cancel = || false;
-    let (path, bytes) = entry.source();
-    finish_load(PathBuf::from(path), bytes, &cancel, 0.0)
+    let mut loaded = load_pipeline_cancellable(&source_path, &cancel)?;
+    loaded.path = PathBuf::from(display_path);
+    Ok(loaded)
 }
 
 pub fn solution_positions(
@@ -789,8 +845,7 @@ mod tests {
         load_pipeline_cancellable, load_sample, map_layout_error, map_render_error,
         parent_directory, persist_atomic_with_directory_sync, save_layout_copy,
         sha256_hex_cancellable, LoadFailure, CANCEL_STAGE_FILE_OPEN, CANCEL_STAGE_FILE_READ,
-        CANCEL_STAGE_HASH, CANCEL_STAGE_LAYOUT, CANCEL_STAGE_SCENE_BUILD, DEMO_BYTES,
-        HASH_CHUNK_BYTES,
+        CANCEL_STAGE_HASH, CANCEL_STAGE_LAYOUT, CANCEL_STAGE_SCENE_BUILD, HASH_CHUNK_BYTES,
     };
     use std::collections::HashSet;
     use std::fs::{self, File};
@@ -872,7 +927,9 @@ mod tests {
             loaded.path,
             PathBuf::from("fixtures/sample/operations.topo.json")
         );
-        assert_eq!(loaded.fixture_sha256, super::sha256_hex(DEMO_BYTES));
+        let fixture_bytes =
+            fs::read(workspace_root().join("fixtures/sample/operations.topo.json")).unwrap();
+        assert_eq!(loaded.fixture_sha256, super::sha256_hex(&fixture_bytes));
 
         let snapshot = &loaded.package.snapshot;
         assert_eq!(snapshot.schema_version, "1.0");
@@ -1056,7 +1113,7 @@ mod tests {
     }
 
     #[test]
-    fn embedded_sample_uses_embedded_pipeline() {
+    fn sample_helper_loads_repository_fixture() {
         let loaded = load_sample().unwrap();
         assert_eq!(
             loaded.path,

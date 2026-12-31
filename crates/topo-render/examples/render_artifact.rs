@@ -99,8 +99,10 @@ fn composite_overlay(
     let mut rgb = Vec::with_capacity(pixel_count * 3);
     for (backdrop, foreground) in background
         .rgba
-        .chunks_exact(4)
-        .zip(overlay.rgba.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(overlay.rgba.as_chunks::<4>().0.iter())
     {
         let alpha = u32::from(foreground[3]);
         let inverse = 255 - alpha;

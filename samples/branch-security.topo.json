@@ -286,20 +286,6 @@
   ],
   "ports": [
     {
-      "id": "n01:wan1",
-      "node_id": "n01",
-      "name": "10GE0/0/1",
-      "status": "up",
-      "extensions": {
-        "cn.easytopo.datacom": {
-          "kind": "ethernet",
-          "mode": "routed",
-          "speed_mbps": 10000,
-          "description": "主用互联网出口（外部未建模）"
-        }
-      }
-    },
-    {
       "id": "n01:ge1",
       "node_id": "n01",
       "name": "GE0/0/1",
@@ -323,20 +309,6 @@
           "mode": "routed",
           "speed_mbps": 1000,
           "description": "备用出口交叉路由，已劣化"
-        }
-      }
-    },
-    {
-      "id": "n02:wan1",
-      "node_id": "n02",
-      "name": "10GE0/0/1",
-      "status": "up",
-      "extensions": {
-        "cn.easytopo.datacom": {
-          "kind": "ethernet",
-          "mode": "routed",
-          "speed_mbps": 10000,
-          "description": "备用互联网出口（外部未建模）"
         }
       }
     },

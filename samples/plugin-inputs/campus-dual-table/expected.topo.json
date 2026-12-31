@@ -1,0 +1,47 @@
+{
+  "schema_version": "1.0",
+  "network_id": "campus-north",
+  "name": "campus-north",
+  "groups": [],
+  "nodes": [
+    {
+      "id": "ag-01",
+      "name": "AG-01",
+      "tier": "aggregation",
+      "status": "unknown",
+      "layers": ["physical"]
+    },
+    {
+      "id": "pe-01",
+      "name": "PE-01",
+      "tier": "core",
+      "status": "unknown",
+      "layers": ["physical"]
+    }
+  ],
+  "ports": [
+    {
+      "id": "ag-01:p2",
+      "node_id": "ag-01",
+      "name": "GE0/0/2",
+      "status": "down"
+    },
+    {
+      "id": "pe-01:p2",
+      "node_id": "pe-01",
+      "name": "GE0/0/2",
+      "status": "down"
+    }
+  ],
+  "links": [
+    {
+      "id": "phy-2",
+      "name": "phy-2",
+      "layer": "physical",
+      "source_port": "pe-01:p2",
+      "target_port": "ag-01:p2",
+      "direction": "both",
+      "status": "down"
+    }
+  ]
+}

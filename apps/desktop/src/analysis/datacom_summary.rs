@@ -2,9 +2,9 @@ use std::collections::HashMap;
 
 use topo_core::{
     datacom::{
-        compare_roles, device_category, device_type_label, domain_label, plane_label,
-        redundancy_mode_label, role_label, solution_label, topology_label, Datacom, DeviceCategory,
-        LevelSource,
+        compare_roles, device_category, device_type_label, domain_label, link_kind_label,
+        plane_label, protection_label, protocol_label, redundancy_mode_label, role_label,
+        solution_label, topology_label, Datacom, DeviceCategory, LevelSource,
     },
     LayerMask, LinkIndex, NodeIndex, PortIndex,
 };
@@ -59,6 +59,14 @@ impl DatacomPlaneBucket {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DatacomLinkTermBucket {
+    pub key: String,
+    pub label: String,
+    pub count: usize,
+    pub links: Vec<LinkIndex>,
+}
+
 /// Cached, read-only view of declared `cn.easytopo.datacom` facts.
 ///
 /// `solution`, `topology`, and `domain` are declarations only. The graph-based
@@ -80,6 +88,9 @@ pub struct DatacomSummary {
     pub unplaced_nodes: Vec<NodeIndex>,
     pub redundancy_groups: Vec<DatacomRedundancyBucket>,
     pub planes: Vec<DatacomPlaneBucket>,
+    pub protocols: Vec<DatacomLinkTermBucket>,
+    pub link_kinds: Vec<DatacomLinkTermBucket>,
+    pub protections: Vec<DatacomLinkTermBucket>,
     pub issue_count: usize,
 }
 
@@ -104,6 +115,21 @@ impl DatacomSummary {
     #[must_use]
     pub fn unspecified_plane(&self) -> Option<&DatacomPlaneBucket> {
         self.planes.iter().find(|bucket| bucket.plane.is_none())
+    }
+
+    #[must_use]
+    pub fn protocol(&self, code: &str) -> Option<&DatacomLinkTermBucket> {
+        self.protocols.iter().find(|bucket| bucket.key == code)
+    }
+
+    #[must_use]
+    pub fn link_kind(&self, code: &str) -> Option<&DatacomLinkTermBucket> {
+        self.link_kinds.iter().find(|bucket| bucket.key == code)
+    }
+
+    #[must_use]
+    pub fn protection(&self, code: &str) -> Option<&DatacomLinkTermBucket> {
+        self.protections.iter().find(|bucket| bucket.key == code)
     }
 
     #[must_use]
@@ -157,6 +183,9 @@ pub(crate) fn build_datacom_summary(scene: &Scene) -> DatacomSummary {
     let mut roles = HashMap::<String, Vec<NodeIndex>>::new();
     let mut domains = HashMap::<String, Vec<NodeIndex>>::new();
     let mut levels = HashMap::<LevelKey, Vec<NodeIndex>>::new();
+    let mut protocols = HashMap::<String, Vec<LinkIndex>>::new();
+    let mut link_kinds = HashMap::<String, Vec<LinkIndex>>::new();
+    let mut protections = HashMap::<String, Vec<LinkIndex>>::new();
 
     for (position, node) in snapshot.nodes.iter().enumerate() {
         let node_index = position as NodeIndex;
@@ -185,6 +214,22 @@ pub(crate) fn build_datacom_summary(scene: &Scene) -> DatacomSummary {
         levels.entry(key).or_default().push(node_index);
     }
 
+    for link_position in 0..snapshot.links.len() {
+        let link_index = link_position as LinkIndex;
+        let Some(facts) = datacom.link(link_index) else {
+            continue;
+        };
+        if let Some(protocol) = facts.protocol.as_ref() {
+            push_link(&mut protocols, protocol.clone(), link_index);
+        }
+        if let Some(kind) = facts.kind.as_ref() {
+            push_link(&mut link_kinds, kind.clone(), link_index);
+        }
+        if let Some(protection) = facts.protection.as_ref() {
+            push_link(&mut protections, protection.clone(), link_index);
+        }
+    }
+
     summary.device_types = node_buckets(device_types, device_type_label, |left, right| {
         device_category_rank(device_category(left))
             .cmp(&device_category_rank(device_category(right)))
@@ -195,6 +240,9 @@ pub(crate) fn build_datacom_summary(scene: &Scene) -> DatacomSummary {
     summary.levels = level_buckets(levels);
     summary.redundancy_groups = redundancy_buckets(datacom);
     summary.planes = plane_buckets(scene);
+    summary.protocols = link_term_buckets(protocols, protocol_label, compare_protocols);
+    summary.link_kinds = link_term_buckets(link_kinds, link_kind_label, compare_link_kinds);
+    summary.protections = link_term_buckets(protections, protection_label, compare_protections);
     summary
 }
 
@@ -202,6 +250,13 @@ fn push_node(map: &mut HashMap<String, Vec<NodeIndex>>, key: String, node: NodeI
     let nodes = map.entry(key).or_default();
     if nodes.last().copied() != Some(node) {
         nodes.push(node);
+    }
+}
+
+fn push_link(map: &mut HashMap<String, Vec<LinkIndex>>, key: String, link: LinkIndex) {
+    let links = map.entry(key).or_default();
+    if links.last().copied() != Some(link) {
+        links.push(link);
     }
 }
 
@@ -242,6 +297,28 @@ fn level_buckets(map: HashMap<LevelKey, Vec<NodeIndex>>) -> Vec<DatacomLevelBuck
             source: key.source,
             count: nodes.len(),
             nodes,
+        })
+        .collect()
+}
+
+fn link_term_buckets(
+    map: HashMap<String, Vec<LinkIndex>>,
+    label: impl Fn(&str) -> String,
+    mut compare: impl FnMut(&str, &str) -> std::cmp::Ordering,
+) -> Vec<DatacomLinkTermBucket> {
+    let mut entries = map.into_iter().collect::<Vec<_>>();
+    entries.sort_by(|(left, _), (right, _)| compare(left, right));
+    entries
+        .into_iter()
+        .map(|(key, mut links)| {
+            links.sort_unstable();
+            links.dedup();
+            DatacomLinkTermBucket {
+                label: label(&key),
+                count: links.len(),
+                key,
+                links,
+            }
         })
         .collect()
 }
@@ -336,9 +413,95 @@ fn plane_rank(plane: &str) -> u8 {
     match plane {
         "underlay" => 0,
         "overlay" => 1,
-        "control" => 2,
-        "management" => 3,
-        _ => 4,
+        "data" => 2,
+        "control" => 3,
+        "management" => 4,
+        _ => 5,
+    }
+}
+
+fn compare_protocols(left: &str, right: &str) -> std::cmp::Ordering {
+    protocol_rank(left)
+        .unwrap_or(u8::MAX)
+        .cmp(&protocol_rank(right).unwrap_or(u8::MAX))
+        .then_with(|| left.cmp(right))
+}
+
+fn protocol_rank(protocol: &str) -> Option<u8> {
+    match protocol {
+        "ospf" => Some(0),
+        "isis" => Some(1),
+        "bgp" => Some(2),
+        "evpn" => Some(3),
+        "vxlan" => Some(4),
+        "mpls" => Some(5),
+        "ldp" => Some(6),
+        "rsvp_te" => Some(7),
+        "vrrp" => Some(8),
+        "hsrp" => Some(9),
+        "hrp" => Some(10),
+        "mlag" => Some(11),
+        "lacp" => Some(12),
+        "bfd" => Some(13),
+        "ipsec" => Some(14),
+        "capwap" => Some(15),
+        "stp" => Some(16),
+        "rstp" => Some(17),
+        "mstp" => Some(18),
+        "vlan" => Some(19),
+        "dhcp" => Some(20),
+        "arp" => Some(21),
+        "gre" => Some(22),
+        _ => None,
+    }
+}
+
+fn compare_link_kinds(left: &str, right: &str) -> std::cmp::Ordering {
+    link_kind_rank(left)
+        .cmp(&link_kind_rank(right))
+        .then_with(|| left.cmp(right))
+}
+
+fn link_kind_rank(kind: &str) -> u8 {
+    match kind {
+        "mpls_lsp" => 5,
+        "peer_link" => 32,
+        "keepalive" => 33,
+        "heartbeat" => 34,
+        "stack" => 35,
+        "member" => 36,
+        "lag" => 37,
+        "trunk" => 38,
+        "access" => 39,
+        "uplink" => 40,
+        "downlink" => 41,
+        "interconnect" => 42,
+        "routed" => 43,
+        "vpn" => 44,
+        "tunnel" => 45,
+        "wireless" => 46,
+        "primary" => 47,
+        "backup" => 48,
+        "ecmp" => 49,
+        _ => protocol_rank(kind).unwrap_or(u8::MAX),
+    }
+}
+
+fn compare_protections(left: &str, right: &str) -> std::cmp::Ordering {
+    protection_rank(left)
+        .cmp(&protection_rank(right))
+        .then_with(|| left.cmp(right))
+}
+
+fn protection_rank(protection: &str) -> u8 {
+    match protection {
+        "primary" => 0,
+        "backup" => 1,
+        "active_standby" => 2,
+        "active_active" => 3,
+        "ecmp" => 4,
+        "none" => 5,
+        _ => u8::MAX,
     }
 }
 

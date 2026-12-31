@@ -210,7 +210,7 @@ P0 每个工程只有一个默认视图，使用稳定的视图键为 P1 预留�
 
 ### 3.2 Wasm ABI
 
-宿主启动一次性受限子进程，使用 Wasmtime Core Wasm、wasm32、小端、单个模块自有的非共享线性内存。禁用 WASI、线程、memory64、多内存、start 节和未列出的导入。模块只能导出 `memory` 和 `parse`，入口只调用一次。下列完整 WAT 负路径探针声明全部许可导入，真实插件可按需引用子集。探针可验证模块编译、七项宿主签名的链接、实例化及返回码处理。入口返回 1 表示输入不匹配，预期无输出、无工程变动。成功解析与分块读写另由 A03 验证。
+宿主启动一次性受限子进程，使用 wasmi 0.46 执行 Core Wasm（ABI 与具体引擎解耦，后续可替换为 Wasmtime）、wasm32、小端、单个模块自有的非共享线性内存。禁用 WASI、线程、memory64、多内存、start 节和未列出的导入。模块只能导出 `memory` 和 `parse`，入口只调用一次。下列完整 WAT 负路径探针声明全部许可导入，真实插件可按需引用子集。探针可验证模块编译、七项宿主签名的链接、实例化及返回码处理。入口返回 1 表示输入不匹配，预期无输出、无工程变动。成功解析与分块读写另由 A03 验证。
 
 ```wat
 (module
@@ -256,7 +256,7 @@ P0 每个工程只有一个默认视图，使用稳定的视图键为 P1 预留�
 | 运行 | 线性内存 256 MiB，一个表至多 16,384 项且最多一个表，初始 fuel 50 亿，子进程预算 1 GiB，启动到退出墙钟 120 秒 |
 | 宿主与 IPC | 累计 read_at 至多 4 GiB，合计调用至多 1,000,000 次，诊断至多 1,000 条，输出 256 MiB，队列最多 8 个 1 MiB 数据块 |
 
-资源预算为首轮拟定值，需按原型记录误杀率。宿主限额与 Wasmtime Store 限额并行生效，外部监护进程监督超时和内存。用户取消立即撤销提交资格，通知子进程，超过 500 ms 未退出则终止。分块读取设独立超时并可关闭管道唤醒，避免将中断完全交给 fuel 或 epoch。所有失败均丢弃暂存，工程和上一次成功快照保持可用。
+资源预算为首轮拟定值，需按原型记录误杀率。宿主限额与 wasmi StoreLimits 并行生效，外部监护进程监督墙钟超时；子进程 1 GiB 预算需由发布封装按平台强制并记录实测峰值。用户取消立即撤销提交资格，写入取消信号，超过 500 ms 未退出则终止子进程。分块读取和宿主调用由父进程墙钟期限监护，超时后终止整个子进程，避免将中断完全交给 fuel。所有失败均丢弃暂存，工程和上一次成功快照保持可用。
 
 ### 3.4 插件作者实现示例
 
@@ -300,7 +300,7 @@ phy-2,pe-01,p2,ag-01,p2,PHY,D
 | `crates/topo-render` | `prepare(snapshot, view, viewport) -> SceneDelta`，更新保留式场景、可见集与拾取索引。`rasterize(scene, tile_key, cancel) -> TilePixels`，用 tiny-skia 生成 CPU 图块 |
 | `crates/topo-store` | `load(path)`、`save(project, expected_revision)`、`save_as(project, target)`、恢复副本与迁移 |
 | `crates/topo-plugin` | 清单、条目、IPC 与 `run(job, input, limits, cancel) -> Result<StagedJson, Diagnostics>` |
-| `apps/plugin-runner` | 一次一插件进程，载入 Wasmtime 模块并执行第 3 节 ABI |
+| `apps/plugin-runner` | 一次一插件进程，载入 Core Wasm 模块（当前为 wasmi）并执行第 3 节 ABI |
 
 表中为接口语义，具体 Rust 签名在实现时确定。核心层不依赖 UI、数据库或插件运行时。快照不可变，画布由相应快照和视图投影产生。端口、方向、原始链路 ID 不能因画面聚合而丢失。
 

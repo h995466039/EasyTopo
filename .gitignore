@@ -1,4 +1,5 @@
 /target/
+plugins/examples/*/target/
 *.swp
 *.tmp
 .DS_Store

@@ -1,0 +1,7 @@
+[inventory]
+network,device_id,display,role,port_key,if_name,state
+campus-north,pe-01,PE-01,C,p2,GE0/0/2,D
+campus-north,ag-01,AG-01,A,p2,GE0/0/2,D
+[circuits]
+circuit_id,left_device,left_key,right_device,right_key,type,state
+phy-2,pe-01,p2,ag-01,p2,PHY,D

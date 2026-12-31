@@ -1,0 +1,63 @@
+{
+  "schema_version": "1.0",
+  "network_id": "sd-wan-hub-spoke",
+  "name": "栖鸥 SD-WAN 双中心分支网",
+  "nodes": [
+    {"id":"h1","name":"总部 Hub-01","tier":"core","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"router","role":"hub","roles":["gateway"],"domain":"wan","site":"总部 A"}}},
+    {"id":"h2","name":"总部 Hub-02","tier":"core","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"router","role":"hub","roles":["gateway"],"domain":"wan","site":"总部 B"}}},
+    {"id":"s1","name":"分支 AR-01","tier":"access","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"ar","role":"spoke","roles":["branch","cpe"],"domain":"wan","site":"分支 01"}}},
+    {"id":"s2","name":"分支 AR-02","tier":"access","status":"degraded","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"ar","role":"spoke","roles":["branch","cpe"],"domain":"wan","site":"分支 02"}}},
+    {"id":"s3","name":"分支 AR-03","tier":"access","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"ar","role":"spoke","roles":["branch","cpe"],"domain":"wan","site":"分支 03"}}},
+    {"id":"s4","name":"分支 AR-04","tier":"access","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"ar","role":"spoke","roles":["branch","cpe"],"domain":"wan","site":"分支 04"}}},
+    {"id":"cloud1","name":"云服务出口","tier":"core","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"cloud","role":"gateway","domain":"wan","site":"公有云"}}}
+  ],
+  "ports": [
+    {"id":"h1:h2","node_id":"h1","name":"100GE0/0/1","status":"up"},
+    {"id":"h1:s1","node_id":"h1","name":"GE0/0/1","status":"up"},
+    {"id":"h1:s2","node_id":"h1","name":"GE0/0/2","status":"up"},
+    {"id":"h1:s3","node_id":"h1","name":"GE0/0/3","status":"up"},
+    {"id":"h1:s4","node_id":"h1","name":"GE0/0/4","status":"up"},
+    {"id":"h1:cloud","node_id":"h1","name":"10GE0/0/1","status":"up"},
+    {"id":"h1:t1","node_id":"h1","name":"Tunnel1","status":"up"},
+    {"id":"h1:t2","node_id":"h1","name":"Tunnel2","status":"up"},
+    {"id":"h1:t3","node_id":"h1","name":"Tunnel3","status":"up"},
+    {"id":"h1:t4","node_id":"h1","name":"Tunnel4","status":"up"},
+    {"id":"h2:h1","node_id":"h2","name":"100GE0/0/1","status":"up"},
+    {"id":"h2:s1","node_id":"h2","name":"GE0/0/1","status":"up"},
+    {"id":"h2:s2","node_id":"h2","name":"GE0/0/2","status":"degraded"},
+    {"id":"h2:s3","node_id":"h2","name":"GE0/0/3","status":"up"},
+    {"id":"h2:s4","node_id":"h2","name":"GE0/0/4","status":"up"},
+    {"id":"s1:h1","node_id":"s1","name":"GE0/0/1","status":"up"},
+    {"id":"s1:h2","node_id":"s1","name":"GE0/0/2","status":"up"},
+    {"id":"s1:tun","node_id":"s1","name":"Tunnel1","status":"up"},
+    {"id":"s2:h1","node_id":"s2","name":"GE0/0/1","status":"up"},
+    {"id":"s2:h2","node_id":"s2","name":"GE0/0/2","status":"degraded"},
+    {"id":"s2:tun","node_id":"s2","name":"Tunnel1","status":"degraded"},
+    {"id":"s3:h1","node_id":"s3","name":"GE0/0/1","status":"up"},
+    {"id":"s3:h2","node_id":"s3","name":"GE0/0/2","status":"up"},
+    {"id":"s3:tun","node_id":"s3","name":"Tunnel1","status":"up"},
+    {"id":"s4:h1","node_id":"s4","name":"GE0/0/1","status":"up"},
+    {"id":"s4:h2","node_id":"s4","name":"GE0/0/2","status":"up"},
+    {"id":"s4:tun","node_id":"s4","name":"Tunnel1","status":"up"},
+    {"id":"cloud1:h1","node_id":"cloud1","name":"eth0","status":"up"}
+  ],
+  "links": [
+    {"id":"phy-h1-h2","name":"双中心互联","layer":"physical","source_port":"h1:h2","target_port":"h2:h1","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"interconnect","plane":"underlay","protocol":"ospf","protection":"ecmp","bandwidth_mbps":100000}}},
+    {"id":"phy-h1-s1","name":"总部 A 至分支 01","layer":"physical","source_port":"h1:s1","target_port":"s1:h1","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"routed","plane":"underlay","protection":"primary","bandwidth_mbps":1000}}},
+    {"id":"phy-h1-s2","name":"总部 A 至分支 02","layer":"physical","source_port":"h1:s2","target_port":"s2:h1","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"routed","plane":"underlay","protection":"primary","bandwidth_mbps":1000}}},
+    {"id":"phy-h1-s3","name":"总部 A 至分支 03","layer":"physical","source_port":"h1:s3","target_port":"s3:h1","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"routed","plane":"underlay","protection":"primary","bandwidth_mbps":1000}}},
+    {"id":"phy-h1-s4","name":"总部 A 至分支 04","layer":"physical","source_port":"h1:s4","target_port":"s4:h1","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"routed","plane":"underlay","protection":"primary","bandwidth_mbps":1000}}},
+    {"id":"phy-h2-s1","name":"总部 B 至分支 01","layer":"physical","source_port":"h2:s1","target_port":"s1:h2","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"routed","plane":"underlay","protection":"backup","bandwidth_mbps":1000}}},
+    {"id":"phy-h2-s2","name":"总部 B 至分支 02","layer":"physical","source_port":"h2:s2","target_port":"s2:h2","direction":"both","status":"degraded","extensions":{"cn.easytopo.datacom":{"kind":"routed","plane":"underlay","protection":"backup","bandwidth_mbps":1000}}},
+    {"id":"phy-h2-s3","name":"总部 B 至分支 03","layer":"physical","source_port":"h2:s3","target_port":"s3:h2","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"routed","plane":"underlay","protection":"backup","bandwidth_mbps":1000}}},
+    {"id":"phy-h2-s4","name":"总部 B 至分支 04","layer":"physical","source_port":"h2:s4","target_port":"s4:h2","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"routed","plane":"underlay","protection":"backup","bandwidth_mbps":1000}}},
+    {"id":"phy-h1-cloud","name":"总部至云出口","layer":"physical","source_port":"h1:cloud","target_port":"cloud1:h1","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"routed","plane":"underlay","protocol":"bgp","protection":"primary","bandwidth_mbps":10000}}},
+    {"id":"l3-ipsec-s1","name":"分支 01 IPsec 主隧道","layer":"l3","source_port":"s1:tun","target_port":"h1:t1","direction":"both","status":"up","supports":["phy-h1-s1"],"extensions":{"cn.easytopo.datacom":{"kind":"ipsec","plane":"overlay","protocol":"ipsec","protection":"primary","bandwidth_mbps":200,"vrf":"sdwan-overlay"}}},
+    {"id":"l3-ipsec-s2","name":"分支 02 IPsec 备隧道","layer":"l3","source_port":"s2:tun","target_port":"h1:t2","direction":"both","status":"degraded","supports":["phy-h1-s2"],"extensions":{"cn.easytopo.datacom":{"kind":"ipsec","plane":"overlay","protocol":"ipsec","protection":"backup","bandwidth_mbps":100,"vrf":"sdwan-overlay"}}},
+    {"id":"l3-ipsec-s3","name":"分支 03 IPsec 主隧道","layer":"l3","source_port":"s3:tun","target_port":"h1:t3","direction":"both","status":"up","supports":["phy-h1-s3"],"extensions":{"cn.easytopo.datacom":{"kind":"ipsec","plane":"overlay","protocol":"ipsec","protection":"primary","bandwidth_mbps":200,"vrf":"sdwan-overlay"}}},
+    {"id":"l3-ipsec-s4","name":"分支 04 IPsec 主隧道","layer":"l3","source_port":"s4:tun","target_port":"h1:t4","direction":"both","status":"up","supports":["phy-h1-s4"],"extensions":{"cn.easytopo.datacom":{"kind":"ipsec","plane":"overlay","protocol":"ipsec","protection":"primary","bandwidth_mbps":200,"vrf":"sdwan-overlay"}}}
+  ],
+  "extensions": {
+    "cn.easytopo.datacom": {"solution":"sd_wan","topology":"hub_spoke","domain":"wan"}
+  }
+}

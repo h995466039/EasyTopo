@@ -24,7 +24,7 @@ use crate::analysis::{
 use crate::canvas::{topology_canvas, Selection};
 use crate::icons::Icon;
 use crate::pipeline::BuiltinNetwork;
-use crate::samples::{SampleDefinition, SampleId, SAMPLE_CATALOG};
+use crate::samples::{SampleCategory, SampleDefinition, SampleId, SampleScale, SAMPLE_CATALOG};
 use crate::ui;
 
 mod compact;
@@ -34,6 +34,7 @@ mod incident;
 mod inspector;
 mod navigation;
 mod relations;
+mod sample_library;
 mod search;
 
 pub(super) const SEARCH_INPUT_ID: &str = "easy-topo-workbench-search";
@@ -72,8 +73,12 @@ const SEARCH_PREVIOUS_GLYPH: &str = "‹";
 const WELCOME_TITLE: &str = "打开信息包，快速理解拓扑与影响";
 const WELCOME_SUBTITLE: &str = "本机完成严格校验、语义布局与关系分析，信息包数据不会离开当前设备。";
 const WELCOME_PRIMARY_ACTION: &str = "打开信息包";
-const WELCOME_DROP_HINT: &str = "也可将 .topo.json 拖入窗口";
+const WELCOME_IMPORT_ACTION: &str = "导入采集包";
+const WELCOME_INSTALL_PLUGIN_ACTION: &str = "安装插件";
+const WELCOME_PLUGIN_MANAGER_ACTION: &str = "插件管理";
+const WELCOME_DROP_HINT: &str = "也可将 .topo.json、.etplugin、采集目录、.zip 或采集文件拖入窗口";
 const WELCOME_FOOTER: &str = "EasyTopo 信息包 v1.0 · 仅本机读取 · CPU 软件渲染 · 无需联网";
+const WELCOME_SAMPLE_LIBRARY_ACTION: &str = "浏览全部 21 个试用包";
 const WELCOME_CAPABILITIES: [(&str, &str, Icon); 4] = [
     (
         "分层视图",
@@ -107,6 +112,26 @@ pub enum PointerRegionKind {
     ViewMenu,
     Diagnostics,
     FilterPanel,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SampleLibraryFilterTab {
+    #[default]
+    Category,
+    Scale,
+    Solution,
+    Topology,
+}
+
+impl SampleLibraryFilterTab {
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::Category => "分类",
+            Self::Scale => "规模",
+            Self::Solution => "方案",
+            Self::Topology => "拓扑",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -201,6 +226,7 @@ pub(super) struct WorkbenchState {
     pub(super) canvas_tool: CanvasTool,
     pub(super) evidence_expanded: bool,
     pub(super) drawer: Option<DrawerSide>,
+    sample_library: sample_library::SampleLibraryState,
 }
 
 impl Default for WorkbenchState {
@@ -234,6 +260,7 @@ impl Default for WorkbenchState {
             canvas_tool: CanvasTool::Select,
             evidence_expanded: false,
             drawer: None,
+            sample_library: sample_library::SampleLibraryState::default(),
         }
     }
 }
@@ -265,6 +292,7 @@ impl WorkbenchState {
         self.plane_page = 0;
         self.canvas_tool = CanvasTool::Select;
         self.evidence_expanded = false;
+        self.sample_library.close();
         self.entries = None;
         self.group_tree_index.clear();
     }
@@ -554,6 +582,51 @@ impl WorkbenchState {
         self.pointer_keep_filter = false;
     }
 
+    pub(super) fn open_sample_library(&mut self) {
+        self.builtin_dropdown_open = false;
+        self.view_menu_open = false;
+        self.diagnostics_open = false;
+        self.shortcuts_open = false;
+        self.filter_panel_open = false;
+        self.pointer_keep_builtin = false;
+        self.pointer_keep_view_menu = false;
+        self.pointer_keep_diagnostics = false;
+        self.pointer_keep_filter = false;
+        self.sample_library.open();
+    }
+
+    pub(super) fn close_sample_library(&mut self) {
+        self.sample_library.close();
+    }
+
+    pub(super) fn sample_library_open(&self) -> bool {
+        self.sample_library.is_open()
+    }
+
+    pub(super) fn select_sample_library_tab(&mut self, tab: SampleLibraryFilterTab) {
+        self.sample_library.set_tab(tab);
+    }
+
+    pub(super) fn set_sample_library_category(&mut self, category: Option<SampleCategory>) {
+        self.sample_library.set_category(category);
+    }
+
+    pub(super) fn set_sample_library_scale(&mut self, scale: Option<SampleScale>) {
+        self.sample_library.set_scale(scale);
+    }
+
+    pub(super) fn set_sample_library_solution_label(&mut self, label: Option<String>) {
+        self.sample_library.set_solution_label(label);
+    }
+
+    pub(super) fn set_sample_library_topology_label(&mut self, label: Option<String>) {
+        self.sample_library.set_topology_label(label);
+    }
+
+    pub(super) fn clear_sample_library_filters(&mut self) {
+        self.sample_library.clear_filters();
+    }
+
     pub(super) fn keep_pointer_region(&mut self, region: PointerRegionKind) {
         match region {
             PointerRegionKind::Search | PointerRegionKind::SearchInput => {
@@ -651,6 +724,9 @@ pub(super) fn view(state: &AppState) -> Element<'_, Message> {
             .into(),
         );
     }
+    if let Some(plugin) = super::plugin_ui::view(&state.plugin_ui, state.content_logical_size) {
+        layers.push(plugin);
+    }
     if state.pending_replacement.is_some() {
         layers.push(replacement_prompt(state));
     }
@@ -677,6 +753,14 @@ fn welcome_view(state: &AppState) -> Element<'_, Message> {
             .height(Length::Fill)
             .into();
     let mut layers = vec![base];
+    if let Some(library) =
+        sample_library::view(&state.workbench.sample_library, state.content_logical_size)
+    {
+        layers.push(library);
+    }
+    if let Some(plugin) = super::plugin_ui::view(&state.plugin_ui, state.content_logical_size) {
+        layers.push(plugin);
+    }
     if let Some(loading) = loading_overlay(state) {
         layers.push(
             PointerRegion::blocking(overlay(
@@ -770,6 +854,7 @@ fn welcome_body(state: &AppState) -> Element<'_, Message> {
         welcome_capability_grid(available_width),
         welcome_section_title("试用场景", "直接打开本地信息包，无需联网或导入账号"),
         welcome_sample_grid(available_width),
+        welcome_sample_library_entry(available_width),
     ];
     children.push(
         text(WELCOME_FOOTER)
@@ -798,53 +883,70 @@ fn welcome_body(state: &AppState) -> Element<'_, Message> {
 
 fn welcome_hero(width: f32) -> Element<'static, Message> {
     let narrow = width < 680.0;
-    let mut actions: Vec<Element<'static, Message>> = vec![
-        button(
-            row![
-                ui::icon(Icon::FolderOpen, 16.0, Color::WHITE),
-                text(WELCOME_PRIMARY_ACTION)
-                    .size(14)
-                    .font(ui::semibold_font())
-                    .color(Color::WHITE),
-            ]
-            .spacing(7)
-            .align_y(Alignment::Center),
-        )
-        .on_press(Message::OpenFile)
-        .style(ui::primary_button_style)
-        .padding([10, 16])
-        .into(),
-        container(
-            text(WELCOME_DROP_HINT)
-                .size(12)
-                .color(ui::TEXT_SECONDARY)
-                .wrapping(Wrapping::WordOrGlyph),
-        )
-        .padding([8, 0])
-        .into(),
-    ];
-    let shortcut = ui::shortcut_labels().open_file;
-    actions.push(
-        container(
-            row![
-                text("快捷键").size(11).color(ui::TEXT_MUTED),
-                container(text(shortcut).size(11).color(ui::TEXT))
-                    .padding([2, 5])
-                    .style(|_| ui::keycap_style()),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center),
-        )
-        .padding([8, 0])
-        .into(),
-    );
-    let action_row = if narrow {
-        Column::with_children(actions).spacing(4)
+    let columns = if width >= 760.0 {
+        4
+    } else if width >= 440.0 {
+        2
     } else {
-        Column::with_children(vec![Row::with_children(actions)
+        1
+    };
+    let actions = welcome_action_grid(
+        vec![
+            welcome_hero_action(
+                Icon::FolderOpen,
+                WELCOME_PRIMARY_ACTION,
+                Message::OpenFile,
+                true,
+            ),
+            welcome_hero_action(
+                Icon::Database,
+                WELCOME_IMPORT_ACTION,
+                Message::OpenPluginImport,
+                false,
+            ),
+            welcome_hero_action(
+                Icon::FileText,
+                WELCOME_INSTALL_PLUGIN_ACTION,
+                Message::OpenPluginInstall,
+                false,
+            ),
+            welcome_hero_action(
+                Icon::Workflow,
+                WELCOME_PLUGIN_MANAGER_ACTION,
+                Message::OpenPluginCenter,
+                false,
+            ),
+        ],
+        columns,
+    );
+    let drop_hint: Element<'static, Message> = container(
+        text(WELCOME_DROP_HINT)
+            .size(12)
+            .color(ui::TEXT_SECONDARY)
+            .wrapping(Wrapping::WordOrGlyph),
+    )
+    .into();
+    let shortcut = ui::shortcut_labels().open_file;
+    let shortcut: Element<'static, Message> = container(
+        row![
+            text("快捷键").size(11).color(ui::TEXT_MUTED),
+            container(text(shortcut).size(11).color(ui::TEXT))
+                .padding([2, 5])
+                .style(|_| ui::keycap_style()),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .into();
+    let meta: Element<'static, Message> = if width < 760.0 {
+        Column::with_children(vec![drop_hint, shortcut])
+            .spacing(6)
+            .into()
+    } else {
+        row![container(drop_hint).width(Length::Fill), shortcut,]
             .spacing(10)
             .align_y(Alignment::Center)
-            .into()])
+            .into()
     };
     let children: Vec<Element<'static, Message>> = vec![
         ui::badge("离线数通工作台", ui::SELECTED_BG, ui::PRIMARY),
@@ -859,7 +961,8 @@ fn welcome_hero(width: f32) -> Element<'static, Message> {
             .color(ui::TEXT_SECONDARY)
             .wrapping(Wrapping::WordOrGlyph)
             .into(),
-        action_row.into(),
+        actions,
+        meta,
     ];
     container(
         Column::with_children(children)
@@ -869,6 +972,82 @@ fn welcome_hero(width: f32) -> Element<'static, Message> {
     .padding(if narrow { [22, 20] } else { [28, 30] })
     .width(Length::Fill)
     .style(|_| ui::welcome_hero_style())
+    .into()
+}
+
+fn welcome_action_grid(
+    actions: Vec<Element<'static, Message>>,
+    columns: usize,
+) -> Element<'static, Message> {
+    let columns = columns.max(1);
+    let mut rows = Vec::new();
+    let mut actions = actions.into_iter();
+    loop {
+        let mut cells = Vec::with_capacity(columns);
+        for _ in 0..columns {
+            if let Some(action) = actions.next() {
+                cells.push(action);
+            }
+        }
+        if cells.is_empty() {
+            break;
+        }
+        while cells.len() < columns {
+            cells.push(space::horizontal().width(Length::Fill).into());
+        }
+        rows.push(
+            Row::with_children(cells)
+                .spacing(8)
+                .width(Length::Fill)
+                .into(),
+        );
+    }
+    Column::with_children(rows)
+        .spacing(8)
+        .width(Length::Fill)
+        .into()
+}
+
+fn welcome_hero_action(
+    icon: Icon,
+    label: &'static str,
+    message: Message,
+    primary: bool,
+) -> Element<'static, Message> {
+    let (icon_color, text_color, style): (
+        Color,
+        Color,
+        fn(&Theme, button::Status) -> button::Style,
+    ) = if primary {
+        (
+            Color::WHITE,
+            Color::WHITE,
+            ui::primary_button_style as fn(&Theme, button::Status) -> button::Style,
+        )
+    } else {
+        (
+            ui::PRIMARY,
+            ui::TEXT,
+            ui::secondary_toolbar_button_style as fn(&Theme, button::Status) -> button::Style,
+        )
+    };
+    button(
+        row![
+            ui::icon(icon, 15.0, icon_color),
+            text(label)
+                .size(13)
+                .font(ui::medium_font())
+                .color(text_color)
+                .wrapping(Wrapping::WordOrGlyph),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center),
+    )
+    .on_press(message)
+    .style(style)
+    .padding([9, 12])
+    .width(Length::Fill)
+    .height(Length::Fixed(40.0))
     .into()
 }
 
@@ -953,7 +1132,8 @@ fn welcome_sample_grid(width: f32) -> Element<'static, Message> {
     } else {
         1
     };
-    let rows = SAMPLE_CATALOG
+    let rows = featured_sample_definitions()
+        .collect::<Vec<_>>()
         .chunks(columns)
         .map(|samples| {
             let mut cells = samples
@@ -971,6 +1151,61 @@ fn welcome_sample_grid(width: f32) -> Element<'static, Message> {
         })
         .collect::<Vec<Element<'static, Message>>>();
     Column::with_children(rows).spacing(10).into()
+}
+
+fn featured_sample_definitions() -> impl Iterator<Item = SampleDefinition> {
+    SAMPLE_CATALOG
+        .iter()
+        .copied()
+        .filter(|definition| definition.featured)
+}
+
+fn welcome_sample_library_entry(width: f32) -> Element<'static, Message> {
+    let narrow = width < 620.0;
+    let copy: Element<'static, Message> = Column::with_children(vec![
+        text("浏览更多试用场景")
+            .size(14)
+            .font(ui::semibold_font())
+            .color(ui::TEXT)
+            .into(),
+        text("按分类、规模、解决方案与拓扑筛选全部 21 个本地试用包。")
+            .size(12)
+            .color(ui::TEXT_SECONDARY)
+            .wrapping(Wrapping::WordOrGlyph)
+            .into(),
+    ])
+    .spacing(2)
+    .width(Length::Fill)
+    .into();
+    let action: Element<'static, Message> = button(
+        row![
+            ui::icon(Icon::LayoutDashboard, 15.0, ui::PRIMARY),
+            text(WELCOME_SAMPLE_LIBRARY_ACTION)
+                .size(12)
+                .font(ui::medium_font())
+                .color(ui::PRIMARY),
+            ui::icon(Icon::ChevronRight, 13.0, ui::PRIMARY),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .on_press(Message::OpenSampleLibrary)
+    .style(ui::secondary_toolbar_button_style)
+    .padding([9, 12])
+    .into();
+    let content: Element<'static, Message> = if narrow {
+        Column::with_children(vec![copy, action]).spacing(10).into()
+    } else {
+        row![copy, space::horizontal(), action]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .into()
+    };
+    container(content)
+        .padding(14)
+        .width(Length::Fill)
+        .style(|_| ui::welcome_capability_style())
+        .into()
 }
 
 fn welcome_sample_card(definition: SampleDefinition) -> Element<'static, Message> {
@@ -1027,7 +1262,7 @@ fn welcome_sample_card(definition: SampleDefinition) -> Element<'static, Message
         .into()
 }
 
-fn sample_icon(sample: SampleId) -> Icon {
+pub(super) fn sample_icon(sample: SampleId) -> Icon {
     match sample {
         SampleId::CampusWorkbench => Icon::Layers,
         SampleId::BranchSecurity => Icon::ShieldAlert,
@@ -1035,6 +1270,21 @@ fn sample_icon(sample: SampleId) -> Icon {
         SampleId::ProviderMplsWan => Icon::Globe,
         SampleId::SpineLeafDatacenter => Icon::Network,
         SampleId::CoreAccessComposites => Icon::Workflow,
+        SampleId::MetroRing => Icon::Orbit,
+        SampleId::SdWanHubSpoke => Icon::Split,
+        SampleId::DualHubCampus => Icon::ArrowRightLeft,
+        SampleId::IpBearerMesh => Icon::Waypoints,
+        SampleId::AccessChain => Icon::Route,
+        SampleId::WlanCampus => Icon::Radio,
+        SampleId::CollapsedCoreCampus => Icon::Merge,
+        SampleId::SecurityEdgeHa => Icon::Target,
+        SampleId::CampusFabric => Icon::ListTree,
+        SampleId::IpBearerDualHoming => Icon::Link,
+        SampleId::MinimalCampus => Icon::CircleDot,
+        SampleId::MixedEnterprise => Icon::Waypoints,
+        SampleId::EnterpriseMesh => Icon::Globe,
+        SampleId::Campus3000 => Icon::Gauge,
+        SampleId::Campus10000 => Icon::Activity,
     }
 }
 
@@ -1150,6 +1400,7 @@ fn brand_section(state: &AppState, compact: bool, narrow: bool) -> Element<'stat
     let origin_label = match state.scene_origin {
         Some(SceneOrigin::Builtin(BuiltinNetwork::Sample)) => Some("小样本"),
         Some(SceneOrigin::Builtin(_)) => Some("内置"),
+        Some(SceneOrigin::Plugin) => Some("插件"),
         _ => None,
     };
     let network_name = state.network_name();
@@ -1158,12 +1409,23 @@ fn brand_section(state: &AppState, compact: bool, narrow: bool) -> Element<'stat
         None
     } else {
         let subtitle = state
-            .scene
+            .plugin_parse_info
             .as_ref()
-            .map(|scene| scene.snapshot().network_id.clone())
+            .map(|info| {
+                format!(
+                    "{} v{} · {}",
+                    info.plugin_name, info.plugin_version, info.input_source
+                )
+            })
+            .or_else(|| {
+                state
+                    .scene
+                    .as_ref()
+                    .map(|scene| scene.snapshot().network_id.clone())
+            })
             .unwrap_or_else(|| "本机离线工作台".to_owned());
         Some(
-            text(truncate_chars(&subtitle, 24))
+            text(truncate_chars(&subtitle, 32))
                 .size(12)
                 .color(ui::TEXT_SECONDARY)
                 .wrapping(Wrapping::None)
@@ -1398,14 +1660,15 @@ fn search_text_budget(content_width: f32, narrow: bool, shortcut: &str) -> usize
 
 fn top_actions(state: &AppState, compact: bool, narrow: bool) -> Element<'static, Message> {
     let shortcuts = ui::shortcut_labels();
+    let narrow_button = if narrow { 30.0 } else { 34.0 };
     let open: Element<'static, Message> = if narrow {
         tooltip(
             button(ui::icon(Icon::FolderOpen, 15.0, Color::WHITE))
                 .on_press_maybe(state.pending_layout.is_none().then_some(Message::OpenFile))
                 .style(ui::primary_toolbar_button_style)
-                .padding([8, 8])
-                .width(Length::Fixed(34.0))
-                .height(Length::Fixed(34.0)),
+                .padding([6, 6])
+                .width(Length::Fixed(narrow_button))
+                .height(Length::Fixed(narrow_button)),
             tooltip_label(format!("打开信息包 {}", shortcuts.open_file)),
             tooltip::Position::Bottom,
         )
@@ -1436,9 +1699,9 @@ fn top_actions(state: &AppState, compact: bool, narrow: bool) -> Element<'static
                         .then_some(Message::SaveLayout),
                 )
                 .style(ui::secondary_toolbar_button_style)
-                .padding([8, 8])
-                .width(Length::Fixed(34.0))
-                .height(Length::Fixed(34.0)),
+                .padding(if narrow { [6, 6] } else { [8, 8] })
+                .width(Length::Fixed(narrow_button))
+                .height(Length::Fixed(narrow_button)),
             tooltip_label(format!("另存布局 {}", shortcuts.save_layout)),
             tooltip::Position::Bottom,
         )
@@ -1488,6 +1751,7 @@ fn top_actions(state: &AppState, compact: bool, narrow: bool) -> Element<'static
             "打开网络侧栏"
         },
         left_active,
+        narrow_button,
     );
     let right_toggle = icon_tooltip_button(
         if right_active {
@@ -1502,15 +1766,23 @@ fn top_actions(state: &AppState, compact: bool, narrow: bool) -> Element<'static
             "打开详情侧栏"
         },
         right_active,
+        narrow_button,
     );
-    let mut children: Vec<Element<'static, Message>> = vec![open, save];
+    let plugin = plugin_toolbar_button(state, narrow_button);
+    let mut children: Vec<Element<'static, Message>> = vec![open, save, plugin];
     if narrow {
         children.push(compact::diagnostics_button(state));
         children.push(space::horizontal().width(Length::Fixed(1.0)).into());
     }
     children.extend([left_toggle, right_toggle]);
     Row::with_children(children)
-        .spacing(if compact { 4.0 } else { 6.0 })
+        .spacing(if narrow {
+            2.0
+        } else if compact {
+            4.0
+        } else {
+            6.0
+        })
         .align_y(Alignment::Center)
         .into()
 }
@@ -1528,6 +1800,7 @@ fn icon_tooltip_button(
     message: Message,
     label: &'static str,
     active: bool,
+    size: f32,
 ) -> Element<'static, Message> {
     tooltip(
         button(ui::icon(
@@ -1545,9 +1818,46 @@ fn icon_tooltip_button(
         } else {
             ui::secondary_toolbar_button_style
         })
-        .padding([8, 8])
-        .width(Length::Fixed(34.0))
-        .height(Length::Fixed(34.0)),
+        .padding(if size <= 30.0 { [6, 6] } else { [8, 8] })
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size)),
+        tooltip_label(label),
+        tooltip::Position::Bottom,
+    )
+    .gap(6)
+    .delay(Duration::from_millis(350))
+    .into()
+}
+
+fn plugin_toolbar_button(state: &AppState, size: f32) -> Element<'static, Message> {
+    let active = state.plugin_ui.is_open();
+    let color = if state.plugin_ui.has_failure_badge() {
+        ui::DANGER
+    } else if state.plugin_ui.has_warning_badge() {
+        ui::DEGRADED
+    } else if active {
+        ui::PRIMARY
+    } else {
+        ui::TEXT_SECONDARY
+    };
+    let label = if state.plugin_ui.has_failure_badge() {
+        "解析插件与采集导入 · 最近解析失败"
+    } else if state.plugin_ui.has_warning_badge() {
+        "解析插件与采集导入 · 有警告诊断"
+    } else {
+        "解析插件与采集导入"
+    };
+    tooltip(
+        button(ui::icon(Icon::Workflow, 15.0, color))
+            .on_press(Message::OpenPluginCenter)
+            .style(if active {
+                ui::toolbar_toggle_active_style
+            } else {
+                ui::secondary_toolbar_button_style
+            })
+            .padding(if size <= 30.0 { [6, 6] } else { [8, 8] })
+            .width(Length::Fixed(size))
+            .height(Length::Fixed(size)),
         tooltip_label(label),
         tooltip::Position::Bottom,
     )
@@ -2138,6 +2448,25 @@ fn replacement_prompt(state: &AppState) -> Element<'static, Message> {
                 builtin_display_name(*entry)
             ),
         ),
+        PendingDestination::Plugin => {
+            let (name, version, input) = state
+                .pending_plugin_result
+                .as_ref()
+                .map(|success| {
+                    (
+                        success.plugin_name.as_str(),
+                        success.plugin_version.to_string(),
+                        success.input_source.as_str(),
+                    )
+                })
+                .unwrap_or(("解析插件", "?".to_owned(), "采集输入"));
+            (
+                "提交插件解析结果前，是否保存当前布局？",
+                format!(
+                    "即将用 “{name} v{version}” 的解析结果替换当前网络（输入：{input}）。当前网络的位置修改尚未保存。"
+                ),
+            )
+        }
         PendingDestination::Close => (
             "退出前，是否保存当前布局？",
             "当前网络的位置修改尚未保存，退出后将无法找回这些未保存的更改。".to_owned(),
@@ -2790,7 +3119,7 @@ fn sidebar_scrollbar() -> Scrollbar {
 
 fn layout_section(state: &AppState) -> Element<'static, Message> {
     let mut choices = Vec::with_capacity(LayoutMode::ALL.len());
-    let enabled = state.pending_layout.is_none();
+    let enabled = state.pending_layout.is_none() && !state.plugin_ui.run_in_progress();
     for mode in LayoutMode::ALL {
         let active = state.layout_mode == mode;
         choices.push(
@@ -4488,14 +4817,15 @@ mod tests {
     use super::{
         brand_name_budget, brand_title_fixed_width, brand_title_name_width, brand_title_row,
         brand_title_width, builtin_display_name, compact, compact_empty_hint_label,
-        compact_group_name, default_collapsed_groups, empty_view_card, filter_empty_hint_layer,
-        left_panel, link_endpoints, load_error_overlay, retry_status_copy, search_field,
-        search_field_width, search_field_with_shortcut, search_page_button, search_text_budget,
-        selection_short, sidebar_group_tree_height, top_actions, top_bar, truncate_chars,
-        uses_welcome_page, visible_group_tree_indices, zoom_controls, CanvasTool, GroupTreeIndex,
-        PointerRegionKind, WorkbenchState, BRAND_STAR_SLOT_WIDTH, BRAND_TITLE_GAP,
-        GROUP_TREE_NAME_CHARS, GROUP_TREE_PAGE_SIZE, GROUP_TREE_ROW_PITCH, SEARCH_PREVIOUS_GLYPH,
-        WELCOME_CAPABILITIES, WELCOME_DROP_HINT, WELCOME_FOOTER, WELCOME_PRIMARY_ACTION,
+        compact_group_name, default_collapsed_groups, empty_view_card, featured_sample_definitions,
+        filter_empty_hint_layer, left_panel, link_endpoints, load_error_overlay, retry_status_copy,
+        sample_icon, search_field, search_field_width, search_field_with_shortcut,
+        search_page_button, search_text_budget, selection_short, sidebar_group_tree_height,
+        top_actions, top_bar, truncate_chars, uses_welcome_page, visible_group_tree_indices,
+        zoom_controls, CanvasTool, GroupTreeIndex, PointerRegionKind, SampleLibraryFilterTab,
+        WorkbenchState, BRAND_STAR_SLOT_WIDTH, BRAND_TITLE_GAP, GROUP_TREE_NAME_CHARS,
+        GROUP_TREE_PAGE_SIZE, GROUP_TREE_ROW_PITCH, SEARCH_PREVIOUS_GLYPH, WELCOME_CAPABILITIES,
+        WELCOME_DROP_HINT, WELCOME_FOOTER, WELCOME_PRIMARY_ACTION, WELCOME_SAMPLE_LIBRARY_ACTION,
         WELCOME_SUBTITLE, WELCOME_TITLE,
     };
     use crate::analysis::{FocusTarget, GroupTreeEntry, NetworkSummary, ViewMode};
@@ -4507,6 +4837,7 @@ mod tests {
     use crate::canvas::Selection;
     use crate::cli::CliOptions;
     use crate::pipeline::{load_builtin, load_demo, BuiltinNetwork, LoadedScene};
+    use crate::samples::{SampleCategory, SampleId, SampleScale, SAMPLE_CATALOG};
     use crate::ui;
     use iced::advanced::{
         clipboard, layout, mouse, renderer, widget::tree, Clipboard, Shell, Widget,
@@ -5187,6 +5518,48 @@ mod tests {
                 .any(|child| layout_contains_height(child, expected))
     }
 
+    fn assert_layout_horizontally_within(layout: layout::Layout<'_>, bounds: Rectangle) {
+        let current = layout.bounds();
+        assert!(
+            current.x >= bounds.x - 0.01
+                && current.x + current.width <= bounds.x + bounds.width + 0.01,
+            "layout child overflows horizontally: {current:?} outside {bounds:?}"
+        );
+        for child in layout.children() {
+            assert_layout_horizontally_within(child, bounds);
+        }
+    }
+
+    fn assert_sample_library_modal_fits(state: &mut AppState, width: f32, height: f32) {
+        state.content_logical_size = Size::new(width, height);
+        let overlay = super::sample_library::view(
+            &state.workbench.sample_library,
+            state.content_logical_size,
+        )
+        .expect("sample library overlay");
+        let harness = OverlayHarness::new_sized(overlay, Size::new(width, height));
+        let scrim = harness.overlay_bounds();
+        assert!((scrim.width - width).abs() < 0.01);
+        assert!((scrim.height - height).abs() < 0.01);
+
+        let card = harness.overlay_descendant_bounds(&[0]);
+        assert!(card.x >= -0.01);
+        assert!(card.y >= -0.01);
+        assert!(card.x + card.width <= width + 0.01);
+        assert!(card.y + card.height <= height + 0.01);
+        assert!(card.width <= 1_120.01);
+        assert!(card.height <= 780.01);
+
+        let modal_layout = layout::Layout::new(&harness.node)
+            .children()
+            .nth(1)
+            .expect("overlay layer")
+            .children()
+            .next()
+            .expect("modal card");
+        assert_layout_horizontally_within(modal_layout, card);
+    }
+
     #[test]
     fn large_group_tree_defaults_parents_collapsed_and_restores_ancestors() {
         let mut tree = vec![group_entry("g00001", Vec::new(), 0, 50)];
@@ -5538,6 +5911,7 @@ mod tests {
         });
         assert!(uses_welcome_page(&state));
         assert_eq!(WELCOME_PRIMARY_ACTION, "打开信息包");
+        assert_eq!(WELCOME_SAMPLE_LIBRARY_ACTION, "浏览全部 21 个试用包");
         assert!(WELCOME_TITLE.contains("拓扑"));
         assert!(WELCOME_SUBTITLE.contains("本机"));
         assert!(WELCOME_DROP_HINT.contains(".topo.json"));
@@ -5579,6 +5953,188 @@ mod tests {
                 &layout::Limits::new(Size::ZERO, Size::new(width, height)),
             );
             assert_eq!(node.size(), Size::new(width, height));
+            assert_layout_horizontally_within(
+                layout::Layout::new(&node),
+                Rectangle::with_size(Size::new(width, height)),
+            );
+        }
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn welcome_page_features_six_samples_and_maps_every_sample_icon() {
+        let featured = featured_sample_definitions().collect::<Vec<_>>();
+        assert_eq!(featured.len(), 6);
+        assert!(featured.iter().all(|definition| definition.featured));
+        assert_eq!(
+            SAMPLE_CATALOG
+                .iter()
+                .filter(|definition| definition.featured)
+                .count(),
+            6
+        );
+        assert!(SAMPLE_CATALOG.iter().any(|definition| !definition.featured));
+
+        let expected = [
+            (SampleId::CampusWorkbench, crate::icons::Icon::Layers),
+            (SampleId::BranchSecurity, crate::icons::Icon::ShieldAlert),
+            (SampleId::EvpnDatacenter, crate::icons::Icon::GitBranch),
+            (SampleId::ProviderMplsWan, crate::icons::Icon::Globe),
+            (SampleId::SpineLeafDatacenter, crate::icons::Icon::Network),
+            (SampleId::CoreAccessComposites, crate::icons::Icon::Workflow),
+            (SampleId::MetroRing, crate::icons::Icon::Orbit),
+            (SampleId::SdWanHubSpoke, crate::icons::Icon::Split),
+            (SampleId::DualHubCampus, crate::icons::Icon::ArrowRightLeft),
+            (SampleId::IpBearerMesh, crate::icons::Icon::Waypoints),
+            (SampleId::AccessChain, crate::icons::Icon::Route),
+            (SampleId::WlanCampus, crate::icons::Icon::Radio),
+            (SampleId::CollapsedCoreCampus, crate::icons::Icon::Merge),
+            (SampleId::SecurityEdgeHa, crate::icons::Icon::Target),
+            (SampleId::CampusFabric, crate::icons::Icon::ListTree),
+            (SampleId::IpBearerDualHoming, crate::icons::Icon::Link),
+            (SampleId::MinimalCampus, crate::icons::Icon::CircleDot),
+            (SampleId::MixedEnterprise, crate::icons::Icon::Waypoints),
+            (SampleId::EnterpriseMesh, crate::icons::Icon::Globe),
+            (SampleId::Campus3000, crate::icons::Icon::Gauge),
+            (SampleId::Campus10000, crate::icons::Icon::Activity),
+        ];
+        assert_eq!(expected.len(), SAMPLE_CATALOG.len());
+        for (sample, icon) in expected {
+            assert_eq!(sample_icon(sample), icon, "unexpected icon for {sample:?}");
+        }
+    }
+
+    #[test]
+    fn sample_library_messages_open_filter_clear_and_close() {
+        let (mut state, _) = boot(CliOptions {
+            file: None,
+            capture_dir: None,
+            bench: None,
+            smoke_exit_ms: None,
+        });
+        let _ = update(&mut state, Message::OpenSampleLibrary);
+        assert!(state.workbench.sample_library_open());
+        assert!(super::sample_library::view(
+            &state.workbench.sample_library,
+            state.content_logical_size
+        )
+        .is_some());
+
+        let _ = update(
+            &mut state,
+            Message::SelectSampleLibraryTab(SampleLibraryFilterTab::Solution),
+        );
+        let _ = update(
+            &mut state,
+            Message::SetSampleLibraryCategory(Some(SampleCategory::DataCenter)),
+        );
+        assert_eq!(
+            state.workbench.sample_library.filtered_definitions().len(),
+            2
+        );
+        let _ = update(
+            &mut state,
+            Message::SetSampleLibraryScale(Some(SampleScale::Standard)),
+        );
+        let _ = update(
+            &mut state,
+            Message::SetSampleLibrarySolutionLabel(Some("EVPN/VXLAN".to_owned())),
+        );
+        let _ = update(
+            &mut state,
+            Message::SetSampleLibraryTopologyLabel(Some("Clos".to_owned())),
+        );
+        assert_eq!(
+            state.workbench.sample_library.filtered_definitions().len(),
+            1
+        );
+        let _ = update(
+            &mut state,
+            Message::SetSampleLibraryTopologyLabel(Some("环网".to_owned())),
+        );
+        assert!(state
+            .workbench
+            .sample_library
+            .filtered_definitions()
+            .is_empty());
+
+        let _ = update(&mut state, Message::ClearSampleLibraryFilters);
+        assert_eq!(
+            state.workbench.sample_library.filtered_definitions().len(),
+            SAMPLE_CATALOG.len()
+        );
+        assert_eq!(state.workbench.sample_library.active_filter_count(), 0);
+
+        let _ = update(&mut state, Message::CloseSampleLibrary);
+        assert!(!state.workbench.sample_library_open());
+        assert!(super::sample_library::view(
+            &state.workbench.sample_library,
+            state.content_logical_size
+        )
+        .is_none());
+        state.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn sample_library_escape_closes_modal_and_opening_sample_dismisses_it() {
+        let (mut state, _) = boot(CliOptions {
+            file: None,
+            capture_dir: None,
+            bench: None,
+            smoke_exit_ms: None,
+        });
+        let _ = update(&mut state, Message::OpenSampleLibrary);
+        assert!(state.workbench.sample_library_open());
+        let _ = state.handle_escape();
+        assert!(!state.workbench.sample_library_open());
+
+        let _ = update(&mut state, Message::OpenSampleLibrary);
+        assert!(state.workbench.sample_library_open());
+        let _ = update(&mut state, Message::OpenSample(SampleId::CampusWorkbench));
+        assert!(!state.workbench.sample_library_open());
+        assert!(state.loading);
+        assert!(state.load_request.is_some());
+        state.tile_pool.cancel_all();
+
+        let mut loaded = loaded_app_state();
+        let _ = update(&mut loaded, Message::OpenSampleLibrary);
+        assert!(!loaded.workbench.sample_library_open());
+        loaded.tile_pool.cancel_all();
+    }
+
+    #[test]
+    fn sample_library_modal_fits_narrow_and_wide_windows_without_horizontal_overflow() {
+        let (mut state, _) = boot(CliOptions {
+            file: None,
+            capture_dir: None,
+            bench: None,
+            smoke_exit_ms: None,
+        });
+        let _ = update(&mut state, Message::OpenSampleLibrary);
+
+        for (width, height) in [(720.0, 480.0), (1_440.0, 900.0)] {
+            assert_sample_library_modal_fits(&mut state, width, height);
+        }
+
+        let _ = update(
+            &mut state,
+            Message::SelectSampleLibraryTab(SampleLibraryFilterTab::Solution),
+        );
+        let _ = update(
+            &mut state,
+            Message::SetSampleLibraryCategory(Some(SampleCategory::DataCenter)),
+        );
+        let _ = update(
+            &mut state,
+            Message::SetSampleLibraryScale(Some(SampleScale::Stress)),
+        );
+        assert!(state
+            .workbench
+            .sample_library
+            .filtered_definitions()
+            .is_empty());
+        for (width, height) in [(720.0, 480.0), (1_440.0, 900.0)] {
+            assert_sample_library_modal_fits(&mut state, width, height);
         }
         state.tile_pool.cancel_all();
     }
@@ -5624,6 +6180,7 @@ mod tests {
         state.view_menu_open = true;
         state.diagnostics_open = true;
         state.shortcuts_open = true;
+        state.sample_library.open();
         state.canvas_tool = CanvasTool::Pan;
         state.reset_scene();
 
@@ -5632,6 +6189,7 @@ mod tests {
         assert!(!state.view_menu_open);
         assert!(!state.diagnostics_open);
         assert!(!state.shortcuts_open);
+        assert!(!state.sample_library_open());
         assert_eq!(state.canvas_tool, CanvasTool::Select);
     }
 
@@ -6374,14 +6932,25 @@ mod tests {
 
         let mut actions = OverlayHarness::new(top_actions(&state, true, true));
         let bounds = actions.overlay_bounds();
-        assert!((bounds.width - compact::NARROW_ACTIONS_WIDTH).abs() < 0.5);
-        let open_center = Point::new(bounds.x + 17.0, bounds.center().y);
+        assert!(bounds.width <= compact::NARROW_ACTIONS_WIDTH + 8.0);
+        let open_center = Point::new(bounds.x + 15.0, bounds.center().y);
         let (pressed, _) = actions.press(open_center, mouse::Button::Left);
         assert!(pressed.is_empty());
         let (released, status) = actions.release(open_center, mouse::Button::Left);
         assert_eq!(status, iced::event::Status::Captured);
         assert!(
             matches!(released.as_slice(), [Message::OpenFile]),
+            "unexpected messages: {released:?}"
+        );
+
+        actions.clear_probe_events();
+        let plugin_center = Point::new(bounds.x + 79.0, bounds.center().y);
+        let (pressed, _) = actions.press(plugin_center, mouse::Button::Left);
+        assert!(pressed.is_empty());
+        let (released, status) = actions.release(plugin_center, mouse::Button::Left);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(
+            matches!(released.as_slice(), [Message::OpenPluginCenter]),
             "unexpected messages: {released:?}"
         );
     }

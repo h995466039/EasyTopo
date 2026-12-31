@@ -1,0 +1,57 @@
+{
+  "schema_version": "1.0",
+  "network_id": "wlan-campus",
+  "name": "星湾无线园区网",
+  "nodes": [
+    {"id":"wlc1","name":"无线系统 AC-01","tier":"core","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"wlan","role":"ac","domain":"wireless","site":"星湾园区"}}},
+    {"id":"ac2","name":"无线控制器 AC-02","tier":"core","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"ac","role":"ac","domain":"wireless","site":"星湾园区"}}},
+    {"id":"sw1","name":"园区核心 S-01","tier":"core","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"s_switch","role":"aggregation","domain":"campus","site":"星湾园区"}}},
+    {"id":"sw2","name":"接入交换 S-02","tier":"access","status":"up","layers":["physical","l2"],"extensions":{"cn.easytopo.datacom":{"device_type":"s_switch","role":"access","domain":"access_network","site":"星湾园区"}}},
+    {"id":"ap1","name":"无线 AP-01","tier":"access","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"ap","role":"ap","domain":"wireless","site":"一层大厅"}}},
+    {"id":"ap2","name":"无线 AP-02","tier":"access","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"ap","role":"ap","domain":"wireless","site":"二层办公"}}},
+    {"id":"ap3","name":"无线 AP-03","tier":"access","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"ap","role":"ap","domain":"wireless","site":"三层会议"}}},
+    {"id":"ap4","name":"无线 AP-04","tier":"access","status":"degraded","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"ap","role":"ap","domain":"wireless","site":"四层访客"}}},
+    {"id":"srv1","name":"无线业务服务器","tier":"core","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"server","role":"server","domain":"campus","site":"星湾机房"}}}
+  ],
+  "ports": [
+    {"id":"wlc1:sw","node_id":"wlc1","name":"10GE0/0/1","status":"up"},
+    {"id":"wlc1:capwap","node_id":"wlc1","name":"CAPWAP0","status":"up"},
+    {"id":"ac2:sw","node_id":"ac2","name":"10GE0/0/1","status":"up"},
+    {"id":"ac2:capwap","node_id":"ac2","name":"CAPWAP0","status":"up"},
+    {"id":"sw1:sw2","node_id":"sw1","name":"100GE0/0/1","status":"up"},
+    {"id":"sw1:wlc","node_id":"sw1","name":"10GE0/0/1","status":"up"},
+    {"id":"sw1:ac2","node_id":"sw1","name":"10GE0/0/2","status":"up"},
+    {"id":"sw2:sw1","node_id":"sw2","name":"100GE0/0/1","status":"up"},
+    {"id":"sw2:ap1","node_id":"sw2","name":"GE0/0/1","status":"up"},
+    {"id":"sw2:ap2","node_id":"sw2","name":"GE0/0/2","status":"up"},
+    {"id":"sw2:ap3","node_id":"sw2","name":"GE0/0/3","status":"up"},
+    {"id":"sw2:ap4","node_id":"sw2","name":"GE0/0/4","status":"degraded"},
+    {"id":"sw2:srv","node_id":"sw2","name":"10GE0/0/2","status":"up"},
+    {"id":"ap1:sw","node_id":"ap1","name":"GE0/0/1","status":"up"},
+    {"id":"ap1:capwap","node_id":"ap1","name":"CAPWAP0","status":"up"},
+    {"id":"ap2:sw","node_id":"ap2","name":"GE0/0/1","status":"up"},
+    {"id":"ap2:capwap","node_id":"ap2","name":"CAPWAP0","status":"up"},
+    {"id":"ap3:sw","node_id":"ap3","name":"GE0/0/1","status":"up"},
+    {"id":"ap3:capwap","node_id":"ap3","name":"CAPWAP0","status":"up"},
+    {"id":"ap4:sw","node_id":"ap4","name":"GE0/0/1","status":"degraded"},
+    {"id":"ap4:capwap","node_id":"ap4","name":"CAPWAP0","status":"degraded"},
+    {"id":"srv1:sw","node_id":"srv1","name":"eth0","status":"up"}
+  ],
+  "links": [
+    {"id":"phy-sw1-sw2","name":"核心至接入中继","layer":"physical","source_port":"sw1:sw2","target_port":"sw2:sw1","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"trunk","plane":"underlay","protocol":"lacp","protection":"ecmp","bandwidth_mbps":100000}}},
+    {"id":"phy-sw1-wlc1","name":"WLAN 系统管理上联","layer":"physical","source_port":"sw1:wlc","target_port":"wlc1:sw","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"access","plane":"management","protocol":"lacp","protection":"primary","bandwidth_mbps":10000}}},
+    {"id":"phy-sw1-ac2","name":"AC 控制器管理上联","layer":"physical","source_port":"sw1:ac2","target_port":"ac2:sw","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"access","plane":"management","protocol":"lacp","protection":"backup","bandwidth_mbps":10000}}},
+    {"id":"phy-ap1-sw2","name":"AP-01 有线回传","layer":"physical","source_port":"ap1:sw","target_port":"sw2:ap1","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"access","plane":"underlay","protection":"primary","bandwidth_mbps":1000}}},
+    {"id":"phy-ap2-sw2","name":"AP-02 有线回传","layer":"physical","source_port":"ap2:sw","target_port":"sw2:ap2","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"access","plane":"underlay","protection":"primary","bandwidth_mbps":1000}}},
+    {"id":"phy-ap3-sw2","name":"AP-03 有线回传","layer":"physical","source_port":"ap3:sw","target_port":"sw2:ap3","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"access","plane":"underlay","protection":"primary","bandwidth_mbps":1000}}},
+    {"id":"phy-ap4-sw2","name":"AP-04 有线回传","layer":"physical","source_port":"ap4:sw","target_port":"sw2:ap4","direction":"both","status":"degraded","extensions":{"cn.easytopo.datacom":{"kind":"access","plane":"underlay","protection":"backup","bandwidth_mbps":1000}}},
+    {"id":"phy-srv1-sw2","name":"无线业务服务器接入","layer":"physical","source_port":"srv1:sw","target_port":"sw2:srv","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"access","plane":"underlay","protection":"primary","bandwidth_mbps":10000}}},
+    {"id":"l3-capwap-ap1","name":"AP-01 CAPWAP 控制隧道","layer":"l3","source_port":"ap1:capwap","target_port":"wlc1:capwap","direction":"forward","status":"up","supports":["phy-ap1-sw2","phy-sw1-sw2","phy-sw1-wlc1"],"extensions":{"cn.easytopo.datacom":{"kind":"wireless","plane":"control","protocol":"CAPWAP","protection":"primary","vlan_id":100,"bandwidth_mbps":100}}},
+    {"id":"l3-capwap-ap2","name":"AP-02 CAPWAP 控制隧道","layer":"l3","source_port":"ap2:capwap","target_port":"wlc1:capwap","direction":"forward","status":"up","supports":["phy-ap2-sw2","phy-sw1-sw2","phy-sw1-wlc1"],"extensions":{"cn.easytopo.datacom":{"kind":"wireless","plane":"control","protocol":"CAPWAP","protection":"primary","vlan_id":100,"bandwidth_mbps":100}}},
+    {"id":"l3-capwap-ap3","name":"AP-03 CAPWAP 控制隧道","layer":"l3","source_port":"ap3:capwap","target_port":"ac2:capwap","direction":"forward","status":"up","supports":["phy-ap3-sw2","phy-sw1-sw2","phy-sw1-ac2"],"extensions":{"cn.easytopo.datacom":{"kind":"wireless","plane":"control","protocol":"CAPWAP","protection":"backup","vlan_id":100,"bandwidth_mbps":100}}},
+    {"id":"l3-capwap-ap4","name":"AP-04 CAPWAP 控制隧道","layer":"l3","source_port":"ap4:capwap","target_port":"ac2:capwap","direction":"forward","status":"degraded","supports":["phy-ap4-sw2","phy-sw1-sw2","phy-sw1-ac2"],"extensions":{"cn.easytopo.datacom":{"kind":"wireless","plane":"control","protocol":"CAPWAP","protection":"backup","vlan_id":100,"bandwidth_mbps":100}}}
+  ],
+  "extensions": {
+    "cn.easytopo.datacom": {"solution":"wlan","topology":"hierarchical","domain":"wireless"}
+  }
+}

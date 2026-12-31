@@ -1,25 +1,32 @@
 [workspace]
 members = [
     "apps/desktop",
+    "apps/plugin-runner",
     "apps/topo-bench",
     "crates/topo-core",
     "crates/topo-layout",
     "crates/topo-fixtures",
+    "crates/topo-plugin",
     "crates/topo-render",
 ]
-exclude = ["vendor/iced_tiny_skia"]
+exclude = ["plugins/examples/campus-dual-table", "vendor/iced_tiny_skia"]
 resolver = "2"
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.88"
 publish = false
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 sha2 = "0.10"
+tempfile = "3.27"
+unicode-normalization = "0.1"
+wasmi = { version = "0.46.0", default-features = false, features = ["std"] }
+wasmparser = { version = "0.228.0", default-features = false, features = ["features", "std", "validate"] }
+zip = { version = "2.6.1", default-features = false, features = ["deflate-miniz"] }
 
 [patch.crates-io]
 iced_tiny_skia = { path = "vendor/iced_tiny_skia" }

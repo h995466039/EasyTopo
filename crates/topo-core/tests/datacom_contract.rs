@@ -131,7 +131,10 @@ fn canonical_vocabulary_and_labels_cover_required_aliases() {
         ("华为无线系统", "wlan"),
         ("华为 无线 系统", "wlan"),
         ("AC", "ac"),
+        ("WLC", "ac"),
+        ("wireless_controller_device", "ac"),
         ("AP", "ap"),
+        ("wireless_access_point", "ap"),
         ("Server", "server"),
         ("Cloud", "cloud"),
         ("其他", "other"),
@@ -209,11 +212,15 @@ fn canonical_vocabulary_and_labels_cover_required_aliases() {
         ("Aggregation", "aggregation"),
         ("汇聚交换机", "aggregation"),
         ("Distribution", "distribution"),
+        ("core_router", "core"),
+        ("aggregation_router", "aggregation"),
+        ("access_router", "access"),
         ("接入层", "access"),
         ("接入交换机", "access"),
         ("collapsed core", "collapsed_core"),
         ("Edge", "edge"),
         ("Gateway", "gateway"),
+        ("gateway_router", "gateway"),
         ("出口路由器", "gateway"),
         ("防火墙", "firewall"),
         ("Hub", "hub"),
@@ -226,6 +233,8 @@ fn canonical_vocabulary_and_labels_cover_required_aliases() {
         ("RR", "rr"),
         ("ASBR", "asbr"),
         ("AC", "ac"),
+        ("WLC", "ac"),
+        ("wireless_lan_controller", "ac"),
         ("AP", "ap"),
         ("Server", "server"),
     ];
@@ -252,6 +261,8 @@ fn canonical_vocabulary_and_labels_cover_required_aliases() {
         ("EVPN", "evpn"),
         ("VXLAN", "vxlan"),
         ("VPN", "vpn"),
+        ("CAPWAP Tunnel", "capwap"),
+        ("GRE Tunnel", "gre"),
         ("MPLS-LSP", "mpls_lsp"),
         ("IPsec", "ipsec"),
         ("tunnel", "tunnel"),
@@ -267,6 +278,10 @@ fn canonical_vocabulary_and_labels_cover_required_aliases() {
     for (input, expected) in [
         ("Underlay", "underlay"),
         ("overlay", "overlay"),
+        ("forwarding", "data"),
+        ("business", "data"),
+        ("业务面", "data"),
+        ("转发面", "data"),
         ("控制面", "control"),
         ("Management", "management"),
     ] {
@@ -286,9 +301,39 @@ fn canonical_vocabulary_and_labels_cover_required_aliases() {
         ("OSPFv2", "ospf"),
         ("IS-IS", "isis"),
         ("BGP4", "bgp"),
+        ("EVPN", "evpn"),
+        ("VXLAN", "vxlan"),
         ("VRRPv3", "vrrp"),
+        ("HSRPv2", "hsrp"),
         ("MLAG", "mlag"),
+        ("M-LAG", "mlag"),
         ("HRP", "hrp"),
+        ("LACP", "lacp"),
+        ("802.3ad", "lacp"),
+        ("MPLS", "mpls"),
+        ("LDP", "ldp"),
+        ("RSVP-TE", "rsvp_te"),
+        ("BFD", "bfd"),
+        ("IPsec", "ipsec"),
+        ("CAPWAP", "capwap"),
+        ("CAPWAP Control", "capwap"),
+        ("capwap_data", "capwap"),
+        ("STP", "stp"),
+        ("802.1D", "stp"),
+        ("IEEE 802.1D", "stp"),
+        ("RSTP", "rstp"),
+        ("802.1w", "rstp"),
+        ("IEEE 802.1w", "rstp"),
+        ("MSTP", "mstp"),
+        ("802.1s", "mstp"),
+        ("IEEE 802.1s", "mstp"),
+        ("VLAN", "vlan"),
+        ("802.1Q", "vlan"),
+        ("IEEE 802.1Q", "vlan"),
+        ("DHCPv4", "dhcp"),
+        ("DHCPv6", "dhcp"),
+        ("ARP", "arp"),
+        ("GRE", "gre"),
     ] {
         assert_eq!(canonical_protocol(input), Some(expected), "{input}");
     }
@@ -342,13 +387,27 @@ fn canonical_vocabulary_and_labels_cover_required_aliases() {
     assert_eq!(device_type_label("CE"), "CE 数据中心交换机");
     assert_eq!(device_type_label("FW"), "FW 防火墙");
     assert_eq!(device_type_label("核心网 路由器"), "路由器");
+    assert_eq!(device_type_label("WLC"), "无线控制器 (AC)");
+    assert_eq!(
+        device_type_label("wireless_access_point"),
+        "无线接入点 (AP)"
+    );
     assert_eq!(domain_label("data_center"), "数据中心");
     assert_eq!(role_label("border_leaf"), "边界 Leaf");
+    assert_eq!(role_label("core_router"), "核心");
+    assert_eq!(role_label("wireless_lan_controller"), "AC");
     assert_eq!(link_kind_label("heartbeat"), "心跳");
+    assert_eq!(link_kind_label("CAPWAP Tunnel"), "CAPWAP");
+    assert_eq!(link_kind_label("GRE Tunnel"), "GRE");
     assert_eq!(plane_label("control"), "控制面");
+    assert_eq!(plane_label("转发面"), "数据面");
     assert_eq!(protection_label("backup"), "备用");
     assert_eq!(protocol_label("VRRPv3"), "VRRP");
     assert_eq!(protocol_label("HRP"), "HRP");
+    assert_eq!(protocol_label("CAPWAP Control"), "CAPWAP");
+    assert_eq!(protocol_label("802.1Q"), "VLAN");
+    assert_eq!(protocol_label("IEEE 802.1D"), "STP");
+    assert_eq!(protocol_label("DHCPv6"), "DHCP");
     assert_eq!(protocol_label("H3C HRP"), "H3C HRP");
     assert_eq!(redundancy_mode_label("active_active"), "双活");
     assert_eq!(redundancy_state_label("standby"), "备用");
@@ -381,6 +440,53 @@ fn canonical_vocabulary_and_labels_cover_required_aliases() {
         ..LinkFacts::default()
     };
     assert!(control_over_peer.is_control_only());
+}
+
+#[test]
+fn protocol_aliases_are_exact_and_unknown_values_keep_trimmed_text() {
+    for (input, expected_label) in [
+        ("OSPF", "OSPF"),
+        ("IS-IS", "IS-IS"),
+        ("BGP", "BGP"),
+        ("EVPN", "EVPN"),
+        ("VXLAN", "VXLAN"),
+        ("VRRP", "VRRP"),
+        ("MLAG", "MLAG"),
+        ("HRP", "HRP"),
+        ("LACP", "LACP"),
+        ("MPLS", "MPLS"),
+        ("LDP", "LDP"),
+        ("RSVP-TE", "RSVP-TE"),
+        ("BFD", "BFD"),
+        ("IPsec", "IPsec"),
+        ("CAPWAP", "CAPWAP"),
+        ("STP", "STP"),
+        ("RSTP", "RSTP"),
+        ("MSTP", "MSTP"),
+        ("VLAN", "VLAN"),
+        ("DHCP", "DHCP"),
+        ("ARP", "ARP"),
+        ("GRE", "GRE"),
+        ("HSRP", "HSRP"),
+    ] {
+        assert_eq!(protocol_label(input), expected_label, "{input}");
+    }
+
+    for unknown in [
+        "H3C HRP",
+        "H3C HSRP",
+        "vendor CAPWAP",
+        "802.1Q-aware",
+        "MPLS L3VPN",
+        "BGP EVPN",
+    ] {
+        assert_eq!(canonical_protocol(unknown), None, "{unknown}");
+    }
+
+    assert_eq!(canonical_protocol("  capwap_control  "), Some("capwap"));
+    assert_eq!(protocol_label("  vendor protocol  "), "vendor protocol");
+    assert_eq!(link_kind_label("  custom tunnel  "), "custom tunnel");
+    assert_eq!(plane_label("  custom plane  "), "custom plane");
 }
 
 #[test]

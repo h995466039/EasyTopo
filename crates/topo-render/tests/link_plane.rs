@@ -722,7 +722,12 @@ fn filtered_selected_and_hovered_links_stay_hidden_and_unpickable() {
         let overlay =
             rasterize_overlay(&scene, &projection, region, &never).expect("overlay renders");
         assert!(
-            overlay.rgba.chunks_exact(4).all(|pixel| pixel[3] == 0),
+            overlay
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[3] == 0),
             "hidden selected and hovered links must not draw overlay pixels at {expected_detail:?}"
         );
         let full = rasterize_full(&scene, &projection, region, &never).expect("full renders");
@@ -761,7 +766,12 @@ fn filtered_selected_and_hovered_links_stay_hidden_and_unpickable() {
     let region = overview.visible_tile_region().expect("overview region");
     let overlay =
         rasterize_overlay(&scene, &overview, region, &never).expect("overview overlay renders");
-    assert!(overlay.rgba.chunks_exact(4).all(|pixel| pixel[3] == 0));
+    assert!(overlay
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|pixel| pixel[3] == 0));
 }
 
 #[test]

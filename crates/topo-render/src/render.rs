@@ -70,7 +70,11 @@ impl RenderedTile {
     }
 
     pub fn alpha_all_opaque(&self) -> bool {
-        self.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255)
+        self.rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel[3] == 255)
     }
 }
 
@@ -88,7 +92,11 @@ impl RenderedImage {
     }
 
     pub fn alpha_all_opaque(&self) -> bool {
-        self.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255)
+        self.rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel[3] == 255)
     }
 }
 
@@ -412,7 +420,7 @@ fn render_overlay_region(
     }
 
     let mut rgba = pixmap.take();
-    for bytes in rgba.chunks_exact_mut(4) {
+    for bytes in rgba.as_chunks_mut::<4>().0 {
         let color =
             tiny_skia::PremultipliedColorU8::from_rgba(bytes[0], bytes[1], bytes[2], bytes[3])
                 .expect("tiny-skia pixmap pixels are premultiplied")

@@ -25,6 +25,7 @@ const DATACOM_OVERVIEW_BUCKET_LIMIT: usize = 8;
 const DATACOM_OVERVIEW_LEVEL_LIMIT: usize = 8;
 const DATACOM_OVERVIEW_REDUNDANCY_LIMIT: usize = 6;
 const DATACOM_OVERVIEW_PLANE_LIMIT: usize = 6;
+const DATACOM_OVERVIEW_TERM_LIMIT: usize = 8;
 pub(super) const REDUNDANCY_PARTNER_PAGE_SIZE: usize = 6;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +72,12 @@ pub(super) struct DatacomOverviewPlane {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct DatacomOverviewTerm {
+    pub(super) label: String,
+    pub(super) count: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct DatacomOverviewView {
     pub(super) has_data: bool,
     pub(super) solution: Option<String>,
@@ -86,6 +93,12 @@ pub(super) struct DatacomOverviewView {
     pub(super) redundancy_group_total: usize,
     pub(super) planes: Vec<DatacomOverviewPlane>,
     pub(super) plane_total: usize,
+    pub(super) protocols: Vec<DatacomOverviewTerm>,
+    pub(super) protocol_total: usize,
+    pub(super) link_kinds: Vec<DatacomOverviewTerm>,
+    pub(super) link_kind_total: usize,
+    pub(super) protections: Vec<DatacomOverviewTerm>,
+    pub(super) protection_total: usize,
     pub(super) issue_count: usize,
 }
 
@@ -230,6 +243,16 @@ pub(super) fn datacom_overview_view(
             })
             .collect::<Vec<_>>()
     };
+    let terms = |source: &[crate::analysis::DatacomLinkTermBucket]| {
+        source
+            .iter()
+            .take(DATACOM_OVERVIEW_TERM_LIMIT)
+            .map(|bucket| DatacomOverviewTerm {
+                label: bucket.label.clone(),
+                count: bucket.count,
+            })
+            .collect::<Vec<_>>()
+    };
 
     DatacomOverviewView {
         has_data: datacom.has_data,
@@ -279,6 +302,12 @@ pub(super) fn datacom_overview_view(
             })
             .collect(),
         plane_total: datacom.planes.len(),
+        protocols: terms(&datacom.protocols),
+        protocol_total: datacom.protocols.len(),
+        link_kinds: terms(&datacom.link_kinds),
+        link_kind_total: datacom.link_kinds.len(),
+        protections: terms(&datacom.protections),
+        protection_total: datacom.protections.len(),
         issue_count: datacom.semantic_issue_count(),
     }
 }
@@ -417,6 +446,25 @@ pub(super) fn datacom_overview_section(
         }
     }
 
+    children.extend(overview_terms_section(
+        "协议",
+        "种",
+        view.protocols,
+        view.protocol_total,
+    ));
+    children.extend(overview_terms_section(
+        "链路类型",
+        "类",
+        view.link_kinds,
+        view.link_kind_total,
+    ));
+    children.extend(overview_terms_section(
+        "保护方式",
+        "类",
+        view.protections,
+        view.protection_total,
+    ));
+
     Some(
         Column::with_children(children)
             .spacing(6)
@@ -470,6 +518,51 @@ fn overview_buckets_section(
         )));
     }
     children
+}
+
+fn overview_terms_section(
+    heading: &'static str,
+    category_unit: &'static str,
+    terms: Vec<DatacomOverviewTerm>,
+    total: usize,
+) -> Vec<Element<'static, Message>> {
+    if total == 0 || terms.is_empty() {
+        return Vec::new();
+    }
+    let omitted = total.saturating_sub(terms.len());
+    let mut children = vec![super::section_line(
+        heading,
+        format!("{total} {category_unit}"),
+    )];
+    children.extend(terms.into_iter().map(overview_term_row));
+    if omitted > 0 {
+        children.push(super::muted_note(format!(
+            "另有 {omitted} {category_unit}未显示（共 {total} {category_unit}）"
+        )));
+    }
+    children
+}
+
+fn overview_term_row(term: DatacomOverviewTerm) -> Element<'static, Message> {
+    container(
+        row![
+            text(term.label)
+                .size(12)
+                .color(ui::TEXT)
+                .wrapping(Wrapping::WordOrGlyph)
+                .width(Length::Fill),
+            text(format!("{} 条", term.count))
+                .size(11)
+                .font(ui::medium_font())
+                .color(ui::TEXT_SECONDARY),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([5, 7])
+    .width(Length::Fill)
+    .style(|_| ui::soft_group_style())
+    .into()
 }
 
 fn overview_note_card(title: String, detail: String, warning: bool) -> Element<'static, Message> {
@@ -1364,14 +1457,15 @@ mod tests {
     use super::{
         anomaly_counts, anomaly_row, anomaly_rows, classification_view, datacom_issue_rows,
         datacom_overview_section, datacom_overview_view, escape_control_chars, link_fact_rows,
-        node_fact_rows, port_fact_rows, rate_label, redundancy_card_page, redundancy_cards,
-        redundancy_instance_count, redundancy_partner_count, redundancy_state_value, AnomalyRow,
-        DATACOM_OVERVIEW_BUCKET_LIMIT, DATACOM_OVERVIEW_LEVEL_LIMIT, DATACOM_OVERVIEW_NAME_LIMIT,
-        DATACOM_OVERVIEW_PLANE_LIMIT, DATACOM_OVERVIEW_REDUNDANCY_LIMIT,
+        node_fact_rows, overview_terms_section, port_fact_rows, rate_label, redundancy_card_page,
+        redundancy_cards, redundancy_instance_count, redundancy_partner_count,
+        redundancy_state_value, AnomalyRow, DATACOM_OVERVIEW_BUCKET_LIMIT,
+        DATACOM_OVERVIEW_LEVEL_LIMIT, DATACOM_OVERVIEW_NAME_LIMIT, DATACOM_OVERVIEW_PLANE_LIMIT,
+        DATACOM_OVERVIEW_REDUNDANCY_LIMIT, DATACOM_OVERVIEW_TERM_LIMIT,
     };
     use crate::analysis::{
-        DatacomLevelBucket, DatacomNodeBucket, DatacomPlaneBucket, DatacomRedundancyBucket,
-        DatacomSummary, FocusTarget, NetworkSummary,
+        DatacomLevelBucket, DatacomLinkTermBucket, DatacomNodeBucket, DatacomPlaneBucket,
+        DatacomRedundancyBucket, DatacomSummary, FocusTarget, NetworkSummary,
     };
     use crate::icons::Icon;
     use crate::samples::SampleId;
@@ -1491,6 +1585,29 @@ mod tests {
         assert_eq!(hrp.mode, "主备");
         assert_eq!(hrp.count, 2);
         assert!(!hrp.ambiguous);
+        let protocol = |label: &str| {
+            view.protocols
+                .iter()
+                .find(|term| term.label == label)
+                .map(|term| term.count)
+        };
+        assert_eq!(protocol("HRP"), Some(1));
+        assert_eq!(protocol("CAPWAP"), Some(2));
+        let link_kind = |label: &str| {
+            view.link_kinds
+                .iter()
+                .find(|term| term.label == label)
+                .map(|term| term.count)
+        };
+        assert_eq!(link_kind("隧道"), Some(2));
+        let protection = |label: &str| {
+            view.protections
+                .iter()
+                .find(|term| term.label == label)
+                .map(|term| term.count)
+        };
+        assert_eq!(protection("主用"), Some(8));
+        assert_eq!(protection("备用"), Some(8));
         assert!(datacom_overview_section(&scene, &summary).is_some());
     }
 
@@ -1544,6 +1661,19 @@ mod tests {
         assert!(planes.contains(&"Underlay"));
         assert!(planes.contains(&"Overlay"));
         assert!(planes.contains(&"管理面"));
+
+        assert!(view
+            .protocols
+            .iter()
+            .any(|term| term.label == "OSPF" && term.count == 8));
+        assert!(view
+            .link_kinds
+            .iter()
+            .any(|term| term.label == "上联" && term.count == 8));
+        assert!(view
+            .protections
+            .iter()
+            .any(|term| term.label == "ECMP" && term.count == 12));
     }
 
     #[test]
@@ -1693,6 +1823,30 @@ mod tests {
                     links: Vec::new(),
                 })
                 .collect(),
+            protocols: (0..12)
+                .map(|index| DatacomLinkTermBucket {
+                    key: format!("protocol-{index}"),
+                    label: format!("Protocol {index}"),
+                    count: index + 1,
+                    links: vec![0; 32],
+                })
+                .collect(),
+            link_kinds: (0..12)
+                .map(|index| DatacomLinkTermBucket {
+                    key: format!("kind-{index}"),
+                    label: format!("Kind {index}"),
+                    count: index + 1,
+                    links: vec![0; 32],
+                })
+                .collect(),
+            protections: (0..12)
+                .map(|index| DatacomLinkTermBucket {
+                    key: format!("protection-{index}"),
+                    label: format!("Protection {index}"),
+                    count: index + 1,
+                    links: vec![0; 32],
+                })
+                .collect(),
             issue_count: 2,
             ..DatacomSummary::default()
         };
@@ -1726,6 +1880,31 @@ mod tests {
         assert_eq!(view.redundancy_group_total, 10);
         assert_eq!(view.planes.len(), DATACOM_OVERVIEW_PLANE_LIMIT);
         assert_eq!(view.plane_total, 9);
+        assert_eq!(view.protocols.len(), DATACOM_OVERVIEW_TERM_LIMIT);
+        assert_eq!(view.protocol_total, 12);
+        assert_eq!(view.link_kinds.len(), DATACOM_OVERVIEW_TERM_LIMIT);
+        assert_eq!(view.link_kind_total, 12);
+        assert_eq!(view.protections.len(), DATACOM_OVERVIEW_TERM_LIMIT);
+        assert_eq!(view.protection_total, 12);
+        for (terms, prefix) in [
+            (&view.protocols, "Protocol"),
+            (&view.link_kinds, "Kind"),
+            (&view.protections, "Protection"),
+        ] {
+            assert_eq!(terms[0].label, format!("{prefix} 0"));
+            assert_eq!(terms[0].count, 1);
+            assert_eq!(
+                terms[DATACOM_OVERVIEW_TERM_LIMIT - 1].label,
+                format!("{prefix} 7")
+            );
+            assert_eq!(
+                terms[DATACOM_OVERVIEW_TERM_LIMIT - 1].count,
+                DATACOM_OVERVIEW_TERM_LIMIT
+            );
+        }
+        let protocol_elements =
+            overview_terms_section("协议", "种", view.protocols.clone(), view.protocol_total);
+        assert_eq!(protocol_elements.len(), DATACOM_OVERVIEW_TERM_LIMIT + 2);
         assert_eq!(view.issue_count, 2);
 
         let mut section = datacom_overview_section(&scene, &summary).expect("overview section");
@@ -1739,6 +1918,34 @@ mod tests {
         let bounds = Rectangle::new(Point::ORIGIN, Size::new(280.0, node.size().height));
         assert!(node.size().width <= 280.01);
         assert_layout_within(Layout::new(&node), bounds);
+    }
+
+    #[test]
+    fn datacom_overview_omits_empty_link_term_sections() {
+        assert!(overview_terms_section("协议", "种", Vec::new(), 0).is_empty());
+
+        let scene = scene_from_value(json!({
+            "schema_version": "1.0",
+            "network_id": "empty-datacom-terms",
+            "name": "Empty datacom terms",
+            "nodes": [
+                {"id": "n1", "name": "N1", "layers": ["physical"]}
+            ],
+            "ports": [],
+            "links": []
+        }));
+        let mut summary = NetworkSummary::from_scene(&scene);
+        summary.datacom = DatacomSummary {
+            has_data: true,
+            ..DatacomSummary::default()
+        };
+        let view = datacom_overview_view(&scene, &summary);
+        assert!(view.protocols.is_empty());
+        assert_eq!(view.protocol_total, 0);
+        assert!(view.link_kinds.is_empty());
+        assert_eq!(view.link_kind_total, 0);
+        assert!(view.protections.is_empty());
+        assert_eq!(view.protection_total, 0);
     }
 
     #[test]

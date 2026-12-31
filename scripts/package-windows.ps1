@@ -6,6 +6,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
 function Fail {
     param([Parameter(Mandatory = $true)][string]$Message)
 
@@ -52,10 +55,56 @@ function Assert-WindowsX64Executable {
     }
 }
 
+function Assert-PluginBundleMatchesWasm {
+    param(
+        [Parameter(Mandatory = $true)][string]$BundlePath,
+        [Parameter(Mandatory = $true)][string]$WasmPath
+    )
+
+    if (-not (Test-Path -LiteralPath $BundlePath -PathType Leaf)) {
+        Fail "missing sample plugin bundle: $BundlePath"
+    }
+    if (-not (Test-Path -LiteralPath $WasmPath -PathType Leaf)) {
+        Fail "missing freshly built sample plugin module: $WasmPath"
+    }
+
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($BundlePath)
+    try {
+        $entry = $archive.GetEntry('parser.wasm')
+        if ($null -eq $entry) {
+            Fail "sample plugin bundle is missing parser.wasm: $BundlePath"
+        }
+
+        $entryStream = $entry.Open()
+        try {
+            $hashAlgorithm = [System.Security.Cryptography.SHA256]::Create()
+            try {
+                $bundledHash = $hashAlgorithm.ComputeHash($entryStream)
+            }
+            finally {
+                $hashAlgorithm.Dispose()
+            }
+        }
+        finally {
+            $entryStream.Dispose()
+        }
+    }
+    finally {
+        $archive.Dispose()
+    }
+
+    $builtHash = (Get-FileHash -LiteralPath $WasmPath -Algorithm SHA256).Hash
+    $bundledHex = [System.BitConverter]::ToString($bundledHash).Replace('-', '')
+    if ($builtHash -cne $bundledHex) {
+        Fail "parser.wasm in $BundlePath does not match freshly built $WasmPath"
+    }
+}
+
 function Assert-CuratedSamples {
     param(
         [Parameter(Mandatory = $true)][string]$Directory,
-        [Parameter(Mandatory = $true)][string[]]$ExpectedFiles
+        [Parameter(Mandatory = $true)][string[]]$ExpectedFiles,
+        [Parameter(Mandatory = $true)][string[]]$ExpectedPluginAssets
     )
 
     if (-not (Test-Path -LiteralPath $Directory -PathType Container)) {
@@ -64,8 +113,10 @@ function Assert-CuratedSamples {
     if (-not (Test-Path -LiteralPath (Join-Path $Directory 'README.md') -PathType Leaf)) {
         Fail "missing curated samples README: $Directory\README.md"
     }
+    $readmePath = Join-Path $Directory 'README.md'
+    $readmeText = [System.IO.File]::ReadAllText($readmePath)
 
-    $actualFiles = @(Get-ChildItem -LiteralPath $Directory -Filter '*.topo.json' -File)
+    $actualFiles = @(Get-ChildItem -LiteralPath $Directory -Filter '*.topo.json' -File -Force)
     if ($actualFiles.Count -ne $ExpectedFiles.Count) {
         Fail "expected $($ExpectedFiles.Count) curated .topo.json files in $Directory, found $($actualFiles.Count)"
     }
@@ -73,13 +124,50 @@ function Assert-CuratedSamples {
         if (-not (Test-Path -LiteralPath (Join-Path $Directory $fileName) -PathType Leaf)) {
             Fail "missing curated sample file: $(Join-Path $Directory $fileName)"
         }
+        if (-not $readmeText.Contains($fileName)) {
+            Fail "curated samples README does not list $fileName"
+        }
+    }
+
+    $expectedEntries = @('README.md')
+    $expectedEntries += $ExpectedFiles
+    $expectedEntries += $ExpectedPluginAssets
+    $expectedEntries = @($expectedEntries | Sort-Object)
+
+    $directoryRoot = (Get-Item -LiteralPath $Directory).FullName.TrimEnd('\', '/')
+    $pathPrefix = $directoryRoot + [System.IO.Path]::DirectorySeparatorChar
+    $actualEntries = @(
+        Get-ChildItem -LiteralPath $directoryRoot -Recurse -File -Force |
+            ForEach-Object {
+                $_.FullName.Substring($pathPrefix.Length).Replace('\', '/')
+            } |
+            Sort-Object
+    )
+    if ($actualEntries.Count -ne $expectedEntries.Count) {
+        Fail "samples directory $directoryRoot must match the strict file allowlist; expected $($expectedEntries.Count) files, found $($actualEntries.Count)"
+    }
+    for ($index = 0; $index -lt $expectedEntries.Count; $index++) {
+        if ($actualEntries[$index] -cne $expectedEntries[$index]) {
+            Fail "samples directory $directoryRoot contains an unexpected or missing entry; expected $($expectedEntries[$index]), found $($actualEntries[$index])"
+        }
+    }
+
+    foreach ($relativePath in $ExpectedPluginAssets) {
+        $assetPath = Join-Path $Directory $relativePath
+        if (-not (Test-Path -LiteralPath $assetPath -PathType Leaf)) {
+            Fail "missing plugin asset: $assetPath"
+        }
+        if ((Get-Item -LiteralPath $assetPath).Length -le 0) {
+            Fail "plugin asset is empty: $assetPath"
+        }
     }
 }
 
 function Assert-WindowsArchive {
     param(
         [Parameter(Mandatory = $true)][string]$ArchivePath,
-        [Parameter(Mandatory = $true)][string[]]$ExpectedSampleFiles
+        [Parameter(Mandatory = $true)][string[]]$ExpectedSampleFiles,
+        [Parameter(Mandatory = $true)][string[]]$ExpectedPluginAssets
     )
 
     if (-not (Test-Path -LiteralPath $ArchivePath -PathType Leaf)) {
@@ -91,12 +179,14 @@ function Assert-WindowsArchive {
         [System.IO.Compression.ZipArchiveMode]::Read
     )
     try {
-        foreach ($required in @(
+        $requiredEntries = @(
             'EasyTopo.exe',
+            'plugin-runner.exe',
             'THIRD_PARTY_NOTICES.md',
-            'LICENSES/iced-LICENSE',
-            'samples/README.md'
-        )) {
+            'LICENSES/iced-LICENSE'
+        )
+
+        foreach ($required in $requiredEntries) {
             $entries = @($archive.Entries | Where-Object { $_.FullName -ceq $required })
             if ($entries.Count -ne 1) {
                 Fail "Windows archive must contain exactly one $required entry, found $($entries.Count)"
@@ -106,23 +196,22 @@ function Assert-WindowsArchive {
             }
         }
 
-        $expectedSampleEntries = @(
-            $ExpectedSampleFiles |
-                ForEach-Object { "samples/$_" } |
-                Sort-Object
-        )
+        $expectedSampleEntries = @('samples/README.md')
+        $expectedSampleEntries += @($ExpectedSampleFiles | ForEach-Object { "samples/$_" })
+        $expectedSampleEntries += @($ExpectedPluginAssets | ForEach-Object { "samples/$_" })
+        $expectedSampleEntries = @($expectedSampleEntries | Sort-Object)
         $actualSampleEntries = @(
             $archive.Entries |
-                Where-Object { $_.FullName -match '^samples/[^/]+\.topo\.json$' } |
+                Where-Object { $_.FullName -cmatch '^samples/' } |
                 Sort-Object FullName
         )
         if ($actualSampleEntries.Count -ne $expectedSampleEntries.Count) {
-            Fail "expected $($expectedSampleEntries.Count) curated .topo.json entries in Windows archive, found $($actualSampleEntries.Count)"
+            Fail "expected $($expectedSampleEntries.Count) samples entries in Windows archive, found $($actualSampleEntries.Count)"
         }
         for ($index = 0; $index -lt $expectedSampleEntries.Count; $index++) {
             $actualName = $actualSampleEntries[$index].FullName
             if ($actualName -cne $expectedSampleEntries[$index]) {
-                Fail "unexpected Windows archive sample entry: $actualName"
+                Fail "unexpected or missing Windows archive sample entry; expected $($expectedSampleEntries[$index]), found $actualName"
             }
             if ($actualSampleEntries[$index].Length -le 0) {
                 Fail "Windows archive entry is empty: $actualName"
@@ -143,6 +232,16 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
+$repoRoot = [System.IO.Path]::GetFullPath($repoRoot)
+
+if (-not [string]::IsNullOrWhiteSpace($env:CARGO_TARGET_DIR)) {
+    $configuredTargetDir = $env:CARGO_TARGET_DIR
+    if (-not [System.IO.Path]::IsPathRooted($configuredTargetDir)) {
+        $configuredTargetDir = Join-Path $repoRoot $configuredTargetDir
+    }
+    $env:CARGO_TARGET_DIR = [System.IO.Path]::GetFullPath($configuredTargetDir)
+}
+
 $manifestPath = Join-Path $repoRoot 'Cargo.toml'
 $target = 'x86_64-pc-windows-msvc'
 
@@ -154,8 +253,8 @@ if (-not $NoBuild) {
         $env:RUSTFLAGS = "$($env:RUSTFLAGS) -C target-feature=+crt-static"
     }
 
-    Write-Host 'Building desktop release for Windows x64...'
-    & cargo build --manifest-path $manifestPath --release --locked --target $target -p desktop
+    Write-Host 'Building desktop and plugin runner releases for Windows x64...'
+    & cargo build --manifest-path $manifestPath --release --locked --target $target -p desktop -p plugin-runner
     if ($LASTEXITCODE -ne 0) {
         Fail 'cargo build failed'
     }
@@ -184,33 +283,73 @@ if (-not $packageParent.StartsWith($targetPrefix, [System.StringComparison]::Ord
 }
 
 $binaryPath = Join-Path $targetRoot (Join-Path $target 'release\desktop.exe')
+$runnerBinaryPath = Join-Path $targetRoot (Join-Path $target 'release\plugin-runner.exe')
 $noticeSource = Join-Path $repoRoot 'apps\desktop\THIRD_PARTY_NOTICES.md'
 $licenseSource = Join-Path $repoRoot 'vendor\iced_tiny_skia\LICENSE'
+$samplePluginBuilder = Join-Path $repoRoot 'scripts\build-sample-plugin.ps1'
 $samplesSource = Join-Path $repoRoot 'samples'
+$samplePluginBundle = Join-Path $samplesSource 'plugins\campus-dual-table.etplugin'
+$samplePluginWasm = Join-Path $targetRoot (Join-Path 'wasm32-unknown-unknown\release' 'campus_dual_table.wasm')
 $expectedSampleFiles = @(
+    'access-chain.topo.json',
     'branch-security.topo.json',
+    'campus-10000.topo.json',
+    'campus-3000.topo.json',
+    'campus-fabric.topo.json',
     'campus-workbench.topo.json',
+    'collapsed-core-campus.topo.json',
     'core-access-composites.topo.json',
+    'dual-hub-campus.topo.json',
+    'enterprise-mesh.topo.json',
     'evpn-datacenter.topo.json',
+    'ip-bearer-dual-homing.topo.json',
+    'ip-bearer-mesh.topo.json',
+    'metro-ring.topo.json',
+    'minimal-campus.topo.json',
+    'mixed-enterprise.topo.json',
     'provider-mpls-wan.topo.json',
-    'spine-leaf-datacenter.topo.json'
+    'sd-wan-hub-spoke.topo.json',
+    'security-edge-ha.topo.json',
+    'spine-leaf-datacenter.topo.json',
+    'wlan-campus.topo.json'
+)
+$expectedPluginAssets = @(
+    'plugins/campus-dual-table.etplugin',
+    'plugin-inputs/campus-dual-table/dual-table/inventory.csv',
+    'plugin-inputs/campus-dual-table/dual-table/circuits.csv',
+    'plugin-inputs/campus-dual-table/merged/campus.dump',
+    'plugin-inputs/campus-dual-table/expected.topo.json'
 )
 $stageDir = Join-Path $packageParent 'EasyTopo-Windows-x64'
 $archiveName = "EasyTopo-$version-windows-x64.zip"
 $archivePath = Join-Path $packageParent $archiveName
 $checksumPath = Join-Path $packageParent "EasyTopo-$version-windows-x64.sha256"
 
-if (-not $NoBuild -and -not (Test-Path -LiteralPath $binaryPath -PathType Leaf)) {
-    Fail "missing release binary: $binaryPath"
+foreach ($path in @($binaryPath, $runnerBinaryPath)) {
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        Fail "missing release binary: $path"
+    }
 }
 Assert-WindowsX64Executable -Path $binaryPath
+Assert-WindowsX64Executable -Path $runnerBinaryPath
 
-foreach ($required in @($noticeSource, $licenseSource)) {
+foreach ($required in @($noticeSource, $licenseSource, $samplePluginBuilder)) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
         Fail "missing required package file: $required"
     }
 }
-Assert-CuratedSamples -Directory $samplesSource -ExpectedFiles $expectedSampleFiles
+
+Write-Host 'Rebuilding sample plugin from current source...'
+& $samplePluginBuilder
+if ($LASTEXITCODE -ne 0) {
+    Fail "sample plugin build failed with exit code $LASTEXITCODE"
+}
+Assert-PluginBundleMatchesWasm -BundlePath $samplePluginBundle -WasmPath $samplePluginWasm
+
+Assert-CuratedSamples `
+    -Directory $samplesSource `
+    -ExpectedFiles $expectedSampleFiles `
+    -ExpectedPluginAssets $expectedPluginAssets
 
 foreach ($path in @($stageDir, $archivePath, $checksumPath)) {
     if (Test-Path -LiteralPath $path) {
@@ -222,13 +361,14 @@ $licensesDir = Join-Path $stageDir 'LICENSES'
 New-Item -ItemType Directory -Path $licensesDir -Force | Out-Null
 
 Copy-Item -LiteralPath $binaryPath -Destination (Join-Path $stageDir 'EasyTopo.exe')
+Copy-Item -LiteralPath $runnerBinaryPath -Destination (Join-Path $stageDir 'plugin-runner.exe')
 Copy-Item -LiteralPath $noticeSource -Destination (Join-Path $stageDir 'THIRD_PARTY_NOTICES.md')
 Copy-Item -LiteralPath $licenseSource -Destination (Join-Path $licensesDir 'iced-LICENSE')
 Copy-Item -LiteralPath $samplesSource -Destination (Join-Path $stageDir 'samples') -Recurse
-Assert-CuratedSamples -Directory (Join-Path $stageDir 'samples') -ExpectedFiles $expectedSampleFiles
-
-Add-Type -AssemblyName System.IO.Compression
-Add-Type -AssemblyName System.IO.Compression.FileSystem
+Assert-CuratedSamples `
+    -Directory (Join-Path $stageDir 'samples') `
+    -ExpectedFiles $expectedSampleFiles `
+    -ExpectedPluginAssets $expectedPluginAssets
 
 $archive = [System.IO.Compression.ZipFile]::Open(
     $archivePath,
@@ -249,7 +389,10 @@ finally {
     $archive.Dispose()
 }
 
-Assert-WindowsArchive -ArchivePath $archivePath -ExpectedSampleFiles $expectedSampleFiles
+Assert-WindowsArchive `
+    -ArchivePath $archivePath `
+    -ExpectedSampleFiles $expectedSampleFiles `
+    -ExpectedPluginAssets $expectedPluginAssets
 
 $archiveHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
 [System.IO.File]::WriteAllText(

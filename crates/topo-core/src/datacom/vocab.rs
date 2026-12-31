@@ -349,12 +349,25 @@ const DEVICE_TYPES: &[Term] = &[
     Term {
         code: "ac",
         label: "无线控制器 (AC)",
-        aliases: &["access_controller", "wireless_ac", "无线控制器", "ac控制器"],
+        aliases: &[
+            "access_controller",
+            "wireless_ac",
+            "wireless_controller_device",
+            "wlc",
+            "无线控制器",
+            "ac控制器",
+        ],
     },
     Term {
         code: "ap",
         label: "无线接入点 (AP)",
-        aliases: &["access_point", "wireless_ap", "无线接入点", "ap接入点"],
+        aliases: &[
+            "access_point",
+            "wireless_ap",
+            "wireless_access_point",
+            "无线接入点",
+            "ap接入点",
+        ],
     },
     Term {
         code: "server",
@@ -447,6 +460,7 @@ const ROLES: &[Term] = &[
         label: "核心",
         aliases: &[
             "core_switch",
+            "core_router",
             "核心",
             "核心层",
             "核心设备",
@@ -460,6 +474,7 @@ const ROLES: &[Term] = &[
         aliases: &[
             "agg",
             "agg_switch",
+            "aggregation_router",
             "汇聚",
             "汇聚层",
             "汇聚设备",
@@ -485,6 +500,7 @@ const ROLES: &[Term] = &[
         aliases: &[
             "access_switch",
             "access_layer",
+            "access_router",
             "接入",
             "接入层",
             "接入设备",
@@ -505,7 +521,14 @@ const ROLES: &[Term] = &[
     Term {
         code: "gateway",
         label: "网关",
-        aliases: &["gw", "网关设备", "出口路由", "出口路由器", "出口网关"],
+        aliases: &[
+            "gw",
+            "gateway_router",
+            "网关设备",
+            "出口路由",
+            "出口路由器",
+            "出口网关",
+        ],
     },
     Term {
         code: "firewall",
@@ -564,7 +587,13 @@ const ROLES: &[Term] = &[
     Term {
         code: "ac",
         label: "AC",
-        aliases: &["wireless_controller", "无线控制器", "ac控制器"],
+        aliases: &[
+            "wireless_controller",
+            "wireless_lan_controller",
+            "wlc",
+            "无线控制器",
+            "ac控制器",
+        ],
     },
     Term {
         code: "ap",
@@ -670,6 +699,22 @@ const LINK_KINDS: &[Term] = &[
         aliases: &["vpn_link"],
     },
     Term {
+        code: "capwap",
+        label: "CAPWAP",
+        aliases: &[
+            "capwap_tunnel",
+            "capwap_link",
+            "capwap_control",
+            "capwap_data",
+            "capwap隧道",
+        ],
+    },
+    Term {
+        code: "gre",
+        label: "GRE",
+        aliases: &["gre_tunnel", "gre_link", "gre隧道"],
+    },
+    Term {
         code: "mpls_lsp",
         label: "MPLS LSP",
         aliases: &["mpls_lsp_link", "lsp"],
@@ -716,6 +761,21 @@ const PLANES: &[Term] = &[
         code: "overlay",
         label: "Overlay",
         aliases: &["叠加", "叠加层", "覆盖层"],
+    },
+    Term {
+        code: "data",
+        label: "数据面",
+        aliases: &[
+            "data_plane",
+            "forwarding",
+            "forwarding_plane",
+            "business",
+            "business_plane",
+            "业务",
+            "业务面",
+            "转发",
+            "转发面",
+        ],
     },
     Term {
         code: "control",
@@ -773,6 +833,187 @@ const PROTECTIONS: &[Term] = &[
         code: "none",
         label: "无保护",
         aliases: &["unprotected", "无", "无保护"],
+    },
+];
+
+const PROTOCOLS: &[Term] = &[
+    Term {
+        code: "ospf",
+        label: "OSPF",
+        aliases: &[
+            "ospf2",
+            "ospf_2",
+            "ospfv2",
+            "ospf3",
+            "ospf_3",
+            "ospfv3",
+            "ospf_link",
+        ],
+    },
+    Term {
+        code: "isis",
+        label: "IS-IS",
+        aliases: &["is_is", "isis_link"],
+    },
+    Term {
+        code: "bgp",
+        label: "BGP",
+        aliases: &["bgp4", "bgp_4", "bgp_link"],
+    },
+    Term {
+        code: "evpn",
+        label: "EVPN",
+        aliases: &["evpn_link"],
+    },
+    Term {
+        code: "vxlan",
+        label: "VXLAN",
+        aliases: &["vxlan_tunnel", "vxlan_link"],
+    },
+    Term {
+        code: "mpls",
+        label: "MPLS",
+        aliases: &[],
+    },
+    Term {
+        code: "ldp",
+        label: "LDP",
+        aliases: &[],
+    },
+    Term {
+        code: "rsvp_te",
+        label: "RSVP-TE",
+        aliases: &[],
+    },
+    Term {
+        code: "vrrp",
+        label: "VRRP",
+        aliases: &[
+            "vrrp2",
+            "vrrp_2",
+            "vrrpv2",
+            "vrrp3",
+            "vrrp_3",
+            "vrrpv3",
+            "vrrp_instance",
+        ],
+    },
+    Term {
+        code: "hsrp",
+        label: "HSRP",
+        aliases: &[
+            "hsrp1",
+            "hsrpv1",
+            "hsrp2",
+            "hsrpv2",
+            "hot_standby_router_protocol",
+        ],
+    },
+    Term {
+        code: "hrp",
+        label: "HRP",
+        aliases: &["hrp_link"],
+    },
+    Term {
+        code: "mlag",
+        label: "MLAG",
+        aliases: &["m_lag"],
+    },
+    Term {
+        code: "lacp",
+        label: "LACP",
+        aliases: &[
+            "link_aggregation_control_protocol",
+            "802_3ad",
+            "ieee_802_3ad",
+            "ieee802_3ad",
+        ],
+    },
+    Term {
+        code: "bfd",
+        label: "BFD",
+        aliases: &[],
+    },
+    Term {
+        code: "ipsec",
+        label: "IPsec",
+        aliases: &[],
+    },
+    Term {
+        code: "capwap",
+        label: "CAPWAP",
+        aliases: &[
+            "capwap_control",
+            "capwap_control_channel",
+            "capwap_data",
+            "capwap_data_channel",
+        ],
+    },
+    Term {
+        code: "stp",
+        label: "STP",
+        aliases: &[
+            "spanning_tree",
+            "spanning_tree_protocol",
+            "802_1d",
+            "ieee_802_1d",
+            "ieee802_1d",
+        ],
+    },
+    Term {
+        code: "rstp",
+        label: "RSTP",
+        aliases: &[
+            "rapid_spanning_tree",
+            "rapid_spanning_tree_protocol",
+            "802_1w",
+            "ieee_802_1w",
+            "ieee802_1w",
+        ],
+    },
+    Term {
+        code: "mstp",
+        label: "MSTP",
+        aliases: &[
+            "multiple_spanning_tree",
+            "multiple_spanning_tree_protocol",
+            "802_1s",
+            "ieee_802_1s",
+            "ieee802_1s",
+        ],
+    },
+    Term {
+        code: "vlan",
+        label: "VLAN",
+        aliases: &[
+            "802_1q",
+            "ieee_802_1q",
+            "ieee802_1q",
+            "dot1q",
+            "802_1q_vlan",
+            "ieee_802_1q_vlan",
+        ],
+    },
+    Term {
+        code: "dhcp",
+        label: "DHCP",
+        aliases: &[
+            "dhcp4",
+            "dhcpv4",
+            "dhcp6",
+            "dhcpv6",
+            "dynamic_host_configuration_protocol",
+        ],
+    },
+    Term {
+        code: "arp",
+        label: "ARP",
+        aliases: &["address_resolution_protocol"],
+    },
+    Term {
+        code: "gre",
+        label: "GRE",
+        aliases: &["gre_tunnel", "gre_link", "generic_routing_encapsulation"],
     },
 ];
 
@@ -999,26 +1240,7 @@ pub fn canonical_protection(value: &str) -> Option<&'static str> {
 /// Returns the stable code for a common networking protocol, when recognized.
 #[must_use]
 pub fn canonical_protocol(value: &str) -> Option<&'static str> {
-    match normalized_key(value).as_ref() {
-        "ospf" | "ospf2" | "ospf_2" | "ospfv2" | "ospf3" | "ospf_3" | "ospfv3" | "ospf_link" => {
-            Some("ospf")
-        }
-        "isis" | "is_is" | "isis_link" => Some("isis"),
-        "bgp" | "bgp4" | "bgp_4" | "bgp_link" => Some("bgp"),
-        "evpn" | "evpn_link" => Some("evpn"),
-        "vxlan" | "vxlan_tunnel" | "vxlan_link" => Some("vxlan"),
-        "vrrp" | "vrrp2" | "vrrp_2" | "vrrpv2" | "vrrp3" | "vrrp_3" | "vrrpv3"
-        | "vrrp_instance" => Some("vrrp"),
-        "mlag" | "m_lag" => Some("mlag"),
-        "hrp" | "hrp_link" => Some("hrp"),
-        "lacp" | "link_aggregation_control_protocol" | "802_3ad" | "ieee_802_3ad" => Some("lacp"),
-        "mpls" => Some("mpls"),
-        "ldp" => Some("ldp"),
-        "rsvp_te" => Some("rsvp_te"),
-        "bfd" => Some("bfd"),
-        "ipsec" => Some("ipsec"),
-        _ => None,
-    }
+    lookup(PROTOCOLS, value).map(|term| term.code)
 }
 
 /// Returns the stable code for a declared redundancy mode, when recognized.
@@ -1091,29 +1313,7 @@ pub fn protection_label(value: &str) -> String {
 /// Returns a display label for a common protocol, preserving unknown terms.
 #[must_use]
 pub fn protocol_label(value: &str) -> String {
-    canonical_protocol(value).map_or_else(
-        || value.trim().to_owned(),
-        |code| {
-            match code {
-                "ospf" => "OSPF",
-                "isis" => "IS-IS",
-                "bgp" => "BGP",
-                "evpn" => "EVPN",
-                "vxlan" => "VXLAN",
-                "vrrp" => "VRRP",
-                "mlag" => "MLAG",
-                "hrp" => "HRP",
-                "lacp" => "LACP",
-                "mpls" => "MPLS",
-                "ldp" => "LDP",
-                "rsvp_te" => "RSVP-TE",
-                "bfd" => "BFD",
-                "ipsec" => "IPsec",
-                _ => code,
-            }
-            .to_owned()
-        },
-    )
+    label(PROTOCOLS, value)
 }
 
 /// Returns a Chinese display label for a redundancy mode, preserving unknown terms.

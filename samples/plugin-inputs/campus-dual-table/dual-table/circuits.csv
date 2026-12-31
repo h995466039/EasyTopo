@@ -1,0 +1,2 @@
+circuit_id,left_device,left_key,right_device,right_key,type,state
+phy-2,pe-01,p2,ag-01,p2,PHY,D

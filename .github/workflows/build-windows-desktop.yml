@@ -15,7 +15,7 @@ jobs:
   build-windows-desktop:
     name: Windows x64 desktop
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -27,6 +27,10 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
+
+      - name: Install WebAssembly target
+        shell: pwsh
+        run: rustup target add wasm32-unknown-unknown
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -41,17 +45,35 @@ jobs:
         shell: pwsh
         run: |
           $exe = "target/package/EasyTopo-Windows-x64/EasyTopo.exe"
+          $runner = "target/package/EasyTopo-Windows-x64/plugin-runner.exe"
           $samples = "target/package/EasyTopo-Windows-x64/samples"
-          if (-not (Test-Path -LiteralPath (Join-Path $samples "README.md") -PathType Leaf)) {
+          $readmePath = Join-Path $samples "README.md"
+          if (-not (Test-Path -LiteralPath $readmePath -PathType Leaf)) {
             throw "Packaged samples README is missing"
           }
+          $readmeText = [System.IO.File]::ReadAllText($readmePath)
           $expectedSamples = @(
+            "access-chain.topo.json",
             "branch-security.topo.json",
+            "campus-10000.topo.json",
+            "campus-3000.topo.json",
+            "campus-fabric.topo.json",
             "campus-workbench.topo.json",
+            "collapsed-core-campus.topo.json",
             "core-access-composites.topo.json",
+            "dual-hub-campus.topo.json",
+            "enterprise-mesh.topo.json",
             "evpn-datacenter.topo.json",
+            "ip-bearer-dual-homing.topo.json",
+            "ip-bearer-mesh.topo.json",
+            "metro-ring.topo.json",
+            "minimal-campus.topo.json",
+            "mixed-enterprise.topo.json",
             "provider-mpls-wan.topo.json",
-            "spine-leaf-datacenter.topo.json"
+            "sd-wan-hub-spoke.topo.json",
+            "security-edge-ha.topo.json",
+            "spine-leaf-datacenter.topo.json",
+            "wlan-campus.topo.json"
           )
           $actualSamples = @(Get-ChildItem -LiteralPath $samples -Filter "*.topo.json" -File)
           if ($actualSamples.Count -ne $expectedSamples.Count) {
@@ -61,11 +83,64 @@ jobs:
             if (-not (Test-Path -LiteralPath (Join-Path $samples $sample) -PathType Leaf)) {
               throw "Packaged sample is missing: $sample"
             }
+            if (-not $readmeText.Contains($sample)) {
+              throw "Packaged samples README does not list $sample"
+            }
           }
-          $process = Start-Process -FilePath $exe -ArgumentList "--help" -Wait -PassThru
-          if ($process.ExitCode -ne 0) {
-            throw "Packaged executable exited with code $($process.ExitCode)"
+          $pluginAssets = @(
+            "plugins/campus-dual-table.etplugin",
+            "plugin-inputs/campus-dual-table/dual-table/inventory.csv",
+            "plugin-inputs/campus-dual-table/dual-table/circuits.csv",
+            "plugin-inputs/campus-dual-table/merged/campus.dump",
+            "plugin-inputs/campus-dual-table/expected.topo.json"
+          )
+          foreach ($relativeAsset in $pluginAssets) {
+            $asset = Join-Path $samples $relativeAsset
+            if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) {
+              throw "Packaged plugin asset is missing: $asset"
+            }
+            if ((Get-Item -LiteralPath $asset).Length -le 0) {
+              throw "Packaged plugin asset is empty: $asset"
+            }
           }
+          $expectedSampleEntries = @("README.md") + $expectedSamples + $pluginAssets
+          $expectedSampleEntries = @($expectedSampleEntries | Sort-Object)
+          $sampleRoot = (Get-Item -LiteralPath $samples).FullName.TrimEnd('\', '/')
+          $samplePrefix = $sampleRoot + [System.IO.Path]::DirectorySeparatorChar
+          $actualSampleEntries = @(
+            Get-ChildItem -LiteralPath $sampleRoot -Recurse -File -Force |
+              ForEach-Object {
+                $_.FullName.Substring($samplePrefix.Length).Replace('\', '/')
+              } |
+              Sort-Object
+          )
+          if ($actualSampleEntries.Count -ne $expectedSampleEntries.Count) {
+            throw "Packaged samples must match the strict file allowlist; expected $($expectedSampleEntries.Count) files, found $($actualSampleEntries.Count)"
+          }
+          for ($index = 0; $index -lt $expectedSampleEntries.Count; $index++) {
+            if ($actualSampleEntries[$index] -cne $expectedSampleEntries[$index]) {
+              throw "Packaged samples contain an unexpected or missing entry; expected $($expectedSampleEntries[$index]), found $($actualSampleEntries[$index])"
+            }
+          }
+          foreach ($executable in @($exe, $runner)) {
+            if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
+              throw "Packaged executable is missing: $executable"
+            }
+            $process = Start-Process -FilePath $executable -ArgumentList "--help" -Wait -PassThru
+            if ($process.ExitCode -ne 0) {
+              throw "Packaged executable exited with code $($process.ExitCode): $executable"
+            }
+          }
+
+      - name: Build plugin runner for tests
+        shell: pwsh
+        run: cargo build --locked -p plugin-runner
+
+      - name: Run workspace tests
+        shell: pwsh
+        env:
+          EASYTOPO_REQUIRE_PLUGIN_RUNNER: "1"
+        run: cargo test --workspace --all-targets --locked
 
       - name: Upload Windows desktop directory
         uses: actions/upload-artifact@v7

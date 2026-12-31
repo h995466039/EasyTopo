@@ -15,9 +15,10 @@ usage() {
     cat <<'EOF'
 Usage: scripts/package-macos.sh [--no-build]
 
-Build the desktop crate offline (unless --no-build is supplied), assemble an
-ad-hoc signed arm64 EasyTopo.app bundle, create EasyTopo.zip, and verify the
-signature after extracting the archive into a temporary directory.
+Build the desktop and plugin-runner crates offline (unless --no-build is
+supplied), rebuild the sample plugin from source, assemble an ad-hoc signed
+arm64 EasyTopo.app bundle, create EasyTopo.zip, and verify the signature after
+extracting the archive into a temporary directory.
 EOF
 }
 
@@ -57,48 +58,154 @@ done
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
-binary_path="$repo_root/target/release/desktop"
+if [[ -z "${CARGO_TARGET_DIR:-}" ]]; then
+    target_root="$repo_root/target"
+elif [[ "${CARGO_TARGET_DIR}" = /* ]]; then
+    target_root="${CARGO_TARGET_DIR}"
+else
+    target_root="$repo_root/${CARGO_TARGET_DIR}"
+fi
+binary_path="$target_root/release/desktop"
+runner_binary_path="$target_root/release/plugin-runner"
 icon_source="$repo_root/apps/desktop/assets/EasyTopo.icns"
 notice_source="$repo_root/apps/desktop/THIRD_PARTY_NOTICES.md"
 samples_source="$repo_root/samples"
+sample_plugin_builder="$repo_root/scripts/build-sample-plugin.sh"
+sample_plugin_bundle="$samples_source/plugins/campus-dual-table.etplugin"
+sample_plugin_wasm="$target_root/wasm32-unknown-unknown/release/campus_dual_table.wasm"
 expected_sample_files=(
+    "access-chain.topo.json"
     "branch-security.topo.json"
+    "campus-10000.topo.json"
+    "campus-3000.topo.json"
+    "campus-fabric.topo.json"
     "campus-workbench.topo.json"
+    "collapsed-core-campus.topo.json"
     "core-access-composites.topo.json"
+    "dual-hub-campus.topo.json"
+    "enterprise-mesh.topo.json"
     "evpn-datacenter.topo.json"
+    "ip-bearer-dual-homing.topo.json"
+    "ip-bearer-mesh.topo.json"
+    "metro-ring.topo.json"
+    "minimal-campus.topo.json"
+    "mixed-enterprise.topo.json"
     "provider-mpls-wan.topo.json"
+    "sd-wan-hub-spoke.topo.json"
+    "security-edge-ha.topo.json"
     "spine-leaf-datacenter.topo.json"
+    "wlan-campus.topo.json"
+)
+expected_plugin_assets=(
+    "plugins/campus-dual-table.etplugin"
+    "plugin-inputs/campus-dual-table/dual-table/inventory.csv"
+    "plugin-inputs/campus-dual-table/dual-table/circuits.csv"
+    "plugin-inputs/campus-dual-table/merged/campus.dump"
+    "plugin-inputs/campus-dual-table/expected.topo.json"
+)
+expected_sample_bundle_files=(
+    "README.md"
+    "${expected_sample_files[@]}"
+    "${expected_plugin_assets[@]}"
 )
 lockfile="$repo_root/Cargo.lock"
 dist_dir="$repo_root/dist"
 app_destination="$dist_dir/$APP_NAME.app"
 zip_destination="$dist_dir/$APP_NAME.zip"
 
-for required in vtool lipo codesign plutil ditto iconutil shasum awk; do
+assert_sample_bundle() {
+    local directory="$1"
+    local readme_path="$directory/README.md"
+    local actual_sample_count
+    local readme_text
+    local sample_file
+    local asset_file
+    local asset_path
+    local actual_entries
+    local expected_entries
+
+    [[ -d "$directory" ]] ||
+        fail "missing curated samples directory at $directory"
+    [[ -f "$readme_path" ]] ||
+        fail "missing curated samples README at $readme_path"
+    readme_text="$(< "$readme_path")"
+    actual_sample_count="$(
+        find "$directory" -maxdepth 1 -type f -name '*.topo.json' | wc -l | tr -d ' '
+    )"
+    [[ "$actual_sample_count" -eq "${#expected_sample_files[@]}" ]] ||
+        fail "expected ${#expected_sample_files[@]} curated .topo.json files in $directory, found $actual_sample_count"
+    for sample_file in "${expected_sample_files[@]}"; do
+        [[ -f "$directory/$sample_file" ]] ||
+            fail "missing curated sample file: $directory/$sample_file"
+        [[ "$readme_text" == *"$sample_file"* ]] ||
+            fail "curated samples README at $readme_path does not list $sample_file"
+    done
+
+    actual_entries="$(
+        cd "$directory"
+        find . ! -type d -print | sed 's#^\./##' | LC_ALL=C sort
+    )"
+    expected_entries="$(
+        printf '%s\n' "${expected_sample_bundle_files[@]}" | LC_ALL=C sort
+    )"
+    [[ "$actual_entries" == "$expected_entries" ]] ||
+        fail "samples directory $directory does not match the strict file allowlist"
+
+    for asset_file in "${expected_plugin_assets[@]}"; do
+        asset_path="$directory/$asset_file"
+        [[ -f "$asset_path" && -s "$asset_path" ]] ||
+            fail "missing or empty plugin asset: $asset_path"
+    done
+}
+
+assert_plugin_bundle_matches_wasm() {
+    local bundle_path="$1"
+    local wasm_path="$2"
+    local built_digest
+    local bundled_digest
+
+    [[ -f "$bundle_path" && -s "$bundle_path" ]] ||
+        fail "missing or empty sample plugin bundle: $bundle_path"
+    [[ -f "$wasm_path" && -s "$wasm_path" ]] ||
+        fail "missing or empty freshly built sample plugin module: $wasm_path"
+
+    built_digest="$(shasum -a 256 "$wasm_path" | awk '{ print $1 }')"
+    bundled_digest="$(
+        unzip -p "$bundle_path" parser.wasm | shasum -a 256 | awk '{ print $1 }'
+    )" || fail "could not read parser.wasm from $bundle_path"
+    [[ "$built_digest" == "$bundled_digest" ]] ||
+        fail "parser.wasm in $bundle_path does not match freshly built $wasm_path"
+}
+
+assert_macos_arm64_executable() {
+    local executable_path="$1"
+    local binary_arches
+    local build_info
+
+    [[ -x "$executable_path" ]] ||
+        fail "missing executable: $executable_path"
+    binary_arches="$(lipo -archs "$executable_path")"
+    case " $binary_arches " in
+        *" arm64 "*) ;;
+        *) fail "$executable_path does not contain an arm64 architecture ($binary_arches)" ;;
+    esac
+    build_info="$(vtool -show-build "$executable_path")"
+    printf '%s\n' "$build_info" |
+        awk '$1 == "platform" && $2 == "MACOS" { found = 1 } END { exit !found }' ||
+        fail "could not confirm a macOS LC_BUILD_VERSION in $executable_path"
+}
+
+for required in vtool lipo codesign plutil ditto iconutil shasum awk sed unzip cargo; do
     require_command "$required"
 done
-if ((no_build == 0)); then
-    require_command cargo
-fi
 
 [[ -f "$lockfile" ]] || fail "missing Cargo.lock at $lockfile"
 [[ -f "$notice_source" ]] ||
     fail "missing third-party notices at $notice_source"
 [[ -f "$icon_source" ]] ||
     fail "missing $icon_source; regenerate it with scripts/make-macos-icon.swift"
-[[ -d "$samples_source" ]] ||
-    fail "missing curated samples directory at $samples_source"
-[[ -f "$samples_source/README.md" ]] ||
-    fail "missing curated samples README at $samples_source/README.md"
-actual_sample_count="$(
-    find "$samples_source" -maxdepth 1 -type f -name '*.topo.json' | wc -l | tr -d ' '
-)"
-[[ "$actual_sample_count" -eq "${#expected_sample_files[@]}" ]] ||
-    fail "expected ${#expected_sample_files[@]} curated .topo.json files in $samples_source, found $actual_sample_count"
-for sample_file in "${expected_sample_files[@]}"; do
-    [[ -f "$samples_source/$sample_file" ]] ||
-        fail "missing curated sample file: $samples_source/$sample_file"
-done
+[[ -x "$sample_plugin_builder" ]] ||
+    fail "missing executable $sample_plugin_builder"
 
 iced_version="$(
     awk '
@@ -141,26 +248,25 @@ fi
     fail "could not find the local iced-$iced_version LICENSE in the Cargo registry cache"
 
 if ((no_build == 0)); then
-    printf 'Building desktop release offline...\n'
+    printf 'Building desktop and plugin-runner releases offline...\n'
     (
         cd "$repo_root"
-        cargo build --offline --release --locked -p desktop
+        cargo build --offline --release --locked -p desktop -p plugin-runner
     )
 fi
 
-[[ -x "$binary_path" ]] ||
-    fail "missing executable $binary_path (run without --no-build first)"
+printf 'Rebuilding sample plugin from source offline...\n'
+(
+    cd "$repo_root"
+    CARGO_NET_OFFLINE=true "$sample_plugin_builder"
+)
+assert_plugin_bundle_matches_wasm "$sample_plugin_bundle" "$sample_plugin_wasm"
+assert_sample_bundle "$samples_source"
 
-binary_arches="$(lipo -archs "$binary_path")"
-case " $binary_arches " in
-    *" arm64 "*) ;;
-    *) fail "$binary_path does not contain an arm64 architecture ($binary_arches)" ;;
-esac
+assert_macos_arm64_executable "$binary_path"
+assert_macos_arm64_executable "$runner_binary_path"
 
 build_info="$(vtool -show-build "$binary_path")"
-printf '%s\n' "$build_info" |
-    awk '$1 == "platform" && $2 == "MACOS" { found = 1 } END { exit !found }' ||
-    fail "could not confirm a macOS LC_BUILD_VERSION in $binary_path"
 minimum_macos="$(
     printf '%s\n' "$build_info" |
         awk '$1 == "minos" { print $2; exit }'
@@ -214,6 +320,7 @@ macos_dir="$contents_dir/MacOS"
 resources_dir="$contents_dir/Resources"
 info_plist="$contents_dir/Info.plist"
 app_executable="$macos_dir/$APP_NAME"
+runner_executable="$macos_dir/plugin-runner"
 zip_artifact="$stage_dir/$APP_NAME.zip"
 
 mkdir -p "$macos_dir" "$resources_dir/Licenses" "$stage_dir/icon-check"
@@ -255,11 +362,13 @@ cat > "$info_plist" <<EOF
 EOF
 
 cp "$binary_path" "$app_executable"
-chmod 0755 "$app_executable"
+cp "$runner_binary_path" "$runner_executable"
+chmod 0755 "$app_executable" "$runner_executable"
 cp "$icon_source" "$resources_dir/$APP_NAME.icns"
 cp "$notice_source" "$resources_dir/THIRD_PARTY_NOTICES.md"
 cp "$iced_license" "$resources_dir/Licenses/iced-LICENSE"
 cp -R "$samples_source" "$resources_dir/samples"
+assert_sample_bundle "$resources_dir/samples"
 chmod 0644 \
     "$resources_dir/$APP_NAME.icns" \
     "$resources_dir/THIRD_PARTY_NOTICES.md" \
@@ -267,9 +376,11 @@ chmod 0644 \
 chmod -R u+rwX,go+rX "$resources_dir/samples"
 
 plutil -lint "$info_plist"
+codesign --force --sign - --timestamp=none "$runner_executable"
 codesign --force --sign - --timestamp=none "$app_bundle"
 find "$app_bundle" -exec touch -t "$REPRODUCIBLE_TIMESTAMP" {} +
 codesign --verify --deep --strict --verbose=2 "$app_bundle"
+codesign --verify --strict --verbose=2 "$runner_executable"
 
 ditto -c -k --keepParent \
     --norsrc --noextattr --noqtn --noacl \
@@ -280,16 +391,12 @@ ditto -x -k "$zip_artifact" "$stage_dir/archive-check"
 extracted_app="$stage_dir/archive-check/$APP_NAME.app"
 [[ -d "$extracted_app" ]] ||
     fail "archive did not extract to $APP_NAME.app"
-[[ -f "$extracted_app/Contents/Resources/samples/README.md" ]] ||
-    fail "archive omitted samples/README.md"
-extracted_sample_count="$(
-    find "$extracted_app/Contents/Resources/samples" -maxdepth 1 -type f -name '*.topo.json' |
-        wc -l | tr -d ' '
-)"
-[[ "$extracted_sample_count" -eq "${#expected_sample_files[@]}" ]] ||
-    fail "archive contained $extracted_sample_count samples instead of ${#expected_sample_files[@]}"
+assert_sample_bundle "$extracted_app/Contents/Resources/samples"
+assert_macos_arm64_executable "$extracted_app/Contents/MacOS/$APP_NAME"
+assert_macos_arm64_executable "$extracted_app/Contents/MacOS/plugin-runner"
 plutil -lint "$extracted_app/Contents/Info.plist"
 codesign --verify --deep --strict --verbose=2 "$extracted_app"
+codesign --verify --strict --verbose=2 "$extracted_app/Contents/MacOS/plugin-runner"
 
 mkdir -p "$dist_dir"
 

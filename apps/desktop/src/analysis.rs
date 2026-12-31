@@ -14,8 +14,8 @@ mod incident_support;
 mod plane_tests;
 
 pub use datacom_summary::{
-    DatacomLevelBucket, DatacomNodeBucket, DatacomPlaneBucket, DatacomRedundancyBucket,
-    DatacomSummary,
+    DatacomLevelBucket, DatacomLinkTermBucket, DatacomNodeBucket, DatacomPlaneBucket,
+    DatacomRedundancyBucket, DatacomSummary,
 };
 pub use incident_path::{IncidentHop, IncidentNodePath, IncidentPredecessor};
 
@@ -997,7 +997,7 @@ pub fn original_positions(
 const POSITION_CANCEL_POLL_INTERVAL: usize = 256;
 
 fn position_work_cancelled(progress: usize, cancel: &(dyn Fn() -> bool + Sync)) -> bool {
-    progress % POSITION_CANCEL_POLL_INTERVAL == 0 && cancel()
+    progress.is_multiple_of(POSITION_CANCEL_POLL_INTERVAL) && cancel()
 }
 
 pub(crate) fn original_positions_cancellable(
@@ -2732,9 +2732,9 @@ pub const fn status_label(status: Status) -> &'static str {
 mod tests {
     use super::{
         build_group_tree, build_relation_report, build_relation_report_for_view,
-        circular_positions, AnomalyRef, Confidence, DatacomSummary, FocusTarget, IncidentAnalysis,
-        IncidentDirection, IncidentSource, LevelSource, NetworkKind, NetworkSummary,
-        RelationDirectory, RelationSection, ViewMode, MAX_RELATION_ITEMS,
+        circular_positions, AnomalyRef, Confidence, DatacomLinkTermBucket, DatacomSummary,
+        FocusTarget, IncidentAnalysis, IncidentDirection, IncidentSource, LevelSource, NetworkKind,
+        NetworkSummary, RelationDirectory, RelationSection, ViewMode, MAX_RELATION_ITEMS,
     };
     use serde_json::{json, Value};
     use std::path::PathBuf;
@@ -2787,6 +2787,13 @@ mod tests {
         let bytes = serde_json::to_vec(&value).unwrap();
         let package = topo_core::validate_bytes(&bytes, &Limits::default(), &|| false).unwrap();
         package.snapshot.as_ref().clone()
+    }
+
+    fn datacom_term_rows(buckets: &[DatacomLinkTermBucket]) -> Vec<(&str, &str, usize)> {
+        buckets
+            .iter()
+            .map(|bucket| (bucket.key.as_str(), bucket.label.as_str(), bucket.count))
+            .collect()
     }
 
     fn graph_scene(nodes: &[Tier], edges: &[(usize, usize)]) -> Scene {
@@ -4495,6 +4502,237 @@ mod tests {
     }
 
     #[test]
+    fn branch_ha_datacom_summary_indexes_ranked_link_terms() {
+        let scene = branch_ha_scene();
+        let summary = NetworkSummary::from_scene(&scene);
+        let datacom = &summary.datacom;
+
+        assert_eq!(
+            datacom_term_rows(&datacom.protocols),
+            vec![
+                ("ospf", "OSPF", 1),
+                ("hrp", "HRP", 1),
+                ("capwap", "CAPWAP", 2),
+                ("vlan", "VLAN", 5),
+            ]
+        );
+        assert_eq!(
+            datacom_term_rows(&datacom.link_kinds),
+            vec![
+                ("ospf", "OSPF", 1),
+                ("heartbeat", "心跳", 1),
+                ("trunk", "Trunk", 5),
+                ("access", "Access", 1),
+                ("downlink", "下联", 2),
+                ("interconnect", "互联", 13),
+                ("routed", "路由链路", 9),
+                ("tunnel", "隧道", 2),
+            ]
+        );
+        assert_eq!(
+            datacom_term_rows(&datacom.protections),
+            vec![("primary", "主用", 8), ("backup", "备用", 8)]
+        );
+    }
+
+    #[test]
+    fn datacom_summary_indexes_synthetic_link_terms_in_ranked_order() {
+        let specs = [
+            ("ospf", "OSPFv2", "routed", "primary", "underlay"),
+            ("isis", "IS-IS", "interconnect", "backup", "overlay"),
+            ("bgp", "BGP4", "gre", "active_standby", "转发面"),
+            ("evpn", "EVPN", "evpn", "active_active", "control"),
+            ("vxlan", "VXLAN", "vxlan", "ecmp", "management"),
+            ("mpls", "MPLS", "mpls_lsp", "none", "tenant-plane"),
+            ("ldp", "LDP", "tunnel", "primary", ""),
+            ("rsvp", "RSVP-TE", "capwap", "backup", ""),
+            ("vrrp", "VRRPv3", "keepalive", "active_standby", ""),
+            ("hsrp", "HSRPv2", "heartbeat", "active_active", ""),
+            ("hrp", "HRP", "peer_link", "ecmp", ""),
+            ("mlag", "M-LAG", "lag", "none", ""),
+            ("lacp", "LACP", "member", "primary", ""),
+            ("bfd", "BFD", "routed", "backup", ""),
+            ("ipsec", "IPsec", "access", "active_standby", ""),
+            (
+                "capwap-control",
+                "CAPWAP Control",
+                "uplink",
+                "active_active",
+                "",
+            ),
+            ("capwap-data", "CAPWAP Data", "downlink", "ecmp", ""),
+            ("stp", "STP", "routed", "none", ""),
+            ("rstp", "RSTP", "custom-link-kind", "vendor-protect", ""),
+            ("mstp", "MSTP", "capwap_tunnel", "primary", ""),
+            ("vlan", "802.1Q", "trunk", "backup", ""),
+            ("dhcp", "DHCPv4", "stack", "active_standby", ""),
+            ("arp", "ARP", "wireless", "active_active", ""),
+            ("gre", "GRE", "gre_tunnel", "ecmp", ""),
+            ("vendor", "H3C HRP", "vendor-kind", "vendor-protect", ""),
+        ];
+
+        let mut ports = Vec::new();
+        let mut links = Vec::new();
+        for (index, (id, protocol, kind, protection, plane)) in specs.into_iter().enumerate() {
+            let source_port = format!("{id}:source");
+            let target_port = format!("{id}:target");
+            ports.push(json!({
+                "id": source_port,
+                "node_id": "a",
+                "name": format!("P{index}-source"),
+                "status": "up"
+            }));
+            ports.push(json!({
+                "id": target_port,
+                "node_id": "b",
+                "name": format!("P{index}-target"),
+                "status": "up"
+            }));
+            let mut datacom = json!({
+                "protocol": protocol,
+                "kind": kind,
+                "protection": protection
+            });
+            if !plane.is_empty() {
+                datacom["plane"] = Value::String(plane.to_owned());
+            }
+            links.push(json!({
+                "id": id,
+                "name": id,
+                "layer": "physical",
+                "source_port": source_port,
+                "target_port": target_port,
+                "direction": "both",
+                "status": "up",
+                "extensions": {"cn.easytopo.datacom": datacom}
+            }));
+        }
+
+        let scene = scene_from_value(json!({
+            "schema_version": "1.0",
+            "network_id": "ranked-link-terms",
+            "name": "Ranked link terms",
+            "nodes": [
+                {"id": "a", "name": "A", "status": "up", "layers": ["physical"]},
+                {"id": "b", "name": "B", "status": "up", "layers": ["physical"]}
+            ],
+            "ports": ports,
+            "links": links
+        }));
+        let summary = NetworkSummary::from_scene(&scene);
+        let datacom = &summary.datacom;
+        let link = |id: &str| scene.network_index().link_index(id).unwrap();
+
+        assert_eq!(
+            datacom_term_rows(&datacom.protocols),
+            vec![
+                ("ospf", "OSPF", 1),
+                ("isis", "IS-IS", 1),
+                ("bgp", "BGP", 1),
+                ("evpn", "EVPN", 1),
+                ("vxlan", "VXLAN", 1),
+                ("mpls", "MPLS", 1),
+                ("ldp", "LDP", 1),
+                ("rsvp_te", "RSVP-TE", 1),
+                ("vrrp", "VRRP", 1),
+                ("hsrp", "HSRP", 1),
+                ("hrp", "HRP", 1),
+                ("mlag", "MLAG", 1),
+                ("lacp", "LACP", 1),
+                ("bfd", "BFD", 1),
+                ("ipsec", "IPsec", 1),
+                ("capwap", "CAPWAP", 2),
+                ("stp", "STP", 1),
+                ("rstp", "RSTP", 1),
+                ("mstp", "MSTP", 1),
+                ("vlan", "VLAN", 1),
+                ("dhcp", "DHCP", 1),
+                ("arp", "ARP", 1),
+                ("gre", "GRE", 1),
+                ("H3C HRP", "H3C HRP", 1),
+            ]
+        );
+        assert_eq!(
+            datacom_term_rows(&datacom.link_kinds),
+            vec![
+                ("evpn", "EVPN", 1),
+                ("vxlan", "VXLAN", 1),
+                ("mpls_lsp", "MPLS LSP", 1),
+                ("capwap", "CAPWAP", 2),
+                ("gre", "GRE", 2),
+                ("peer_link", "Peer-Link", 1),
+                ("keepalive", "Keepalive", 1),
+                ("heartbeat", "心跳", 1),
+                ("stack", "堆叠", 1),
+                ("member", "成员链路", 1),
+                ("lag", "LAG", 1),
+                ("trunk", "Trunk", 1),
+                ("access", "Access", 1),
+                ("uplink", "上联", 1),
+                ("downlink", "下联", 1),
+                ("interconnect", "互联", 1),
+                ("routed", "路由链路", 3),
+                ("tunnel", "隧道", 1),
+                ("wireless", "无线链路", 1),
+                ("custom-link-kind", "custom-link-kind", 1),
+                ("vendor-kind", "vendor-kind", 1),
+            ]
+        );
+        assert_eq!(
+            datacom_term_rows(&datacom.protections),
+            vec![
+                ("primary", "主用", 4),
+                ("backup", "备用", 4),
+                ("active_standby", "主备", 4),
+                ("active_active", "双活", 4),
+                ("ecmp", "ECMP", 4),
+                ("none", "无保护", 3),
+                ("vendor-protect", "vendor-protect", 2),
+            ]
+        );
+        assert_eq!(
+            datacom
+                .planes
+                .iter()
+                .map(|bucket| (bucket.plane.as_deref(), bucket.label.as_str(), bucket.count,))
+                .collect::<Vec<_>>(),
+            vec![
+                (Some("underlay"), "Underlay", 1),
+                (Some("overlay"), "Overlay", 1),
+                (Some("data"), "数据面", 1),
+                (Some("control"), "控制面", 1),
+                (Some("management"), "管理面", 1),
+                (Some("tenant-plane"), "tenant-plane", 1),
+            ]
+        );
+
+        assert_eq!(
+            datacom.protocol("capwap").unwrap().links,
+            vec![link("capwap-control"), link("capwap-data")]
+        );
+        assert_eq!(
+            datacom.link_kind("capwap").unwrap().links,
+            vec![link("rsvp"), link("mstp")]
+        );
+        assert_eq!(
+            datacom.link_kind("gre").unwrap().links,
+            vec![link("bgp"), link("gre")]
+        );
+        assert_eq!(
+            datacom.protocol("H3C HRP").unwrap().links,
+            vec![link("vendor")]
+        );
+        assert_eq!(
+            datacom.link_kind("vendor-kind").unwrap().links,
+            vec![link("vendor")]
+        );
+        assert_eq!(
+            datacom.protection("vendor-protect").unwrap().links,
+            vec![link("rstp"), link("vendor")]
+        );
+    }
+
+    #[test]
     fn datacom_summary_surfaces_semantic_issue_count() {
         let scene = scene_from_value(json!({
             "schema_version": "1.0",
@@ -4520,6 +4758,9 @@ mod tests {
         assert!(summary.datacom.device_types.is_empty());
         assert!(summary.datacom.levels.is_empty());
         assert!(summary.datacom.planes.is_empty());
+        assert!(summary.datacom.protocols.is_empty());
+        assert!(summary.datacom.link_kinds.is_empty());
+        assert!(summary.datacom.protections.is_empty());
     }
 
     #[test]

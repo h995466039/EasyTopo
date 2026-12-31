@@ -1,0 +1,20 @@
+[package]
+name = "topo-plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+topo-core = { path = "../topo-core" }
+unicode-normalization.workspace = true
+wasmi.workspace = true
+wasmparser.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+wat = "1"

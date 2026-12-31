@@ -85,8 +85,12 @@ fn first_difference(left: &[u8], right: &[u8], width: u32) -> Option<String> {
     let mut min_y = usize::MAX;
     let mut max_x = 0usize;
     let mut max_y = 0usize;
-    for (pixel, (left_pixel, right_pixel)) in
-        left.chunks_exact(4).zip(right.chunks_exact(4)).enumerate()
+    for (pixel, (left_pixel, right_pixel)) in left
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(right.as_chunks::<4>().0.iter())
+        .enumerate()
     {
         if left_pixel != right_pixel {
             let x = pixel % width as usize;

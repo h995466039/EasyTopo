@@ -1,0 +1,59 @@
+{
+  "schema_version": "1.0",
+  "network_id": "metro-ring",
+  "name": "澄川城域双环接入网",
+  "nodes": [
+    {"id":"p1","name":"城域 P-01","tier":"core","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"router","role":"p","domain":"backbone","site":"西环"}}},
+    {"id":"p2","name":"城域 P-02","tier":"core","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"router","role":"p","domain":"backbone","site":"北环"}}},
+    {"id":"p3","name":"城域 P-03","tier":"core","status":"degraded","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"router","role":"p","domain":"backbone","site":"东环"}}},
+    {"id":"p4","name":"城域 P-04","tier":"core","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"router","role":"p","domain":"backbone","site":"南环"}}},
+    {"id":"pe1","name":"汇聚 PE-01","tier":"aggregation","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"router","role":"pe","domain":"backbone","site":"西环"}}},
+    {"id":"pe2","name":"汇聚 PE-02","tier":"aggregation","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"router","role":"pe","domain":"backbone","site":"东环"}}},
+    {"id":"ce1","name":"客户 CE-01","tier":"access","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"router","role":"ce","domain":"access_network","site":"客户中心"}}},
+    {"id":"srv1","name":"业务服务器","tier":"access","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"server","role":"server","domain":"campus","site":"客户中心"}}}
+  ],
+  "ports": [
+    {"id":"p1:p2","node_id":"p1","name":"100GE0/0/1","status":"up"},
+    {"id":"p1:p4","node_id":"p1","name":"100GE0/0/2","status":"up"},
+    {"id":"p1:pe1","node_id":"p1","name":"10GE0/0/1","status":"up"},
+    {"id":"p2:p1","node_id":"p2","name":"100GE0/0/1","status":"up"},
+    {"id":"p2:p3","node_id":"p2","name":"100GE0/0/2","status":"up"},
+    {"id":"p2:pe1","node_id":"p2","name":"10GE0/0/1","status":"up"},
+    {"id":"p3:p2","node_id":"p3","name":"100GE0/0/1","status":"degraded"},
+    {"id":"p3:p4","node_id":"p3","name":"100GE0/0/2","status":"up"},
+    {"id":"p3:pe2","node_id":"p3","name":"10GE0/0/1","status":"up"},
+    {"id":"p4:p3","node_id":"p4","name":"100GE0/0/1","status":"up"},
+    {"id":"p4:p1","node_id":"p4","name":"100GE0/0/2","status":"up"},
+    {"id":"p4:pe2","node_id":"p4","name":"10GE0/0/1","status":"up"},
+    {"id":"pe1:p1","node_id":"pe1","name":"10GE0/0/1","status":"up"},
+    {"id":"pe1:p2","node_id":"pe1","name":"10GE0/0/2","status":"up"},
+    {"id":"pe1:ce1","node_id":"pe1","name":"GE0/0/1","status":"up"},
+    {"id":"pe1:lsp","node_id":"pe1","name":"Loopback0","status":"up"},
+    {"id":"pe2:p3","node_id":"pe2","name":"10GE0/0/1","status":"up"},
+    {"id":"pe2:p4","node_id":"pe2","name":"10GE0/0/2","status":"up"},
+    {"id":"pe2:ce1","node_id":"pe2","name":"GE0/0/1","status":"up"},
+    {"id":"pe2:lsp","node_id":"pe2","name":"Loopback0","status":"up"},
+    {"id":"ce1:pe1","node_id":"ce1","name":"GE0/0/1","status":"up"},
+    {"id":"ce1:pe2","node_id":"ce1","name":"GE0/0/2","status":"up"},
+    {"id":"ce1:srv","node_id":"ce1","name":"GE0/0/3","status":"up"},
+    {"id":"srv1:nic","node_id":"srv1","name":"eth0","status":"up"}
+  ],
+  "links": [
+    {"id":"phy-p1-p2","name":"西环至北环","layer":"physical","source_port":"p1:p2","target_port":"p2:p1","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"isis","plane":"underlay","protocol":"isis","protection":"ecmp","bandwidth_mbps":100000}}},
+    {"id":"phy-p2-p3","name":"北环至东环","layer":"physical","source_port":"p2:p3","target_port":"p3:p2","direction":"both","status":"degraded","extensions":{"cn.easytopo.datacom":{"kind":"isis","plane":"underlay","protocol":"isis","protection":"backup","bandwidth_mbps":100000}}},
+    {"id":"phy-p3-p4","name":"东环至南环","layer":"physical","source_port":"p3:p4","target_port":"p4:p3","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"isis","plane":"underlay","protocol":"isis","protection":"ecmp","bandwidth_mbps":100000}}},
+    {"id":"phy-p4-p1","name":"南环至西环","layer":"physical","source_port":"p4:p1","target_port":"p1:p4","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"isis","plane":"underlay","protocol":"isis","protection":"backup","bandwidth_mbps":100000}}},
+    {"id":"phy-p1-pe1","name":"西环双归属主链路","layer":"physical","source_port":"p1:pe1","target_port":"pe1:p1","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"routed","plane":"underlay","protocol":"ospf","protection":"primary","bandwidth_mbps":10000}}},
+    {"id":"phy-p2-pe1","name":"北环双归属备链路","layer":"physical","source_port":"p2:pe1","target_port":"pe1:p2","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"routed","plane":"underlay","protocol":"ospf","protection":"backup","bandwidth_mbps":10000}}},
+    {"id":"phy-p3-pe2","name":"东环双归属主链路","layer":"physical","source_port":"p3:pe2","target_port":"pe2:p3","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"routed","plane":"underlay","protocol":"ospf","protection":"primary","bandwidth_mbps":10000}}},
+    {"id":"phy-p4-pe2","name":"南环双归属备链路","layer":"physical","source_port":"p4:pe2","target_port":"pe2:p4","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"routed","plane":"underlay","protocol":"ospf","protection":"backup","bandwidth_mbps":10000}}},
+    {"id":"phy-pe1-ce1","name":"客户主用接入","layer":"physical","source_port":"pe1:ce1","target_port":"ce1:pe1","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"routed","plane":"underlay","protocol":"bgp","protection":"primary","bandwidth_mbps":1000}}},
+    {"id":"phy-pe2-ce1","name":"客户备用接入","layer":"physical","source_port":"pe2:ce1","target_port":"ce1:pe2","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"routed","plane":"underlay","protocol":"bgp","protection":"backup","bandwidth_mbps":1000}}},
+    {"id":"phy-ce1-srv","name":"客户业务接入","layer":"physical","source_port":"ce1:srv","target_port":"srv1:nic","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"access","plane":"underlay","protection":"primary","bandwidth_mbps":1000}}},
+    {"id":"l3-mpls-pe1-pe2","name":"城域 MPLS LSP","layer":"l3","source_port":"pe1:lsp","target_port":"pe2:lsp","direction":"both","status":"up","supports":["phy-p1-p2","phy-p2-p3","phy-p3-p4","phy-p4-p1","phy-p1-pe1","phy-p2-pe1","phy-p3-pe2","phy-p4-pe2"],"extensions":{"cn.easytopo.datacom":{"kind":"mpls_lsp","plane":"underlay","protocol":"ldp","protection":"ecmp","bandwidth_mbps":10000}}},
+    {"id":"l3-bfd-pe1-pe2","name":"PE 间 BFD 会话","layer":"l3","source_port":"pe1:lsp","target_port":"pe2:lsp","direction":"both","status":"up","supports":["phy-p1-p2","phy-p2-p3","phy-p3-p4","phy-p4-p1"],"extensions":{"cn.easytopo.datacom":{"kind":"routed","plane":"control","protocol":"bfd","protection":"ecmp"}}}
+  ],
+  "extensions": {
+    "cn.easytopo.datacom": {"solution":"metro","topology":"ring","domain":"wan"}
+  }
+}

@@ -1791,7 +1791,7 @@ fn check_cancel(cancel: &(dyn Fn() -> bool + Sync)) -> Result<(), LayoutError> {
 }
 
 fn poll_cancel(cancel: &(dyn Fn() -> bool + Sync), progress: usize) -> Result<(), LayoutError> {
-    if progress % CANCEL_POLL_INTERVAL == 0 {
+    if progress.is_multiple_of(CANCEL_POLL_INTERVAL) {
         check_cancel(cancel)
     } else {
         Ok(())

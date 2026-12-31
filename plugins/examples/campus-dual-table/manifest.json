@@ -1,0 +1,13 @@
+{
+  "manifest_version": "1.0",
+  "id": "com.example.campus",
+  "name": "园区双表解析器",
+  "version": "1.2.0",
+  "abi_version": "1.0",
+  "output_version": "1.0",
+  "module": "parser.wasm",
+  "match_any": [
+    ["inventory.csv", "circuits.csv"],
+    ["campus.dump"]
+  ]
+}

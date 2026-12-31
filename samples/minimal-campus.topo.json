@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0",
+  "network_id": "minimal-campus",
+  "name": "轻量园区最小信息包",
+  "nodes": [
+    {"id":"core1","name":"园区核心路由器","tier":"core","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"router","role":"collapsed_core","roles":["gateway"],"domain":"campus","site":"轻量园区"}}},
+    {"id":"acc1","name":"接入交换机","tier":"access","status":"up","layers":["physical","l2"],"extensions":{"cn.easytopo.datacom":{"device_type":"switch","role":"access","domain":"access_network","site":"轻量园区"}}},
+    {"id":"srv1","name":"园区服务器","tier":"access","status":"up","layers":["physical","l2","l3"],"extensions":{"cn.easytopo.datacom":{"device_type":"server","role":"server","domain":"campus","site":"轻量园区"}}}
+  ],
+  "ports": [
+    {"id":"core1:access","node_id":"core1","name":"GE0/0/1","status":"up"},
+    {"id":"acc1:core","node_id":"acc1","name":"GE0/0/1","status":"up"},
+    {"id":"acc1:srv","node_id":"acc1","name":"GE0/0/2","status":"up"},
+    {"id":"srv1:access","node_id":"srv1","name":"eth0","status":"up"}
+  ],
+  "links": [
+    {"id":"phy-core-access","name":"核心至接入","layer":"physical","source_port":"core1:access","target_port":"acc1:core","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"routed","plane":"underlay","protocol":"ospf","protection":"primary","bandwidth_mbps":1000}}},
+    {"id":"phy-access-srv","name":"接入至服务器","layer":"physical","source_port":"acc1:srv","target_port":"srv1:access","direction":"both","status":"up","extensions":{"cn.easytopo.datacom":{"kind":"access","plane":"underlay","protection":"none","vlan_id":10,"bandwidth_mbps":1000}}}
+  ],
+  "extensions": {
+    "cn.easytopo.datacom": {"solution":"campus","topology":"hierarchical","domain":"campus"}
+  }
+}

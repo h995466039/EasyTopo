@@ -1,0 +1,3 @@
+network,device_id,display,role,port_key,if_name,state
+campus-north,pe-01,PE-01,C,p2,GE0/0/2,D
+campus-north,ag-01,AG-01,A,p2,GE0/0/2,D

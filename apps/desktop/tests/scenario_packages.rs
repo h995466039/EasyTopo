@@ -124,7 +124,7 @@ const SCENARIOS: [ScenarioCase; 6] = [
 ];
 
 #[test]
-fn builtin_network_catalog_loads_every_embedded_sample() {
+fn builtin_network_catalog_loads_every_repository_fixture() {
     let expected = [
         (
             BuiltinNetwork::Campus,
@@ -211,7 +211,10 @@ fn builtin_network_catalog_loads_every_embedded_sample() {
 
     for (entry, name, path, network_id, kind) in expected {
         let loaded = load_builtin(entry).unwrap_or_else(|error| {
-            panic!("builtin {:?} failed embedded loading: {error:?}", entry)
+            panic!(
+                "builtin {:?} failed repository fixture loading: {error:?}",
+                entry
+            )
         });
         assert_eq!(entry.name(), name);
         assert_eq!(loaded.path, PathBuf::from(path));

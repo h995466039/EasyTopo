@@ -464,12 +464,19 @@ fn sample_styles_layers_lod_and_selection_contract() {
         .expect("visible tile region");
     let base_overlay =
         rasterize_overlay(&scene, &all_projection, region, &never).expect("base overlay");
-    assert!(base_overlay.rgba.chunks_exact(4).all(|pixel| pixel[3] == 0));
+    assert!(base_overlay
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|pixel| pixel[3] == 0));
     let selected_overlay =
         rasterize_overlay(&scene, &selected_projection, region, &never).expect("selected overlay");
     assert!(selected_overlay
         .rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .any(|pixel| pixel[3] != 0));
     assert!(!selected_overlay.alpha_all_opaque());
 
@@ -514,7 +521,12 @@ fn overlay_guard_preserves_edge_nodes_and_cross_tile_links() {
 
     let unselected =
         rasterize_overlay(&scene, &projection, region, &never).expect("unselected overlay");
-    assert!(unselected.rgba.chunks_exact(4).all(|pixel| pixel[3] == 0));
+    assert!(unselected
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|pixel| pixel[3] == 0));
 
     let mut link_config = ProjectionConfig::default();
     link_config.selected_links.push("boundary-edge".to_owned());
@@ -1318,8 +1330,10 @@ fn long_edges_clip_before_chunking_and_propagate_cancellation() {
             assert!(tile.alpha_all_opaque());
             assert!(
                 tile.rgba
-                    .chunks_exact(4)
-                    .any(|pixel| pixel != [244, 246, 248, 255]),
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|pixel| *pixel != [244, 246, 248, 255]),
                 "{name} edge at +/-{magnitude:e} must draw visible ink"
             );
             assert!(
@@ -1384,8 +1398,10 @@ fn extreme_long_edges_match_full_and_stitched_tiles_with_full_coverage() {
 
         let mismatch = full
             .rgba
-            .chunks_exact(4)
-            .zip(stitched.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(stitched.as_chunks::<4>().0.iter())
             .enumerate()
             .find(|(_, (full_pixel, stitched_pixel))| full_pixel != stitched_pixel);
         if let Some((index, (full_pixel, stitched_pixel))) = mismatch {
@@ -1470,7 +1486,12 @@ fn extreme_tile_coordinates_and_invalid_inputs_are_safe() {
         assert_eq!(full.rgba, tile.rgba);
         let overlay = rasterize_overlay(&scene, &projection, region, &never)
             .expect("extreme coordinate overlay rasterizes");
-        assert!(overlay.rgba.chunks_exact(4).all(|pixel| pixel[3] == 0));
+        assert!(overlay
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel[3] == 0));
     }
 
     let bad_camera = Projection::new(
@@ -1691,7 +1712,12 @@ fn overview_aggregation_members_and_edges_contract() {
     );
     let overlay = rasterize_overlay(&scene, &selected_projection, region, &never)
         .expect("overview selection overlay");
-    assert!(overlay.rgba.chunks_exact(4).any(|pixel| pixel[3] != 0));
+    assert!(overlay
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|pixel| pixel[3] != 0));
 }
 
 #[test]
@@ -1822,8 +1848,10 @@ fn overview_folded_outer_ring_is_covered_by_tile_key_geometry() {
     let background = [244, 246, 248, 255];
     let before_ink = before_tile
         .rgba
-        .chunks_exact(4)
-        .filter(|pixel| *pixel != background)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| **pixel != background)
         .count();
     assert!(
         before_ink > 0,
@@ -1844,8 +1872,10 @@ fn overview_folded_outer_ring_is_covered_by_tile_key_geometry() {
     let after_tile = rasterize_tile(&scene, &projection, tile_coord, &never).expect("after tile");
     let after_ink = after_tile
         .rgba
-        .chunks_exact(4)
-        .filter(|pixel| *pixel != background)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| **pixel != background)
         .count();
     assert!(
         after_ink < before_ink,
@@ -2596,8 +2626,10 @@ fn overview_forward_arrow_boundary_key_tracks_target_radius_at_1x_and_2x() {
             rasterize_tile(&scene, &projection, arrow_tile, &never).expect("updated arrow tile");
         let differing_pixels = initial_arrow
             .rgba
-            .chunks_exact(4)
-            .zip(updated_arrow.rgba.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(updated_arrow.rgba.as_chunks::<4>().0.iter())
             .filter(|(before, after)| before != after)
             .count();
         assert!(
