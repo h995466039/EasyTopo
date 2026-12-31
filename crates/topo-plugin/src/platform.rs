@@ -5,6 +5,15 @@ use std::process::Command;
 
 pub(crate) const CHILD_MEMORY_LIMIT_BYTES: u64 = 1024 * 1024 * 1024;
 
+#[cfg(test)]
+const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+
+#[cfg(test)]
+fn is_skippable_windows_symlink_error(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::PermissionDenied
+        || error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD)
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn configure_runner_command(command: &mut Command) -> Result<(), PluginError> {
     use std::io;
@@ -515,6 +524,7 @@ mod windows {
 
     #[cfg(test)]
     mod tests {
+        use super::super::is_skippable_windows_symlink_error;
         use super::*;
         use std::fs;
 
@@ -555,9 +565,31 @@ mod windows {
                         .message
                         .contains("reparse point"));
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {}
+                Err(error) if is_skippable_windows_symlink_error(&error) => {}
                 Err(error) => panic!("cannot create reparse-point fixture: {error}"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_skippable_windows_symlink_error;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn windows_symlink_fixture_skips_only_privilege_errors() {
+        assert!(is_skippable_windows_symlink_error(&Error::from(
+            ErrorKind::PermissionDenied
+        )));
+        assert!(is_skippable_windows_symlink_error(
+            &Error::from_raw_os_error(1314)
+        ));
+        assert!(!is_skippable_windows_symlink_error(
+            &Error::from_raw_os_error(2)
+        ));
+        assert!(!is_skippable_windows_symlink_error(&Error::from(
+            ErrorKind::AlreadyExists
+        )));
     }
 }

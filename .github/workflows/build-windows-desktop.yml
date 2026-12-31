@@ -140,7 +140,113 @@ jobs:
         shell: pwsh
         env:
           EASYTOPO_REQUIRE_PLUGIN_RUNNER: "1"
-        run: cargo test --workspace --all-targets --locked
+        run: |
+          $logPath = Join-Path $env:RUNNER_TEMP "easytopo-workspace-tests.log"
+          $ErrorActionPreference = "Continue"
+          $PSNativeCommandUseErrorActionPreference = $false
+          & cargo test --workspace --all-targets --locked --no-fail-fast 2>&1 |
+            Tee-Object -FilePath $logPath
+          $exitCode = $LASTEXITCODE
+          $ErrorActionPreference = "Stop"
+
+          if ($exitCode -ne 0) {
+            try {
+              $logLines = @([System.IO.File]::ReadAllLines($logPath))
+              $ansiPattern = '\x1B\[[0-?]*[ -/]*[@-~]'
+              $blocks = @()
+              $current = $null
+
+              foreach ($line in $logLines) {
+                $cleanLine = $line -replace $ansiPattern, ''
+                if ($cleanLine -match '^---- (.+) stdout ----$') {
+                  if ($null -ne $current) {
+                    $blocks += $current
+                  }
+                  $current = [pscustomobject]@{
+                    Name = $Matches[1]
+                    Lines = [System.Collections.Generic.List[string]]::new()
+                  }
+                }
+                elseif ($null -ne $current) {
+                  if ($cleanLine -match '^(failures:|test result:)') {
+                    $blocks += $current
+                    $current = $null
+                  }
+                  else {
+                    $current.Lines.Add($cleanLine)
+                  }
+                }
+              }
+              if ($null -ne $current) {
+                $blocks += $current
+              }
+
+              function ConvertTo-GitHubCommandProperty {
+                param([string]$Value)
+                $escaped = $Value.Replace('%', '%25')
+                $escaped = $escaped.Replace("`r", '%0D')
+                $escaped = $escaped.Replace("`n", '%0A')
+                $escaped = $escaped.Replace(':', '%3A')
+                $escaped = $escaped.Replace(',', '%2C')
+                return $escaped
+              }
+
+              function ConvertTo-GitHubCommandMessage {
+                param([string]$Value)
+                $escaped = $Value.Replace('%', '%25')
+                $escaped = $escaped.Replace("`r", '%0D')
+                $escaped = $escaped.Replace("`n", '%0A')
+                return $escaped
+              }
+
+              if ($blocks.Count -gt 0) {
+                foreach ($block in $blocks) {
+                  $excerptLines = @(
+                    $block.Lines |
+                      ForEach-Object { $_.TrimEnd() } |
+                      Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+                      Select-Object -First 12
+                  )
+                  $excerpt = $excerptLines -join "`n"
+                  if ([string]::IsNullOrWhiteSpace($excerpt)) {
+                    $excerpt = "Test block contained no diagnostic output."
+                  }
+                  $testName = ConvertTo-GitHubCommandProperty $block.Name
+                  $message = ConvertTo-GitHubCommandMessage $excerpt
+                  Write-Host ("::error title=Windows test failure: {0}::{1}" -f $testName, $message)
+                }
+              }
+              else {
+                $tail = @(
+                  $logLines |
+                    ForEach-Object { ($_ -replace $ansiPattern, '').TrimEnd() } |
+                    Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+                    Select-Object -Last 20
+                )
+                $message = ConvertTo-GitHubCommandMessage ($tail -join "`n")
+                if ([string]::IsNullOrWhiteSpace($message)) {
+                  $message = "Cargo test exited with code $exitCode without output."
+                }
+                Write-Host "::error::$message"
+              }
+            }
+            catch {
+              $diagnosticError = $_.Exception.Message.Replace('%', '%25')
+              $diagnosticError = $diagnosticError.Replace("`r", '%0D')
+              $diagnosticError = $diagnosticError.Replace("`n", '%0A')
+              Write-Host ("::error title=Windows test diagnostics failed::{0}" -f $diagnosticError)
+            }
+          }
+
+          exit $exitCode
+
+      - name: Upload workspace test log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: EasyTopo-Windows-x64-workspace-tests-log
+          path: ${{ runner.temp }}/easytopo-workspace-tests.log
+          if-no-files-found: ignore
 
       - name: Upload Windows desktop directory
         uses: actions/upload-artifact@v7
