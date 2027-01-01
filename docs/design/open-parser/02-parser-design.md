@@ -3748,3 +3748,14 @@ git diff --no-index --check /dev/null docs/design/open-parser/02-parser-design.m
 ```
 
 > 自检记录（2027-01-01，macOS，Python 3.9.6，从修订后原文抽取四个 Python 块后以 `python3 -B` 运行）：`lldp_min.py` 默认输出 `自检通过: 2 设备, 2 端口, 1 链路` 与 `已写出 campus-lldp.topo.json`，生成 JSON 与 §1.4 期望逐字节一致（1,303 字节、65 行、SHA256 `314a9b3dddc02f4ea4d874e3b29ddb304fc25c1bc2dcdf4ad1a6af0e49afef5a`），`lldp_to_package.py` 输出与之逐字节相同且无 stdout/stderr；`verify_package.py` 对二者 `errors=0 warnings=0`、退出码 0，悬空端点包退出码 1 且 stdout 两行 JSONL（`E_REF` + `W_ISOLATED`）、stderr `errors=1 warnings=1`；`test_lldp.py` 退出码 0 并打印 `R1_OK nodes=2 ports=2 links=1 parallel_links=2 duplicate_links=1 dangling_pointer=/links/0/target_port`（173 行）。错误与边界实测（两脚本）：冲突包 `GE0/0/1`→`ACC-01:GE0_0_1`、`GE0_0_1`→`ACC-01:GE0_0_1.2`、原有 `GE0_0_1.2`→`.2.2` 且两脚本输出逐字节一致、行顺序无关、`verify_package.py` 得 `errors=0 warnings=0`；同端口自连/仅正确表头无记录（`empty` 样例）/坏行/坏引号/非法 ID/缺文件/非法 UTF-8/坏输出目录均为 stderr 一行 JSON 诊断 + 退出码 2（`python3 -O` 下同样），失败保留旧输出且无 `.lldp-*.tmp` 残留；同设备不同端口连接保留（仅 `W_LOOP`）；重复行合并为 1 链路（4 条来源）、并行链路 ID 为 `lldp-556ab3c7ff21893d` 与 `lldp-e4eb31764fde6167`。§8.3 假设包校验 `errors=0 warnings=0`（5 网元 / 14 端口 / 8 链路）；§8.7 `network_services` 最小包校验 `errors=0 warnings=0`（2 网元 / 2 端口 / 1 链路）；§4.3.1 的四个派生 ID 与哈希输入字节串按公式复算一致。结构与编码检查：文件严格 UTF-8（无 BOM）、52 个代码围栏全部闭合（23 个 `json`、2 个 `jsonl` 逐块解析通过）、Markdown 表格列数一致、相对链接与页内锚点全部可解析，`rg -n` 确认拟议命令名只出现 `easytopo package trace` 与 `easytopo parser test --fixtures`。空白检查实测：`git diff --check` 无输出、退出码 0；`git diff --no-index --check /dev/null docs/design/open-parser/02-parser-design.md` 无输出、退出码 1（仅表示新文件与 `/dev/null` 有差异）；对带行尾空白的临时文件执行同一命令会输出 `<路径>:1: trailing whitespace.` 并退出码 3。
+
+## 附录 C 与专题 04–09 的衔接：自研解析器的最小采集、归一、缺项与扩展边界
+
+> 本附录只作导航与衔接，不改变本册字段/命令/错误码/限额的唯一来源地位与 §3.11、§8.7 的既有语义；不新增字段或协议。总册见 [04 华为数通知识与解决方案全景设计](./04-huawei-datacom-landscape.md)。
+
+- **解析器步骤与边界**：04 §3.3 把自研解析器从原始记录到标准包、扩展、知识与台账的步骤归纳为 9 步（清点与最小采集→稳定 ID 与作用域→标准字段→证据扩展→语义扩展→归一与冲突→知识/台账→分析/投影→版本演进）；当前契约仍是本册 §3（标准包 v1.0、`cn.easytopo.datacom`、扩展机制与既有校验 `E_*`；§3.11 为拟议 `org.easytopo.evidence` 扩展约定），拟议 `org.easytopo.capacity`/`wlan` 字段见 §8.2，拟议 `org.easytopo.service`（含 `network_services`）/台账/知识见 §8.7（含 §8.7.1/§8.7.2），宿主职责见 03 §6。
+- **最小采集与归一**：各领域的最小采集/增强材料与归一要点分别在 05 §4.1–§4.4、§4.7；06 §5.1–§5.3、§1.5；07 §2.2–§2.3、§3.3、§5.1–§5.2、§4.2；08 §5.4、§6.1–§6.3；09 §1.2–§1.3、§6。仍遵守：名称只作展示、稳定 ID 为身份；未知值原值保留；不按名称/结构猜角色/方案/VNI/业务；并行链路按 ID 保留。
+- **缺项与设备导出**：缺 `observed_at`、缺 `sources[]`、缺 `bindings` 证据等一律按本册 §3.11/§8.7 处理，未提供即未知、不伪造。设备配置/运行配置导出是**原料**：只有已归一成满足本册 §8.7.1 的合法 `network_services` VPN/VRF 声明及绑定（形状合法、`scope` 合法、`bindings` 引用完整；`sources[]` 可选、按实标注，无则标“来源未提供”），且无有效 `activity_evidence` 时，才输出“已配置，活跃性未验证”；原始导出本身不等于合法声明。
+- **扩展边界**：标准对象只允许标准字段；厂商/新增语义只能进 `extensions.<反向域名>`；未知扩展原样保留、不解释；失效业务引用由拟议增强语义层报 `W_EXTENSION_REF`（warning）并隔离、保留基础图；不新增 `.etplugin` v1.0 清单/ABI 字段。
+- **合成记录**：04 §4 三例与各专题合成示例为设计演算；若实际写入标准包/夹具，须按本册 §3.11 对合成数据标 `assumed:true`，不进入“仅已证实”；不得把合成结果写成现网已验证。
+- 既有 60 条 AC、示例字节（`campus-lldp.topo.json` 1,303 字节）与 02 自检记录不变（Spec §8.5、§8.8）。
