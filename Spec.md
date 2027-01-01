@@ -2,7 +2,7 @@
 
 方案 v0.2 · 拟议信息包与插件协议 v1.0 · 离线 CPU 软件渲染桌面首版
 
-本文给出实现和测试共同遵守的契约。交互与视觉见[产品设计方案](./产品设计方案.md)，依赖、渲染管线和落盘设计见[架构设计方案](./架构设计方案.md)。文中的命令、门槛和示例均用于规划开发。版本 1.0 采用精确匹配，升级须先发布兼容说明和测试夹具。
+本文给出实现和测试共同遵守的契约。交互与视觉见[产品设计方案](./产品设计方案.md)，依赖、渲染管线和落盘设计见[架构设计方案](./架构设计方案.md)。开放解析器的产品需求、字段/命令/错误码细节与宿主架构分别见[01 产品需求](./docs/design/open-parser/01-product.md)、[02 解析器详细设计](./docs/design/open-parser/02-parser-design.md)与[03 系统架构设计](./docs/design/open-parser/03-architecture.md)；本文第 8 节只规定开放解析器的分阶段开发任务、首个开发增量与验收映射，不复制第二套协议，字段、命令语法和错误码以 02 为唯一来源。文中的命令、门槛和示例均用于规划开发，现状、拟议与未测口径按第 8 节区分。版本 1.0 采用精确匹配，升级须先发布兼容说明和测试夹具。
 
 ## 1. 交付范围
 
@@ -422,15 +422,347 @@ phy-2,pe-01,p2,ag-01,p2,PHY,D
 | M3 首发门槛 | 故障注入、恢复、迁移、输入回放、打包和无加速桌面全流程 | A01 至 A12 全部通过，含 A08 恢复隔离与写入失败、A11 无加速启动至保存重开和 DPI 回归。附参考机冷暖报告、D50 记录及目标环境独立报告 |
 | M4 增强 | 命名视图、迷你图、局部精排 | A13、A14 及全部 P0 回归通过 |
 
-以下为未来工作区应定义的命令接口。当前交付为设计文档，待创建 Cargo 工作区、测试目标及 bench 工具后执行。
+以下命令按 `4da4221` 已存在的 Cargo 工作区分“现有可运行”和“拟议/尚未实现”两类，不得把后者当成现状，也不再把已存在的工具写成未来待建。开放解析器新增的阶段、任务与首个增量见第 8 节；M0–M4 的里程碑范围保持不变。
 
-```sh
-cargo tree --locked -p desktop --target aarch64-apple-darwin -e normal,build,features
-cargo test --workspace --locked
-cargo test -p topo-core --test package_contract
-cargo test -p topo-plugin --test conformance
-cargo test -p topo-store --test recovery
-cargo run --release -p topo-bench -- generate --seed 42 --sets D3,D10,D50
-cargo run --release -p topo-bench -- replay --sets D3,D10 --runs 20 --modes cold,warm
-cargo run --release -p topo-bench -- stress --set D50 --cancel
-```
+| 口径 | 命令 | 依据/状态 |
+|---|---|---|
+| 现有 | `cargo tree --locked -p desktop --target aarch64-apple-darwin -e normal,build,features` | workspace 与 `desktop` crate 存在 |
+| 现有 | `cargo test --workspace --locked` | workspace 测试；耗时长，按需执行 |
+| 现有 | `cargo test -p topo-core --test package_contract --locked --offline` | `crates/topo-core/tests/package_contract.rs` |
+| 现有 | `cargo test -p topo-core --test datacom_contract --locked --offline` | `crates/topo-core/tests/datacom_contract.rs` |
+| 现有 | `cargo test -p topo-plugin --all-targets --locked --offline` | 现有目标为 `manifest_bundle`、`input_registry`、`wasm_runner` 等；**不存在**名为 `conformance` 的测试目标 |
+| 现有 | `cargo test -p plugin-runner --test sample_e2e --locked --offline` | 示例插件双表/dump 真实子进程回归 |
+| 现有 | `cargo test -p desktop --test plugin_flow --locked --offline` | 桌面插件闭环进入标准校验/布局 |
+| 现有 | `cargo run --locked -p desktop -- --file <path>` | 桌面直开标准包；`--smoke-exit-ms <ms>` 为现有点火选项 |
+| 现有 | `cargo run --release -p topo-bench -- generate --seed 42 --sets D3,D10,D50` | `apps/topo-bench` 的 `generate` 支持 D3/D10/D50；仓库仅入库 D3/D10 夹具 |
+| 现有 | `cargo run --release -p topo-bench -- replay --sets D3,D10 --runs 20 --modes cold,warm` | `replay` 当前只接受 D3/D10；默认模式 cold,warm、默认 20 轮；呈现指标为提交侧代理，不是平台扫描输出 |
+| 拟议 | `cargo test -p topo-plugin --test conformance` | `conformance` 测试目标不存在；不得作为现状引用 |
+| 拟议 | `cargo test -p topo-store --test recovery` | `crates/topo-store` 尚不存在，属工程持久化/恢复任务（第 8 节 D6.4） |
+| 拟议 | `cargo run --release -p topo-bench -- stress --set D50 --cancel` | `stress` 子命令不存在（`cli.rs::parse` 仅接受 `generate`/`replay`）；属 D50 取消/压测拟议（第 8 节 D6.2） |
+| 拟议 | `easytopo package check <path> [--json] [--strict]` 及其他 `easytopo` 子命令 | 独立 CLI 尚不存在；首个增量见第 8.2 节，其余命令见 8.3/8.4 |
+
+> 离线测试的 `--offline` 依赖本机 Cargo 依赖缓存完整；缓存不完整时先准备缓存再在离线环境重跑。不得把未运行的产品构建或基准结果写入验收结论。
+
+## 8. 开放解析器开发规格与分阶段任务
+
+本章规定开放解析器的开发阶段、模块落点、接口边界、失败保护与验收映射。它不复制 02 的字段表、命令语法或错误码：字段、CLI 语法、诊断码与限额的唯一来源是[02 解析器详细设计](./docs/design/open-parser/02-parser-design.md)；产品需求与 Given/When/Then 原文见[01 产品需求](./docs/design/open-parser/01-product.md)；宿主职责、数据流与不变量见[03 系统架构设计](./docs/design/open-parser/03-architecture.md)。本章与 02 冲突时以 02 为准并回写修订，不建立第二套插件清单、草稿协议、错误码或校验器。第 1–7 节既有契约、A01–A14、M0–M4、CPU 渲染、性能门槛、存储兼容与恢复策略保持不变。
+
+### 8.1 基线、现状与范围（4da4221）
+
+本规格以已审提交 `4da42212af6b9724967135de6d57406a948b19ce` 为 Git 基准（相对 `release/windows-m0` 的 `8dadbd767b67e88faf03d7cb9a4b23e8e3ef5723` 多 8 个提交）。以下是该提交已由源码与测试确认的现状，后续阶段只在其上增量演进，不重复规划：
+
+| 能力 | 4da4221 证据 | 本规格处理 |
+|---|---|---|
+| 标准信息包 v1.0 严格校验、归一与索引 | `crates/topo-core/src/{lib.rs,validate.rs,parser.rs,diagnostics.rs,index.rs}`；公开入口 `validate_file`/`validate_bytes`；`Limits` 256 MiB/2,000,000 实体，`MAX_JSON_DEPTH` 64，`DETAIL_RECORD_LIMIT` 1,000；测试 `crates/topo-core/tests/{package_contract.rs,datacom_contract.rs}` | 首个增量直接复用，不改校验语义；新 CLI 只做参数、I/O 与退出码封装 |
+| JSON Schema 与 §2.2 一致 | `contracts/information-package-1.0.schema.json` 与本文 §2.2 代码块逐字节一致 | 保持逐字节一致；任何 Schema 改动须同步契约与测试 |
+| `.etplugin` v1.0 包、清单与版本登记 | ZIP 根仅 `manifest.json` + `parser.wasm`；清单固定 8 字段（`manifest_version`/`id`/`name`/`version`/`abi_version`/`output_version`/`module`/`match_any`）；三项协议版本固定 `"1.0"`；`crates/topo-plugin/src/{manifest.rs,bundle.rs,packager.rs,registry.rs}`；测试 `manifest_bundle.rs`、`input_registry.rs` | 不新增权限/SKILL/AI/草案字段；升级、回退、禁用、同版摘要冲突规则保持不变 |
+| `.etplugin` v1.0 运行器与 ABI | `et_v1` 七函数 `entry_count`/`entry_meta`/`read_at`/`emit`/`progress`/`diagnostic`/`cancelled`；wasmi 0.46.0（`default-features = false`、`features = ["std"]`）、wasmparser 0.228.0、zip 2.6.1；`crates/topo-plugin/src/{runner.rs,wasm.rs,platform.rs,error.rs}`；九个顶层错误码 `E_MANIFEST`/`E_INPUT`/`E_ABI`/`E_TRAP`/`E_TIMEOUT`/`E_PROCESS`/`E_LIMIT`/`E_CANCEL`/`E_PLUGIN_DIAGNOSTIC`；测试 `wasm_runner.rs`、`apps/plugin-runner/tests/sample_e2e.rs` | 不改 ABI、错误码与限额；新能力不得写入 v1.0 清单或 `et_v1` |
+| `.etplugin` 子进程实际边界 | 每任务独立 `plugin-runner` 子进程，stdio 为 null，私有任务目录；Wasm 无 WASI/网络/文件系统导入；线性内存 256 MiB、1 表 ≤16,384 项、fuel 5,000,000,000、宿主调用 ≤1,000,000、累计读取 ≤4 GiB、输出 ≤256 MiB、诊断 ≤1,000×8 KiB、墙钟 120 s、取消宽限 500 ms、子进程内存预算 1 GiB（Linux `RLIMIT_AS`、macOS 采样、Windows Job Object）；运行器仍以当前用户权限与继承环境启动，无 OS 级文件系统沙箱 | 如实保留边界，不宣称 OS 沙箱；新协议若引入权限/模型能力须另立版本并评审 |
+| 示例插件与双表/dump | `plugins/examples/campus-dual-table`、`samples/plugins/campus-dual-table.etplugin`（`com.example.campus` v1.2.0）；输入 `samples/plugin-inputs/campus-dual-table/{dual-table,merged/campus.dump}`；`expected.topo.json` 为 2 设备/2 端口/1 链路 `phy-2`（down）；`sample_e2e.rs`、`apps/desktop/tests/plugin_flow.rs` 验证两输入字节一致且进入同一校验 | 作为兼容回归保留；首个增量不重写插件、不混用 LLDP 输入 |
+| 桌面直开与插件入口 | `cargo run --locked -p desktop -- --file <path>`（`apps/desktop/src/cli.rs`）；`apps/desktop/src/pipeline.rs` 的 `load_pipeline`/`load_pipeline_cancellable` 调 `topo-core`、`topo-layout`、`topo-render`；插件中心在 `apps/desktop/src/app/plugin_ui.rs` | 首个增量复用直开与失败保留；新增校验 CLI 不改桌面入口 |
+| 基准工具现状 | `apps/topo-bench` 只有 `generate`/`replay`；`generate` 支持 D3/D10/D50，仓库只入库 D3/D10；`replay` 当前只接受 D3/D10；`stress` 不存在；呈现指标为提交侧代理 | `stress`/D50 回放/检索/S 规模与正式 20 轮结果列为拟议任务；不把未测当达标 |
+| 离线依赖证据 | 工作区直接依赖无 HTTP/模型客户端；源码无 `std::net`/HTTP 客户端调用；`plugin-runner` 子进程 stdio 为 null；`Cargo.lock` 经 `rfd`→`ashpd`/`zbus` 引入 `tokio`/`url`/`async-net` 等系统门户/本地 IPC 传递依赖（Linux 桌面集成） | 结论只表述为“离线接入路径不依赖 HTTP/模型客户端、应用无外发行为且可核对证据”，不宣称整个依赖图零网络相关 crate |
+| 尚不存在 | 独立 `easytopo` 可执行文件、首次导入预览/确认与差异预览、证据追溯 UI/原始行查看、通用证据与信任等级、增强语义层、最小图草案展开器、业务台账/知识/网络服务、AI/SKILL/权限协议、`.etproj`/`topo-store`、正式性能达标报告 | 全部按 §8.2/§8.3 及之后任务实施；当前不得模拟或宣称已可用 |
+
+**范围红线**：`.topo.json` 直读仍只认标准信息包 v1.0；最小图草案只在未来受管路径由宿主展开，不是新后缀、不能直接当 `.topo.json` 打开、不进入 v1.0 `.etplugin` 输出；现有 `.etplugin` 清单不得增加权限/SKILL/模型字段；所有解析结果（脚本、v1.0 插件、未来协议、AI 辅助）都走同一 `topo-core` 校验与同一提交边界。
+
+### 8.2 首个开发增量 D0：可执行离线路径
+
+**目标**：把用户自己写解析器的最小可执行路径一次收敛为“任意语言写 v1.0 标准包 → 本地校验与定位 → 修复后复查 → 现有桌面 `--file` 打开、布局与投影；失败不覆盖旧图”。本阶段不新增插件协议、不改 ABI、不新建第二套校验器。
+
+**D0.1 `easytopo package check`**
+- **模块落点**：新增 workspace 成员 `apps/easytopo`（package/bin 名 `easytopo`；`apps/easytopo/Cargo.toml`、`apps/easytopo/src/main.rs`，可将参数解析与退出码封装为 `src/check.rs` 便于集成测试）；依赖仅 `topo-core` 与 `serde_json`（及 workspace 既有依赖），不引入 HTTP/网络/模型客户端，不改 `crates/topo-core` 的校验与诊断实现；测试在 `apps/easytopo/tests/package_check.rs`。根 `Cargo.toml` 只增加该成员并同步 `Cargo.lock`。
+- **用法**（严格按 02 §5.6.2，D0 只实现这一个子命令）：
+  `easytopo package check <path> [--json] [--strict]`。
+  从源码运行可用 `cargo run --locked -p easytopo -- package check <path> [--json] [--strict]`。`--json`、`--strict` 为无值布尔旗标（拒绝 `--strict=true`）；未知参数、缺少路径、多余位置参数写入用法到 stderr 并以退出码 `2` 结束。命令只读输入，不修改、重写或另存标准包。
+- **判定与退出码**：
+  - 读取文件后统一调用 `topo_core::validate_file`（等价于桌面直开路径的 `topo-core::validate_file`/`validate_bytes` 校验；不重写规则）。
+  - `0`：`error_count == 0` 且（未带 `--strict` 或 `warning_count == 0`）（`ok:true`）。
+  - `1`：内容不通过，`error_count > 0`（包括 `E_VERSION`、`E_JSON`、`E_SCHEMA`、`E_DUP`、`E_REF`、`E_GROUP`、`E_LAYER`、`E_ENDPOINT`、`E_LIMIT` 等），或带 `--strict` 且 `warning_count > 0`（`ok:false`）。
+  - `2`：用法错误，或输入无法读取（不存在、无权限、是目录等）：不进入内容校验，使用 `E_IO`（无 `pointer`，`entry: stage=file-read,path=<路径>`）。`--json` 时仍向 stdout 输出一份 `ok:false` 文档并含该诊断，退出 `2`；stderr 不写结构化内容。
+  - `--strict` 只改变 `ok` 与退出码：任何 `warning` 视为不通过（退出 `1`），不新增、删除或升级任何诊断，不改变 v1.0 宿主“只含 warning 的包仍可打开”的规则。
+- **输出通道**：
+  - 不带 `--json`：每条诊断一行 JSON（02 §6.2 字段，按输入次序，最多前 1,000 条详情）写 stdout；摘要 `errors=<n> warnings=<m>` 写 stderr（与 02 §1.5/§1.6.3 参考脚本一致）。
+  - 带 `--json`：stdout 只输出**一份** UTF-8 JSON 文档（单根值、末尾一个 LF），字段固定为 `{"ok": bool, "summary": {...}, "diagnostics": [...]}`；`summary` 含 `total_count`、`omitted_count`、`error_count`、`warning_count`、`info_count`、`counts_by_code`（按码精确计数，覆盖全部诊断，包括被截断项）与 `error_summary`（无 error 为 `null`，否则 `<n> error(s); first <code> at <pointer 或 entry>: <message>`）；`diagnostics` 为按输入次序保留的最多前 1,000 条记录；`ok` 与退出码满足上条规则。stderr 不写结构化内容（仅用法错误写用法文本）。不在 `package check` 输出中新增实体计数等另一套字段，实体验证由期望文件与桌面显示承担（`preview` 属后续命令，02 §5.6.2）。
+- **定位与截断**：`pointer` 为 RFC 6901 JSON Pointer（数组从 0 起），`line`/`column` 从 1 起并直接沿用 `topo-core` 解析跨距；`entry`/`entity_id` 原样保留，不重新推断。截断时 `diagnostics.len() <= 1,000`、`omitted_count = total_count - len(diagnostics)`；`total_count`、各严重级计数、`counts_by_code` 与 `error_summary` 对全部诊断精确，`error_summary` 独立保留首条 error（即使其详情已被截断）。
+- **确定性**：同一输入字节与参数产生相同 stdout、stderr 与退出码；无时间戳、无随机排序、无输入文件改写、无额外临时/缓存文件；`counts_by_code` 按码稳定序列化。不联网、不自动安装依赖。
+
+**D0.2 LLDP 双向 CSV 参考转换器与期望文件**
+- **模块落点**：`samples/open-parser/lldp/`：
+  - `README.md`：用法、期望值、错误案例与复制方式；
+  - `lldp_neighbors.csv`：02 §1.2 的合成双行 CSV（第 2/3 行互为反向 LLDP 邻居）；
+  - `lldp_to_package.py`：**原样复用** 02 §1.3 已验证脚本（仅 Python 3 标准库；`python3 -B` 运行，不写 `__pycache__`；不用 `assert`，`python3 -O` 下行为一致）；不另写第三份实现；
+  - `expected/campus-lldp.topo.json`：期望标准包，必须与 02 §1.4 代码块逐字节一致（UTF-8 无 BOM、2 空格缩进、单个末尾 LF；**1,303 字节、65 行、SHA-256 `314a9b3dddc02f4ea4d874e3b29ddb304fc25c1bc2dcdf4ad1a6af0e49afef5a`**）。**1,303 字节只是该示例输出的约束，不是所有解析器的通用要求**；
+  - `expected/duplicate-sources.topo.json`：追加重复两行后的期望包（仍 2/2/1，链路 ID 不变，`sources` 4 条，行号 2–5）；
+  - `expected/parallel.topo.json`：追加第二组端口对后的期望包（2 设备/4 端口/2 链路，两条链路 ID 不同，第二条为 `lldp-e4eb31764fde6167`）；
+  - `expected/port-id-conflict.topo.json`：`GE0/0/1`、`GE0_0_1`、`GE0_0_1.2` 冲突输入按 02 §1.6.5 规则得到的期望包（端口 ID 依次为 `ACC-01:GE0_0_1`、`ACC-01:GE0_0_1.2`、`ACC-01:GE0_0_1.2.2`、`CORE-01:GE1_0_1`，与输入行顺序无关）；
+  - `expected/broken-target.topo.json`：诊断夹具（不是转换器输出）：把期望包 `links[0].target_port` 改为 `CORE-01:GE9_9_9`，用于复现 `E_REF`（`/links/0/target_port`、`entry: CORE-01:GE9_9_9`、`entity_id: lldp-556ab3c7ff21893d`）与派生 `W_ISOLATED`（`/nodes/1`、`entry: links=0`、`entity_id: CORE-01`）。
+- **用法**：
+  `python3 -B samples/open-parser/lldp/lldp_to_package.py samples/open-parser/lldp/lldp_neighbors.csv <output.topo.json>`
+  随后 `easytopo package check <output.topo.json> --json` 验证。转换器保持 02 §1.2 的归一规则：实际分配端口 ID 后按无序端点对归并双向记录、链路 ID 为 `lldp-`+`sha256(first+"\n"+second)` 前 16 位、按 ID 排序输出、证据写入 `org.easytopo.evidence`、临时文件 + `os.replace` 原子写出、任何失败保留旧输出并清理 `.lldp-*.tmp`、所有错误向 stderr 输出一行 JSON 诊断并以退出码 `2` 结束且无 traceback。
+- **错误与边界**（按 02 §1.6.6）：同一行同一端口自连 `P_SELF_ENDPOINT`（`line: 2`、`entry: <输入文件名>`）；同设备不同端口合法，仅由校验器给 `W_LOOP`；`P_EMPTY_INPUT`、`P_MISSING_HEADER`、`P_INVALID_ROW`、`P_CSV`、`P_DECODE`、`P_INPUT_IO`、`P_OUTPUT_IO`、`P_USAGE`、`P_INVALID_ID`（输入行阶段有 `line`+字段名；净化分配超长时无 `line`、`entry` 为 `设备:端口名`，见 02 §6.3.3）。
+
+**D0.3 用户流程、桌面直开与失败保留回归**
+- **真实用户流程**：生成 `campus-lldp.topo.json` → `easytopo package check` 给出诊断（`broken-target` 时退出 1 并指向 `/links/0/target_port`）→ 修改输入/包 → 复查退出 0 → `cargo run --locked -p desktop -- --file <绝对路径>`（不依赖网络与 GPU）→ 经现有 `pipeline.rs` 校验、`topo-layout` 布局、`topo-render` 场景与拾取，显示 2 台设备 `ACC-01`/`CORE-01`、2 个端口、1 条物理链路；不新建第二套校验器、不改桌面入口、不改 `.etplugin` ABI。
+- **测试落点**：
+  - `apps/desktop/tests/open_parser_flow.rs`（新增集成测试）：用 `desktop::pipeline::load_pipeline`/`load_pipeline_bytes`/`load_pipeline_cancellable` 加载 `expected/campus-lldp.topo.json`，断言快照 `2/2/1`、布局为两节点产生有效坐标、场景包含两节点与一条链路；加载 `broken-target.topo.json` 返回 `LoadFailure::Diagnostics`，含 `E_REF` 与 `/links/0/target_port`，不产生半张图；修复回写后再加载成功。
+  - `apps/desktop/src/app.rs` 单元测试（沿用既有 `failed_or_cancelled_plugin_run_preserves_current_scene` 的夹具方式）：先打开有效包，再走同一直开加载路径注入读取/校验失败，断言当前快照、场景、选择与可编辑状态保留，旧图可继续操作与保存，无迟到结果覆盖。
+  - 现有插件回归保持不变：`cargo test -p plugin-runner --test sample_e2e --locked --offline`、`cargo test -p topo-plugin --all-targets --locked --offline`、`cargo test -p desktop --test plugin_flow --locked --offline`，确认双表与 dump 字节一致、2/2/1、`phy-2` `down` 且与 `expected.topo.json` 归一一致。
+- **D0 验收用例（均为可自动执行）**：
+  1. `cargo test -p easytopo --test package_check --locked --offline` 通过；`easytopo package check samples/open-parser/lldp/expected/campus-lldp.topo.json --json` 退出 0，stdout 可解析为单个 JSON 文档，`ok:true`，`summary.total_count==0`。
+  2. `broken-target.topo.json`：退出 1，`ok:false`，诊断同时含 `E_REF`（`pointer=/links/0/target_port`、`entry=CORE-01:GE9_9_9`、`entity_id=lldp-556ab3c7ff21893d`）与 `W_ISOLATED`（`pointer=/nodes/1`、`entry=links=0`、`entity_id=CORE-01`），`error_count=1`、`warning_count=1`；`error_summary` 指向 `E_REF`。
+  3. 15 个负例：循环 `fixtures/invalid/manifest.json` 全部 15 项，每项退出 1，主码/`pointer`/`entry`/`byte_offset` 与清单及 02 §6.4 一致；`--json` 输出单文档；`invalid-utf8.bin`/`bom.bin`/`multiple-roots.json` 等字节定位保持。
+  4. 警告与 `--strict`：合法回环包（同设备不同端口）默认退出 0 且 `ok:true`、含 `W_LOOP`；加 `--strict` 退出 1 且 `ok:false`，两次运行诊断记录与计数完全一致；纯 error 包两种模式均退出 1。
+  5. 截断与精确计数：构造 >1,000 条诊断的包（如大量孤立节点/警告，或含 error 的合成包），`diagnostics.len()==1000`、`omitted_count==total_count-1000`、各级计数与 `counts_by_code` 精确、`error_summary` 保留首条 error。
+  6. E_IO 与用法：不存在路径、目录、无权限路径退出 2；`--json` 时 stdout 为 `ok:false` 单文档且含 `E_IO`（无 `pointer`、`entry` 以 `stage=file-read,path=` 起始），stderr 无结构化内容；未知参数、`--strict=true`、缺路径、多位置参数退出 2 并写用法到 stderr；输入文件哈希前后不变，未产生额外文件。
+  7. 转换器：主样例与 `expected/campus-lldp.topo.json` `cmp` 逐字节一致并复核 1,303 字节/SHA-256；重复行、并行边 2/4/2、净化冲突三变体与对应期望文件一致，连续运行两次逐字节相同；同端口自连/空输入/坏行/坏 CSV/非法 UTF-8/缺输入/坏输出目录分别返回 02 §1.6.6 的 `P_*` 与退出 2，失败时既有输出文件字节不变且无 `.lldp-*.tmp`；`python3 -O` 与正常模式一致。
+  8. 桌面：`open_parser_flow` 与 app 失败保留测试通过；在有无加速图形桌面的环境运行 `desktop -- --file <期望包绝对路径>`，画布显示 2/2/1 且链路两端为 `ACC-01:GE0_0_48` 与 `CORE-01:GE1_0_1`（证据面板跳转属 D2.2，不在 D0 声称）；失败加载不替换旧图。
+  9. 兼容：现有 `topo-core` 校验/数通测试、插件回归全部通过；`.etplugin` 清单仍恰好 8 字段、`et_v1` 仍 7 函数、九错误码与限额不变；§2.2 Schema 与 `contracts/information-package-1.0.schema.json` 仍逐字节一致。
+
+**D0 范围外（另列后续）**：首次导入预览/确认、差异预览与原子更新（D1.2）；最小图草案展开（D1.1）；证据追溯与原始行跳转（D2.1/D2.2）；其余 CLI 命令 `easytopo package preview|diff|trace` 与 `easytopo parser install|run|list|activate|rollback|test`（D1.3/D1.4/D2.3）；增强语义、业务台账/知识、网络服务、方案视图、业务查询、影响分析（D3/D4）；AI/SKILL/权限（D5）；正式性能与持久化恢复（D6）。D0 不执行这些能力，也不把它们的验收标为通过。
+
+### 8.3 后续阶段任务 D1–D6
+
+各阶段的任务依赖、失败保护与退出条件如下。所有新阶段都必须保持 D0 的校验路径与 v1.0 兼容回归通过；任何阶段失败时保留上一已验证快照/工程，丢弃暂存，不写回源包。
+
+#### D1 草案、导入预览与差异
+
+| 任务 | 范围与可实施接口 | 依赖 | 失败保护/回退 | 验收与退出证据 | 尚未具备的前置 |
+|---|---|---|---|---|---|
+| D1.1 | 最小图草案编译器与回映：`crates/topo-core/src/draft.rs`（或 `topo_core::draft`）提供 `compile_draft`（草案解码/结构/引用/ID 检查、默认补全、确定性 ID 派生、层推导、`W_DRAFT_DEFAULT_LAYER` 仅孤立设备、按 ID 排序并经既有 `validate_bytes` 复验）与 `map_standard_diagnostic(&OriginIndex, &Diagnostic) -> {draft_pointers, unmapped_reason}`；规则仅按 02 §4.3/§4.3.1/§4.3.2 | 4da4221 `topo-core`；D0.1 校验语义 | 草案层重复 ID（含派生/显式碰撞）一次报 `E_DUP`，不进入标准复验，不重复上报；草案不写入 `.topo.json` 直开路径与 v1.0 插件输出；失败不产生标准包 | `cargo test -p topo-core --test draft_contract --locked --offline`：T17 全部规则（派生 ID 复算、`from=B,to=A` 的 `both` 映射 `source→/to`、`target→/from`、`forward` 原样、多来源逐条、无法定位；标准复验层可达结构错误（如显式 `layers: []` 的 `E_SCHEMA`）回映）；现有 `package_contract` 通过 | 02 §4 已定型；无展开器实现；需先约定 `OriginIndex` 内部结构（不暴露为新协议） |
+| D1.2 | 首次导入预览、确认与重导入差异：`crates/topo-core/src/diff.rs`（按 `(kind,id)` 计算新增/删除/修改/冲突，`both` 端点互换等价、`forward` 反转计变更）+ `apps/desktop/src/app/` 预览/确认状态 + `apps/desktop/tests/import_flow.rs`；预览展示实体计数、警告、目标网络与替换摘要；未确认不替换；确认后原子切换并支持撤销 | D0.3；D1.1（仅草案入口需要） | 取消/失败/窗口关闭保留旧图与旧编排；迟到结果按请求序号作废；跨 `network_id` 只允许新建；删除对象清理选中/过滤/折叠引用规则按 §4.3；不覆盖未保存编辑（沿用现有保存/放弃/取消提示） | `import_flow` 测试：预览前无切换、确认后原子切换、取消保留、同包差异 0/0/0、修改/删除/改端点预览与冲突、撤销恢复事实与编辑、失败注入保留旧图；验收对应 R1-AC-01/03/08、R7-AC-05 | 需确定预览/确认的界面状态与“更新当前网络”入口交互；不依赖 `.etproj`（会话内实现），持久化见 D6.4 |
+| D1.3 | 只读 CLI 补全：在 `apps/easytopo` 实现 `easytopo package preview <file> [--json] [--network <id>]` 与 `easytopo package diff <old> <new> [--json]`，按 02 §5.6.2 的输出与退出码（预览/差异复用 D1.2 逻辑，不建第二套比较器） | D0.1；D1.2 | 输入不可读 E_IO 退出 2；内容错误退出 1；不修改输入文件；与桌面同一结果 | `apps/easytopo/tests/package_cli.rs`：JSON 单文档、预览计数/警告、diff 计数与冲突、退出码 0/1/2、确定性 | 02 §5.6.2 已定语法；当前无命令实现；需确认预览输出字段与 `package check` 分离 |
+| D1.4 | `parser` CLI 封装：`easytopo parser install/run/list/activate/rollback/test` 复用现有 `topo-plugin` 登记与 `plugin-runner`，不另建运行器/协议；`parser run` 按 02 §5.6.2 九码映射（含输出复验底层 `E_CANCEL`>`E_LIMIT`>`E_ABI`）与 `--json` 单文档 | D0.1；4da4221 `.etplugin` 运行器 | 安装不执行；同 id+version 摘要冲突拒绝；失败/取消/超时丢弃暂存；不改变 v1.0 清单/ABI/限额；找不到 `plugin-runner` 报 `E_PROCESS`（退出 4） | `apps/easytopo/tests/parser_cli.rs`：示例插件安装/列表/激活/回退/运行/测试，双表与 dump 等价；退出码映射；现有 `sample_e2e`/`plugin_flow` 回归 | 当前无 `easytopo` 可执行文件；`parser test --fixtures` 夹具目录契约需按 02 定义；不能把内部 `plugin-runner --job-dir` 当用户入口 |
+
+**D1 阻塞与阶段退出**：D1.2 与 D1.4 可并行（均只依赖 D0.1/D0.3）；D1.3 依赖 D1.2；D1.1 独立于界面预览，但草案进入预览须在 D1.2 完成之后。D1 退出证据为上述测试通过 + 现有 A01/A02/A05–A07/A10 回归通过 + `.etplugin` v1.0 回归通过；若界面预览无法在保持旧图不变的前提下原子切换，停止并回到 03 的状态机评审，不得以直接切换降级。
+
+#### D2 证据、信任等级与增强语义诊断
+
+| 任务 | 范围与可实施接口 | 依赖 | 失败保护/回退 | 验收与退出证据 | 尚未具备的前置 |
+|---|---|---|---|---|---|
+| D2.1 | 证据与增强语义层：在 `crates/topo-core/src/semantic/` 增加只读提取与校验接口（建议 `extract_evidence(&Snapshot)`、`evaluate_extensions(&Snapshot, Option<&InputSnapshotRef>) -> SemanticReport`；不改变 `Snapshot` 与标准校验）：证据索引、四类信任等级（宿主校验证据/解析器声明/宿主默认或派生/缺失）、冲突列表、`W_NO_EVIDENCE`、`W_EXTENSION_REF` 及隔离结果；宿主校验只对 `.etplugin` 现有只读输入快照可验证的条目名/大小/摘要生效，不改变 ABI | 4da4221 `topo-core`/`topo-plugin` 只读快照；D0.1 | 标准校验失败仍按 `E_*` 拒绝整包；扩展引用失效仅 warning 并隔离，基础图保留；未知命名空间/形状不可识别原样保留且不报 `W_EXTENSION_REF`；缺省扩展不产生诊断；`confirmed` 无来源仅标“无来源声明”不升级为事实；冲突不静默选边 | `cargo test -p topo-core --test semantics_contract --locked --offline`：02 §8.7.3 反例、§3.11 证据示例、`W_NO_EVIDENCE` 触发/不触发边界、`W_EXTENSION_REF` pointer/entry/entity_id、冲突保留、未知扩展保留；`cargo test -p topo-plugin --all-targets --locked --offline` 回归 | 02 §3.11/§6.3.3/§8.7 已定型；需确定 `InputSnapshotRef` 只读核对接口（不改变 `et_v1`）；无通用证据 UI |
+| D2.2 | 证据追溯交互：`apps/desktop/src/app/workbench/inspector.rs` 扩展 + 新证据/原始行查看组件；图元→证据、证据→原始行、原始行→贡献图元三类跳转；候选/已证实、假设数据、单侧证据、信任等级、宿主默认/派生标签；冲突并列；源路径只解析到本次只读快照或用户显式选择的源根内，禁止按包内字符串读任意路径 | D2.1；D0.2/D1.2 | 源文件不可用/行号越界显示“无法定位/来源未声明”，不伪造证据；候选不进入“仅已证实”；失效引用隔离后不参与查询；UI 失败不改变当前图 | 桌面测试/走查（截图与状态断言）：LLDP 包链路证据指向第 2/3 行并可正反跳转；冲突并列；无来源/缺失标签；信任等级只对宿主核对过的显示“已校验来源”；候选样式与过滤；越界路径不读取 | 无网页/原始文件查看器；需确定只读快照保留与用户源根选择；不能用包内路径直接打开宿主任意文件 |
+| D2.3 | 只读 CLI `package trace`：`easytopo package trace <file> --pointer <p>` 或 `--id <entity-id>`，按 02 §5.6.2 输出证据来源与候选声明（无证据退出 0 且 `sources:[]`；无效指针/参数退出 2；`E_IO` 退出 2）；复用 D2.1 索引与 D2.2 定位逻辑 | D0.1；D2.1；D2.2 | 只读，不改输入；无证据不报错；无效参数按 02 退出 | `apps/easytopo/tests/trace_cli.rs`：LLDP 证据、§8.7 服务引用、缺失、无效指针/参数、`--json` 单文档与退出码 | 当前无 `trace` 命令；证据语义未实现；与 D1.3 共用 CLI 参数解析 |
+
+**D2 阻塞与阶段退出**：D2.2 与 D2.3 依赖 D2.1；D2.3 还依赖 D2.2 的定位规则。D2 退出证据为语义契约测试 + 证据 UI/CLI 测试 + 既有 A01/A02 与插件诊断回归；R3-AC-03/05/06/08 与 R1-AC-02 进入可验收状态。宿主校验不得改写既有 `.etplugin` 输入快照或运行器协议；若无法在不改 ABI 的前提下核对，只标“解析器声明，未校验”。
+
+#### D3 知识台账、网络服务与华为数通方案
+
+| 任务 | 范围与可实施接口 | 依赖 | 失败保护/回退 | 验收与退出证据 | 尚未具备的前置 |
+|---|---|---|---|---|---|
+| D3.1 | 业务台账/用户知识与路径前置：`crates/topo-core/src/knowledge.rs`（解析 `easytopo.ledger.v1`/`easytopo.knowledge.v1`、版本不可变、作用域、`[start,end)` 左闭右开、冲突待决、人工校正保留原值/校正值/作者/时间、规则只可声明识别口径、显式重算只重算受影响部分；文件 ≤16 MiB、深度 ≤32）+ 宿主加载/保存与重算入口（`apps/desktop`）；新增 `fixtures/open-parser/warehouse-wlan-demo.topo.json`（与 02 §8.3 逐字节一致，5/14/8）与独立带 `observed_at` 变体夹具、台账/知识夹具 | D2.1；D0.3 | 格式/版本/重复键/超限加载失败保留上次已加载版本与结论，不改图与标准校验；缺采集时间或生效时间不得猜最新，标“时间未知，需确认”；冲突不静默选边；规则声明事实/在线/可达判无效并忽略；旧台账不覆盖人工校正 | `cargo test -p topo-core --test knowledge_contract --locked --offline` + 宿主测试：R4-AC-05/06/07、§8.7.3 冲突/无效规则/加载失败反例、`T=end` 不生效、站点 A/B 隔离、旧快照重放、显式重算对照、v4 不自动改写旧结论 | 02 §8.7.2 格式已定型；宿主持久化/UI 未实现；是否入 `.etproj` 待 D6.4，但本任务用会话内/文件加载即可验收 |
+| D3.2 | 网络服务 `network_services` 与“已配置，活跃性未验证”：`crates/topo-core/src/semantic/service.rs` 作用域键 `(scope.kind,scope.id,kind,name)` + `id`、绑定校验、`activity_evidence` 有效性判定、唯一允许措辞“已配置，活跃性未验证”、补采项、同服务双向索引；与 D2.1 的 `W_EXTENSION_REF` 隔离 | D2.1；D3.1（时间/作用域） | 形状不可识别原样保留不报 `W_EXTENSION_REF`；缺省不解释不产生诊断；无效活跃证据（缺省/空/assumed/非法 kind/缺 source）不得当作活跃；同名跨作用域不合并、不共享证据、不误报冲突；标准校验结果不变 | `crates/topo-core/tests/service_contract.rs` + 宿主测试：§8.7.1 最小包标准校验 0 error；§8.7.3 悬空/归属错误/域名作用域/同名不同作用域/缺活跃证据；措辞断言无“业务在线/在线/活跃”；R4-AC-02 及其 §11.1 降级场景 | 依赖 D3.1 时间/作用域；当前 `topo-core` 只保留扩展外层；网络服务视图/查询 UI 需实现 |
+| D3.3 | 华为数通五类方案视图与误判反例：复用 `datacom` 词表/样例（`fixtures/sample/{branch-ha,evpn-fabric,provider-wan,…}` 与 `samples/`），在 `crates/topo-core/src/datacom/` 或宿主投影层输出方案/角色/层证据、缺口与误判反例；界面视图在 `apps/desktop/src/app/workbench/`，只基于显式声明/证据，不把图结构分类写回方案字段，不按名称/SSID/VLAN 猜 | D3.1/D3.2（声明/证据基础）；4da4221 datacom 词表 | 缺证据输出“未知/待补采”，不以成功样式显示；未知值保留原值；不将配置存在提升为在线；不改变现有布局/渲染事实字段 | 方案契约/界面测试：R4-AC-01 五类方案（园区/广域 MPLS VPN/EVPN VXLAN/WLAN/安全边界）从显式声明到视图的追溯；R4-AC-09 五类误判反例（星型无角色、VPN 无路由、EVPN 无 VNI 路由、AP 在线无会话、策略无命中）；现有 `datacom_contract`/样例回归 | 厂商型号/版本/特性验证矩阵未建（不阻塞通用视图）；五类夹具需按 02/01 整理；当前无方案视图 UI |
+
+**D3 阻塞与阶段退出**：D3.1 是 D3.2 与 D4 的时间/作用域前置；D3.3 可与 D3.2 并行，但不得在方案视图中把网络服务配置状态显示为在线。退出证据为上述契约/界面测试 + 标准校验无回归 + 夹具原值未改写（尤其 `warehouse-wlan-demo` 5/14/8 与 `wms-l3` 原值）。若台账/知识格式需变更，必须回到 02 §8.7 修订，不在 Spec 另立字段。
+
+#### D4 业务双向定位与故障影响（R4/R5）
+
+| 任务 | 范围与可实施接口 | 依赖 | 失败保护/回退 | 验收与退出证据 | 尚未具备的前置 |
+|---|---|---|---|---|---|
+| D4.1 | 业务双向查询：`crates/topo-core/src/service_query.rs`（或 `semantic/query.rs`）+ 桌面查询入口：业务→设备/端口/链路、设备/端口/链路→业务；`svc-wms` 的 `bearers` 仅作为**候选承载资源集合**（数组顺序仅稳定展示，不表示跳序/有向路径/流量方向）；`wms-l3` 仅 `WMS-SRV-01:eth0 → CORE-01:GE0_0_10` 的 `forward`；`supports` 跨层不重复计跳；`forwarding_mode:"unknown"` 时隧道/本地候选集合分列（`ac-agg` 仅隧道候选集合）；`capwap-ctrl` 控制依赖单列；无映射显示“未映射业务未知”不显示“无影响” | D3.1；D3.2；D2.1；`fixtures/open-parser/warehouse-wlan-demo.topo.json` | 不把候选集合/`supports`/数组顺序当有向路径、正向可达或回程；不得翻转 `wms-l3` 端点、改 `both` 或虚构链路；无业务映射显示未知；不改写原包 JSON | `crates/topo-core/tests/service_query_contract.rs` + 桌面查询测试：R4-AC-03/04/08、§8.6 查询路径、`bearers` 顺序不参与、同段去重、隧道/本地候选集合、无映射、控制/数据分离；断言无“正向可达/完整回程/所有流量经 AC”结论 | 业务语义扩展仍为拟议；依赖 D3 时间/作用域/网络服务；WMS 数据全为合成假设；无业务查询 UI |
+| D4.2 | 故障影响与边界：扩展现有 `apps/desktop/src/analysis.rs`、`analysis/incident_support.rs` 与 `app/workbench/incident.rs`，接入 D2/D3 语义证据；输出事实/推断/未知分层、容量上界（存活成员标称和，非实测）、冗余语境按 `(group_id,scope)`、控制链路不扩散、反事实注入显式标注、未知状态不推断、边界外标“未评估”、业务候选仅限已声明映射与候选集合 | D4.1；D3.2；既有事故分析 | 不声称实际流量/正向可达/完整回程/现网中断；不把 `bearers` 顺序或 `supports` 当跳数；不按成员序号/名称推流量；不强行配对歧义冗余组；反事实不写成实测；失败保留原分析视图 | 事故分析测试：R5-AC-01/02/03/05/06/08/09（WMS 假设包 + 独立反事实/未知夹具 + 控制链路故障），断言“已证实/包内声明（无来源）/推断/未知/反事实”标签、容量上界 10 Gbps、无“WMS 中断/完全冗余丢失”、控制链路只提示两端与控制面、范围不放大、未评估/缺口列表 | 现有控制面不扩散可复用；业务影响/容量/未知为拟议；`bypass_candidates` 等现有边界不得放宽；缺 LACP/流量/STA/应用证据必须保持未知 |
+| D4.3 | 候选原因排序与证据追溯联动：新增 `apps/desktop/src/analysis/incident_candidates.rs`（或工作台候选面板逻辑）：按 01 §8.3 排序（有来源/包内声明且在候选承载关联上的变化优先且注明“可能因素，未证实因果”；待补采项与范围外项其次；未知不得排成已确认根因），列出补采项及其对结论的影响；联动 D2.2 证据跳转 | D4.2；D2.2 | 无来源包内声明不得升级为有来源事实；推断/容量上界/反事实不得写成实测；不自动确认根因；证据不可用标未知 | 候选原因测试：R5-AC-04/07/10；断言排序与标签、`trunk-m2` 来源行可定位、`trunk-m1`/`ac-agg` 标“包内声明（无来源）”、`forwarding_mode_config`/`traffic_counters`/`role_assignment_evidence`/方向回程缺口为待补采且说明影响；证据跳转与 `evidence.sources` 定位 | 依赖 D4.2 与 D2.2；业务映射可能不完整，候选列表不得暗示已确认影响；WMS 案例为合成假设 |
+
+**D4 阻塞与阶段退出**：D4.1 依赖 D3.1/D3.2；D4.2 依赖 D4.1；D4.3 依赖 D4.2 与 D2.2。退出证据为 R4-AC-03/04/08 与 R5 全部 10 条测试/走查通过，且不改写 WMS 包原值（5/14/8、`wms-l3` forward、`bearers` 原顺序）。若证据不足，结论必须停在候选/未知并列出补采，不得为通过验收而翻转端点、改 `both` 或虚构链路。
+
+#### D5 可选 AI/SKILL、默认离线与权限隐私（R6）
+
+> 本阶段全部为【拟议】且**不得**写入 `.etplugin` v1.0 清单、`et_v1` ABI 或标准包必填字段。任何模型/权限能力只在经评审的新协议版本中出现；v1.0 及 D0–D4 的纯代码路径不依赖本阶段。
+
+| 任务 | 范围与可实施接口 | 依赖 | 失败保护/回退 | 验收与退出证据 | 尚未具备的前置 |
+|---|---|---|---|---|---|
+| D5.1 | 宿主模型配置与代理：新增纯契约 crate `crates/topo-ai`（配置解析/默认值校验、脱敏规则、`candidate_claims/v1` 结构校验、审计记录类型）与宿主适配层 `apps/desktop/src/model_proxy/`（HTTP 客户端只在宿主层且按需引入；`model_proxy` 字段按 02 §7.2：`enabled:false`、`allow_external:false`、`api_key_ref`、`base_url`、`model`、`params`）；密钥只存 OS 凭据存储或受保护配置（无钥匙串时明确警告/拒绝保存）；默认关闭、离线不发起请求、超时/鉴权/限流/非法输出有界失败、旧图保留 | D0.3；安全/依赖评审 | 默认无任何网络调用（未启用时测试断言 0 请求）；配置/密钥不写入标准包、日志、导出、插件环境或 job 目录；公网需显式开启并逐任务确认；模型故障不提交半成品；代码路径始终可用 | `cargo test -p topo-ai --locked --offline`（配置/校验/脱敏/候选 schema/审计）+ 宿主 mock 传输测试：R6-AC-01/02/05、§7.9 密钥隔离/离线降级/必需 AI 缺失/调用限额/错误分类；扫描日志/导出/包/环境无明文 Key；`R1-AC-07` 离线代码回退（与 D5.2/D5.3 联动）；现有 D0–D4 测试回归 | 安全/合规评审；是否允许新增 HTTP 依赖需单独评审（不进入 D0 依赖）；平台凭据存储验证；02 §7 已定语义，但宿主实现为拟议 |
+| D5.2 | SKILL、外发授权、脱敏、候选与审计：`crates/topo-ai` 增加 SKILL 读取/摘要/注入规则（仅未来协议包；v1.0 两文件 ZIP 不可携带 SKILL）、数据类别授权与预览、`allow_external` 策略、外发前脱敏（口令/令牌/私钥/SNMP community 等，值替换 `[REDACTED]` 并显示数量）、`candidate_claims/v1` 校验（禁止 `confirmed`、校验 `evidence_refs` 存在性与范围、拒绝未知 ID）、候选声明只能写 `state:"candidate"`、审计（不含 Key/完整请求正文，可查看/清除，不外传） | D5.1 | 用户拒绝即不发送；仅本次/记住同一解析器版本与授权类别；换模型/扩类别重新授权；模型非法输出/伪造证据丢弃且不写入包；SKILL 不覆盖宿主固定安全约束；不产生密钥泄露；无遥测 | `cargo test -p topo-ai` + 宿主授权/审计测试：R6-AC-03/04/06/08、R1-AC-07 拒绝授权路径；含口令/私钥样例输入预览与脱敏断言；候选 claim 不进入事实统计/“仅已证实”；越权读取未授权条目/密钥请求被拒并记录；审计字段完整且无秘密 | 02 §7.3–§7.7 已定语义；未来协议尚未立项；需安全评审与隐私 UX 确认；无现成 SKILL 加载器/审计存储 |
+| D5.3 | 增强型协议权限、升级重确认与撤销：按 02 §5.8/§7 与 01 §9.6 定义**新协议版本**（新清单版本/新导入名或独立清单，非 v1.0）：权限类别（读取条目/模型代理/SKILL/任务私有输出）默认最小、`network` 必须 `false`、安装展示；升级新增权限必须重新同意，拒绝保持旧版；撤销后后续任务失效、运行中任务按既定策略终止或完成；隐私保留/清理/去标识策略；不得获得任意文件/网络/宿主密钥权限 | D5.1；D5.2；独立协议评审 | 不改写 v1.0 八字段清单/七函数 ABI/限额/错误码；v1.0 插件仍可安装运行；未授权能力不生效；权限升级被拒时旧版本继续可用；协议不兼容时关闭式拒绝 | 新协议契约/模拟清单测试：R6-AC-07、R1-AC-07、R2-AC-07 权限部分；伪造新增权限字段的 v1.0 清单仍报 `E_MANIFEST`；升级拒绝/回退/撤销测试；隐私审计清除；现有 v1.0 测试全量回归 | 安全/合规评审、协议版本号与承载形式决策、跨平台隔离与内存监护验证（D6.2 联动）；不得在 v1.0 清单偷加 `permissions`/`skill`/`ai_proxy` |
+
+**D5 阻塞与阶段退出**：D5.1→D5.2→D5.3 严格依赖；D5 任意子任务失败不得影响 D0–D4 的代码路径与 v1.0 插件回归。退出证据为 R6 全部 8 条 + R1-AC-07 用例和 v1.0 兼容回归；若安全评审未通过，保持默认关闭并停止在 D5.1 之前，不以“未实现”冒充通过。
+
+#### D6 低资源门槛、性能与验证环境（R7/工程恢复）
+
+| 任务 | 范围与可实施接口 | 依赖 | 失败保护/回退 | 验收与退出证据 | 尚未具备的前置 |
+|---|---|---|---|---|---|
+| D6.1 | 小规模 S（100/600/300）夹具与检索基准：扩展 `crates/topo-fixtures` 生成 S（确定性版本/种子/摘要），在 `apps/topo-bench` 增加可评审的 S 生成与 200 条固定查询（名称、稳定 ID、接口号、方案/角色、无结果）回放协议，记录提交到首条结果呈现 p50/p95/max 与样本数；不改现有 D3/D10 协议语义 | D0.3；4da4221 fixtures/bench 协议 | 夹具不可覆盖不同内容（沿用现有生成器行为）；失败/超时轮不剔除；不把提交侧代理当平台呈现；新子命令未评审前不对外宣称 | R7-AC-02：S 夹具 + 200 查询报告、p95 记录、无失败剔除、检索不阻塞画布；`cargo test -p topo-fixtures`/`topo-bench` 新增测试；现有 `fixtures/bench/manifest.json` 字节不变 | 当前 `replay` 只接受 D3/D10、`stress` 不存在、S 夹具未入库；需要基准协议评审（03 §8.3/01 §10.4） |
+| D6.2 | D50 取消/资源与平台验证：扩展 `crates/topo-fixtures`/`apps/topo-bench` 支持 D50 生成与回放/取消观测（`stress` 为拟议子命令，未评审前不冒充现有）；在加载/布局/图块过程测取消反馈（目标 ≤100 ms）、峰值 RSS、降级点、旧图保留；按平台实测 `.etplugin` 1 GiB 子进程预算（Linux `RLIMIT_AS`/macOS 采样/Windows Job Object）并记录误杀率；未来增强协议限额单独验证 | D6.1（协议）；4da4221 限额实现；D5.3（若新协议） | 取消后不保留半成品/迟到提交；失败轮保留并报告；不改 v1.0 运行限额与 ABI；D50 失败不得影响小图打开 | R7-AC-03、R7-AC-06：D50 取消计时+峰值/降级记录+可打开另一小图；平台内存预算实测报告；现有 `sample_e2e`/`wasm_runner` 限额/取消回归；`fixtures/invalid`/超限回归 | 缺参考机/目标无 GPU 环境与 D50 回放扩展；`stress` 未实现；跨平台内存监护尚未按目标机实测；新协议预算为拟定 |
+| D6.3 | 正式 D3/D10 基准与验证环境：使用现有 `topo-bench generate`/`replay` 按 §6（冷/暖各 20 轮、四条轨迹、每 50 ms 采样、p95 口径）产出正式报告；在关闭 3D 加速且无 GPU 直通的图形桌面/虚拟机完成离线全流程（LLDP 生成/校验/桌面直开、现有 `.etplugin` 双表/dump、以及已实现批次的预览/证据/查询/保存恢复），未实现项明确标待建；记录环境、版本、锁、特性、失败轮；核对参考机与目标机差异 | D0.3；D6.1/D6.2（如纳入 S/D50）；D6.4（保存恢复部分） | 不剔除失败/超时轮；不用离屏/提交代理代替平台呈现证据；不把 D50 探索结果伪装成达标；未完成项在报告标“待建/未测” | R7-AC-01、R7-AC-08：正式 20 轮报告（含失败轮）、D3/D10 门槛判定、无 GPU 环境记录与语义对照、跨机一致性（R1-AC-05 补证）；不改 §6 门槛数值 | 目标硬件/桌面/虚拟机未具备；现有报告不是正式 20 轮结论；`replay` 仅 D3/D10；部分功能批次未实现时需按实现范围如实标注 |
+| D6.4 | 工程持久化与恢复（独立工作流，开放解析器 D0 的非前置）：新增 `crates/topo-store`（SQLite 单文件、一致事务、单写者锁、恢复副本、原子替换/目录同步、迁移前备份、较新版本拒绝、`save`/`save_as` 身份切换与锁规则按 §4.3/§4.2），并接入桌面加载/保存/另存；保留现有“另存布局到 `.topo.json`”行为 | 03 存储设计；独立评审；新增依赖 | 保存失败保留旧基线与锁；冲突/较新版本/迁移失败不破坏原工程；恢复副本互不覆盖；不改变标准包与 v1.0 插件 | `cargo test -p topo-store --test recovery --locked --offline` + 桌面重开/保存/另存/恢复/版本拒绝测试：R7-AC-07 `.etproj` 部分、R7-AC-08 保存恢复部分；现有另存布局回归 | `crates/topo-store` 与 SQLite 依赖当前不存在；锁/恢复/迁移交互需评审；跨平台文件锁待验证；不阻塞 D0–D5 |
+| D6.5 | 性能文档与口径同步：把 D6.1–D6.4 实测结果写回 §6/01 §10/03 §8.3 的报告入口，明确已测/未测与代理指标边界；只在有 20 轮原始数据时更新结论 | D6.1–D6.4 | 无数据时只保留“待验证”，不以计划值替代实测；不修改既有强约束 | 报告与原始 JSONL 对照、失败轮保留、引用路径可复现 | 依赖实测；无参考机/目标环境不可宣称达标 |
+
+**D6 阻塞与阶段退出**：D6.1（S/检索）与 D6.4（持久化恢复）可并行；D6.2 依赖 D6.1 的基准协议；D6.3 依赖 D0.3 与已实现批次（D1–D5 中纳入验收的部分），保存恢复部分依赖 D6.4；D6.5 依赖实测。任何未测项保持“未测/待验证”，不得以文档替代报告。R7-AC-01/02/03/08 只能在对应实测报告产出后标为通过；R7-AC-07 的 `.etproj` 部分依赖 D6.4。
+
+### 8.4 接口落点、错误语义、数据生命周期与不变量
+
+**实现落点与接口所有权**（字段/命令/诊断的唯一规范仍是 02；下表只确定代码归属，后续实现评审不得把新接口变成第二协议）：
+
+| 能力 | 计划落点 | 入口/接口（语义） | 依据 |
+|---|---|---|---|
+| 标准包校验与诊断 | `crates/topo-core`（既有） | `validate_file`/`validate_bytes`、`Limits`、`Diagnostics`、`Diagnostic`、`DETAIL_RECORD_LIMIT` | §2.2、02 §6 |
+| D0 校验 CLI | `apps/easytopo`（新增成员，bin `easytopo`） | `easytopo package check <path> [--json] [--strict]`；只封装参数、I/O、输出与退出码 | 02 §5.6.2 |
+| D0 LLDP 参考转换器 | `samples/open-parser/lldp/` | `lldp_to_package.py <csv> <out.topo.json>` + `expected/*.topo.json` | 02 §1.2–§1.6 |
+| 草案展开与回映 | `crates/topo-core/src/draft.rs` | `compile_draft`、`map_standard_diagnostic`/`OriginIndex`（`draft_pointers`、`unmapped_reason`） | 02 §4.3/§4.3.2 |
+| 差异比较 | `crates/topo-core/src/diff.rs` | 按 `(kind,id)` 的差异记录与冲突分类；`both` 端点互换等价、`forward` 反转计变更 | 01 R1-AC-03、§7，02 §3.9 |
+| 证据/语义层 | `crates/topo-core/src/semantic/` | 证据索引、信任等级、冲突、`W_NO_EVIDENCE`、`W_EXTENSION_REF`、网络服务索引与查询、业务候选集合；宿主只传入只读快照引用 | 02 §3.11/§6.3.3/§8.7，03 §5.4/§6.8 |
+| 台账与用户知识 | `crates/topo-core/src/knowledge.rs` + 宿主加载/UI | `easytopo.ledger.v1`/`easytopo.knowledge.v1` 解析、版本/作用域/时间/冲突/校正/重算 | 02 §8.7.2，03 §6 |
+| 宿主模型代理 | `crates/topo-ai`（纯契约）+ `apps/desktop/src/model_proxy/` | 配置、密钥引用、脱敏、`candidate_claims/v1`、SKILL、审计；默认关闭 | 02 §7，03 §7 |
+| 基准扩展 | `crates/topo-fixtures`、`apps/topo-bench` | S 生成、200 条查询回放、D50 取消/资源观测；不改现有 D3/D10 协议语义；新命令/选项须评审 | §6、01 §10，03 §8.3 |
+| 工程持久化 | `crates/topo-store` | `.etproj` 事务、锁、另存、恢复、迁移与版本保护（独立工作流） | §4.3，03 §9 |
+
+**错误语义汇总**（不新增第二套码表）：
+- 标准包与插件输出：`E_*`/`W_*` 完全按 02 §6.3.1；D0 `package check` 的退出码只取 `0/1/2`，映射见 §8.2，`E_IO` 属输入读取失败（退出 2，不进入内容校验），`E_VERSION` 属内容不通过（退出 1）；`--strict` 不改变诊断集合。
+- 解析器脚本诊断（仅 02 §1 参考脚本与未来受管运行）：`P_*` 仅供解析过程/脚本；v1.0 `.etplugin` 运行器顶层仍只有九个错误码（02 §6.3.2），示例插件实际发出的 `P_INVALID`/`P_UNMATCHED` 与其他脚本码不可混用；未知扩展/增强语义层只在 D2 之后以 `W_NO_EVIDENCE`/`W_EXTENSION_REF` 等 warning 出现，且不改变标准 `E_*` 拒绝规则。
+- 草案层：`E_DUP`（重复 ID/派生碰撞）、`E_REF`（端点/设备引用缺失）、`W_DRAFT_DEFAULT_LAYER`（仅孤立设备默认层）按 02 §4/§6.3.3 在草案层报告并回映；标准复验层不再重复报告同一碰撞。
+- 未来 AI 协议：`P_AI_*` 只在新协议中生效，v1.0 插件不产生、不处理；`P_DEPENDENCY_MISSING`/`P_PROTOCOL` 等仍仅是拟议，不写入 v1.0。
+
+**数据生命周期（不变量与提交边界）**：
+1. **校验路径**：字节输入（文件或插件 `emit` 缓冲）→ 大小上限 256 MiB 检查 → 严格解码（无 BOM、合法 UTF-8、单根、无重复键、有限数、深度 ≤64）→ 版本精确 `"1.0"`（版本错误优先）→ 结构与值域（Schema）→ 跨记录引用/组/层/端点/支撑 → 归一化不可变 `Snapshot` 与 `NetworkIndex`/可选 `Datacom` → 全部 error 通过才产生候选快照；任何阶段失败（含 `E_LIMIT`/`E_CANCEL`）返回 `Diagnostics`，不产生半成品。
+2. **桌面提交**：候选快照/布局/场景在后台构建；主线程按会话、工程、任务代次与请求序号核验后在同一提交点切换快照、画面、命中与历史；失败/取消/新任务替代时旧工程、旧图、编辑状态保持可用（第 4.2 节）。选中态、预览与未确认手势不持久化。
+3. **脚本直出与 D0 CLI**：转换器只读输入、临时文件+原子替换写出；失败保留旧输出、清理临时文件。`package check` 只读输入，打印诊断/汇总后退出，不创建或修改任何工程、缓存或输入文件；E_IO 不进入内容校验。
+4. **插件路径**：安装只校验元数据并登记不执行；仅用户确认“开始解析”后由独立 `plugin-runner` 子进程执行；宿主提供只读输入快照与私有任务目录；输出先入暂存，经同一 `topo-core` 再校验与 error/取消检查后才可提交；任务结束清理临时目录，失败/取消/超时/trap/超限丢弃暂存；运行中任务锁定所选版本，禁用/切换只影响后续任务。
+5. **草案路径**：仅在未来的受管/宿主展开入口接收；展开前草案层诊断，展开为 v1.0 后走同一校验与同一提交边界；草案不是磁盘直开格式，不进入 `.etplugin` v1.0 输出档，不作为 `.etproj` 之外的持久格式。
+6. **证据/语义/知识**：均以只读方式读取标准包与宿主声明性输入；扩展数据不被改写；增强语义层只隔离失效引用并保留基础图，冲突待用户确认；台账/知识与网络服务是宿主侧或扩展声明，不写回采集包、不冒充采集事实；快照间不自动合并/取最新。
+7. **持久化**：标准包不承载工程状态；`.etproj` 的保存/另存/恢复/迁移/版本保护按第 4.3 节与 D6.4；恢复副本、锁失败或较新版本拒绝时保留旧工程可读；开放解析器路径从不直接写 `.etproj`。
+
+**硬不变量**：
+- **OP-01 单一校验器与单一 Schema**：所有 `.topo.json`、插件输出、草案展开结果均调用 `crates/topo-core` 的统一校验；§2.2 Schema 与 `contracts/information-package-1.0.schema.json` 逐字节一致；新增 CLI 只是封装，不复制规则或诊断码。
+- **OP-02 v1.0 契约冻结**：`.etplugin` 包仍只有 `manifest.json`+`parser.wasm` 两文件，清单仍恰好 8 字段，三项协议版本固定 `"1.0"`，`et_v1` 仍 7 函数，运行器仍 9 顶层错误码与既定限额/子进程边界；不得新增权限/SKILL/模型/草案字段；不得改变 `output_version` 或标准字段语义。
+- **OP-03 插件生命周期**：安装不执行、匹配只读清单基本名；同 id 只激活一个版本；同 id+version 不同摘要拒绝覆盖；升级失败保留旧版；运行中锁定版本；禁用不删除；隐藏重试或静默切换禁止。
+- **OP-04 语言无关与离线**：脚本路径不要求 SDK、ABI 或特定运行时；宿主只把产物当不可信输入校验；离线接入路径不依赖 HTTP/模型客户端、应用无外发请求；证据以依赖清单、源码检索与断网运行核对，系统门户等传递依赖单列说明，不宣称整图零网络相关 crate。
+- **OP-05 草案确定性**：省略 `id` 的派生按 02 §4.3.1 的字节级规则可复算、与数组顺序无关；`both` 按无序端点归约、`forward` 保持源宿；回映按 `(kind,id)` 的实际来源字段，不按下标/位置，T17 反例（`from=B,to=A`）必须按 `source→/to`、`target→/from` 映射；派生/显式 ID 碰撞只在草案层报一次 `E_DUP`，不重复上报。
+- **OP-06 扩展与语义分层**：未知扩展原样保留；标准未知字段严格 `E_SCHEMA`；扩展缺省不产生诊断；增强语义层只解释已识别扩展，`W_NO_EVIDENCE` 仅在显式 `state:"confirmed"` 且缺/空 `sources` 时触发，`W_EXTENSION_REF` 仅对已识别扩展中悬空/归属错误业务引用触发且不改变标准校验结果；失效引用隔离、基础图保留。
+- **OP-07 信任等级不可混淆**：宿主校验证据、解析器声明证据、宿主默认/派生、缺失四类必须可区分；`.etplugin` 现有只读快照可核对的证据才可标“已校验来源”，其余标“解析器声明，未校验”；`candidate` 永不进入已证实事实/默认统计；源路径只在本次只读快照或用户明确选择的源根内解析，不按包内字符串读取任意外部路径。
+- **OP-08 配置不等于在线**：`network_services` 仅表达 VPN/VRF 配置声明与绑定；无有效 `activity_evidence` 时唯一允许措辞是“已配置，活跃性未验证”并列出补采项；不得显示“业务在线/在线/活跃”；网络/站点/设备/实例同名不同作用域不合并、不共享证据、不误报跨域冲突；网络服务、应用业务、可达性三类结论不可互推。
+- **OP-09 候选关联不等于路径/可达**：`bearers` 是候选承载资源关联集合，JSON 数组顺序仅稳定展示，不代表跳序/有向路径/流量方向；`supports` 不是邻接或跳数；`wms-l3` 等 `forward` 仅表示 `source→target`；缺数据时禁止暗示正向可达、完整回程或在线；不得通过翻转端点、改 `both` 或虚构链路补齐证据；控制链路只提示控制面风险，不扩散为数据面业务影响。
+- **OP-10 失败不覆盖**：任何校验/解析/布局/场景/预览/保存失败、取消、超时、trap、超限、迟到结果或关闭窗口，都不得替换旧工程、旧快照、旧画面与命中；暂存丢弃；转换器旧输出保持且无临时残留；可重试后再确认差异。旧图仍可点击、编辑、保存，保存只读已提交工程。
+- **OP-11 确定性与幂等**：相同输入重复运行转换器逐字节一致；同一 CSV 追加重复行不产生新实体/链路而保留全部来源；同一输入重复校验/归一得到相同结果；1,303 字节仅为 `campus-lldp.topo.json` 示例约束，不外推为所有解析器字节预算。
+- **OP-12 隐私、密钥与网络**：AI 默认关闭、`allow_external:false`、无用户显式授权不发送；Key 只在宿主凭据存储，不进解析器/包/日志/审计/导出/崩溃报告/插件环境；脱敏后仍需用户预览；审计不记录密钥与默认完整请求正文；不发送遥测；权限新增需重新确认、可撤销；这些能力只在新协议中，不进入 v1.0 清单/ABI。
+- **OP-13 性能诚实**：§6 门槛与测试前提不变；失败/超时/未响应轮不剔除；提交侧代理不能冒充平台呈现达标；解析器阶段与宿主首屏分开报告；未测/未具备环境保持“待验证”，不得写入“已达标签”。
+- **OP-14 存储兼容与恢复**：第 4.3 节 `.etproj` 策略有效；旧版迁移前备份，较新版本关闭式拒绝，保存/另存/恢复失败保留旧身份、旧路径、旧锁或原工程；恢复副本独立；标准包/扩展保存往返不丢未知扩展；开放解析器不改变工程存储格式。
+- **OP-15 限额与有界失败**：标准包 256 MiB、深度 64、实体总额 2,000,000、详情 1,000 条（总数精确）、插件输出 256 MiB、诊断 1,000 条×8 KiB 等限额保持；超限明确失败并展示触达限额，禁止截断后以成功提交；`--json` 计数/`error_summary` 与截断规则按 02 §5.6.2。
+- **OP-16 兼容回归**：既有 `fixtures/sample/*`、`fixtures/invalid/*`、`fixtures/bench/*`、`fixtures/sample/campus.topo.json`、`campus-dual-table` 双表/dump 与 §8 合成包原值不变；A01–A14、M0–M4、v1.0 `.etplugin` 测试、`package_contract`/`datacom_contract`/`sample_e2e`/`plugin_flow` 持续通过；任何新阶段失败不能回退 v1.0 契约。
+
+### 8.5 R1–R7 全部 60 条 AC 的显式映射
+
+下表覆盖 01 §4.5/§5.5/§6.6/§7.9/§8.5/§9.8/§10.6 的 **R1–R7 共 60 个唯一 AC 编号**（R1 8、R2 9、R3 8、R4 9、R5 10、R6 8、R7 8），每条映射到任务/阶段、依赖、验证方式与退出证据，并标明首个增量 D0 能否闭环。验收原文以 01 各节为准；`D5`/`D6` 的“后续”项不得在实现前标为通过。
+
+| 编号 | 验收要点（原文见 01） | 任务（阶段） | 依赖 | 验证方式 | 退出证据 | D0 状态 |
+|---|---|---|---|---|---|---|
+| R1-AC-01 | LLDP 2/2/1；确认前不替换 | D0.1/D0.2/D0.3；D1.2 | D0 链；D1.2→D0.3 | CLI/data/desktop 管道断言；D1.2 预览确认/取消测试 | `campus-lldp.topo.json` + 日志 + 预览确认状态测试/截图 | 部分（校验+直开 2/2/1；预览确认待 D1.2） |
+| R1-AC-02 | 双向证据行 2/3 可定位点击 | D0.2；D2.1/D2.2 | D0.2→D2.1→D2.2 | 期望包 evidence 字段核对；D2.2 证据面板/原始行跳转测试 | 期望包 + 证据面板/行跳转测试或截图 | 部分（包内证据可核对；UI 跳转待 D2.2） |
+| R1-AC-03 | 重导入幂等 0/0/0 | D0.2；D1.2 | D0.2；D1.2→D0.3 | 重复行 2/2/1、同输入字节一致；D1.2 同包 diff 0/0/0 | 转换器输出/期望文件 + diff 报告 | 部分（转换器幂等；宿主差异预览待 D1.2） |
+| R1-AC-04 | 悬空端点 E_REF 指向 /links/0/target_port，旧图保留 | D0.1/D0.3 | D0.1→D0.3 | broken-target CLI 诊断（含 E_REF+W_ISOLATED）；app 直开失败保留旧场景测试 | 诊断 JSON + 旧图保留测试日志 | 闭环（直开路径） |
+| R1-AC-05 | 普通程序离线产合法 v1.0 包，跨环境校验一致 | D0.2/D0.3；D6.3 | D0.2→D0.3；跨机证据 D6.3 | Python 标准库转换器 + CLI check + desktop 管道；重复确定性；D6.3 另一环境记录 | 转换器/期望包、CLI 日志、跨环境记录（D6.3） | 部分（单机闭环；跨机证据 D6.3） |
+| R1-AC-06 | 现有 `.etplugin` 安装/匹配/子进程/锁定，双表与 dump 同包 2/2/1 | D0.3（4da4221 基线回归）；D1.4 | 4da4221 插件基线；D1.4 CLI 封装 | 运行 `sample_e2e`/`plugin_flow`/`topo-plugin` 测试并核对 expected.topo.json | 测试通过日志 + 2/2/1 `phy-2` down 快照核对 | 闭环（基线回归；CLI 封装后续） |
+| R1-AC-07 | AI 关闭/拒绝授权仍可回退，不静默外发 | D0.3；D5.1/D5.2/D5.3 | D5.1→D5.2→D5.3；D0.3 离线基线 | 未来增强解析器代码路径测试 + 拒绝授权记录；依赖/源码/断网核对；v1.0 无 SKILL/模型字段回归 | 合法包 + 不可用原因/拒绝授权记录 + 零外发核对（系统门户传递依赖单列） | 后续（D5；D0 仅离线基线回归） |
+| R1-AC-08 | 取消/失败/超时不替换预览前状态，迟到结果无效 | D0.3；D1.2 | D0.3 现有插件/直开回归；D1.2→D0.3 | app 失败保留测试（直开/插件）；D1.2 预览取消与迟到结果失效测试 | 旧图可操作/暂存丢弃测试日志 | 部分（直开+插件部分闭环；预览取消/迟到待 D1.2） |
+| R2-AC-01 | 全部负例被拒绝并定位；无候选快照/旧图不变 | D0.1/D0.3；D1.1 | D0.1 15 负例；D0.3 插件负例回归；D1.1 草案负例 | 循环 `fixtures/invalid/manifest.json`；现有插件测试；草案契约测试 | 逐例诊断记录 + 测试日志 | 部分（标准包 15 项+插件现有闭环；草案负例待 D1.1） |
+| R2-AC-02 | 版本过新/清单 ABI 不符关闭式拒绝并保持原图 | D0.1/D0.3 | D0.1；D0.3 插件回归 | `unknown-version.json` 退出 1 `E_VERSION`；`manifest_bundle`/插件回归 | 诊断与清单版本拒绝日志 | 闭环 |
+| R2-AC-03 | 未知命名空间扩展保留，不被阻断/改写 | D0.3（兼容回归） | 4da4221 校验；D0.1 只读 | `package_contract`/`datacom_contract` 扩展保留往返断言；CLI 前后文件哈希一致 | 测试日志 + 输入哈希 | 闭环（现有回归） |
+| R2-AC-04 | 标准未知字段拒绝并定位 | D0.1 | D0.1 | `unknown-field.json`：`E_SCHEMA`、`/vendor`、退出 1 | 诊断 JSON | 闭环 |
+| R2-AC-05 | 半成品/截断/插件失败不提交任何实体 | D0.1/D0.3；D1.2；D5.1 | D0.1 截断；D0.3 插件异常；D1.2 预览；D5.1 模型失败 | 截断 JSON 诊断退出 1；现有取消/超时/trap 测试；预览/模型失败注入 | 诊断与旧图保留测试日志 | 部分（外部/插件闭环；预览/模型后续） |
+| R2-AC-06 | 最小图草案展开、默认补全、指针回映 | D1.1 | D1.1（02 §4） | `draft_contract` T17：派生 ID、`from=B,to=A` 回映、`forward`、多来源、草案层 E_DUP、仅孤立设备 W_DRAFT_DEFAULT_LAYER；草案直开仍 `E_SCHEMA` | `draft_contract` 测试日志 | 后续（D1.1） |
+| R2-AC-07 | 升级失败保持旧版、可回退、同版摘要冲突拒绝 | D0.3；D5.3 | 4da4221 插件基线；D5.3 | `input_registry` 升级/回退/禁用测试；D5.3 权限升级重确认测试 | 测试日志 | 闭环（v1.0 基线；权限重确认后续 D5.3） |
+| R2-AC-08 | 双表/dump 黄金一致；LLDP 期望包一致 | D0.2/D0.3 | D0.2；D0.3 插件回归 | `cmp` 期望包；`sample_e2e` 双表与 dump 字节一致、`plugin_flow`、规范化差异为空 | 期望文件 + 测试日志 | 闭环 |
+| R2-AC-09 | 多错误不猜测、不修正后猜着出图，修正重试通过 | D0.1/D0.3 | D0.1；D0.3 desktop | CLI 多错误测试与修正后通过；桌面拒绝无效包；`package_contract` 多错回归 | 诊断/修复后日志 | 闭环 |
+| R3-AC-01 | 别名归一、未知值保留、原值不覆盖 | D0.3（兼容回归）；D3.1（知识仅影响识别） | 4da4221 datacom；D3.1 | `datacom_contract` 回归；知识规则不改原值断言 | 测试日志 | 闭环（现有回归） |
+| R3-AC-02 | 多角色保留、不按名称猜层级 | D0.3（兼容回归）；D3.3 | 4da4221 datacom；D3.3 | `datacom_contract`/方案视图测试 | 测试日志 | 闭环（现有回归；方案视图 D3.3） |
+| R3-AC-03 | 双向证据 2 条定位 CSV 2/3 行，端点反查 | D0.2；D2.1/D2.2 | D0.2→D2.1→D2.2 | 证据面板测试：2/3 行、点击证据定位原文、端点反查 | 测试/截图 + 期望包 | 部分（包内证据 D0.2；追溯 UI D2.2） |
+| R3-AC-04 | 宿主默认不冒充事实（unknown/自动布局/来源标注） | D0.3；D1.1；D2.1 | 既有缺省字段测试；D1.1 草案默认；D2.1 来源标签 | 缺省可选字段与草案展开测试；检查器标签截图 | 测试日志 + 截图 | 部分（直开用例现有；草案/来源标签 D1.1/D2.1） |
+| R3-AC-05 | 证据冲突并列、不静默合并/选边 | D2.1/D2.2 | D2.1→D2.2 | 冲突夹具语义测试 + UI 列表断言 | 测试日志/截图 | 后续（D2） |
+| R3-AC-06 | 信任等级：解析器声明 vs 宿主校验 | D2.1/D2.2 | D2.1→D2.2 | 默认标“解析器声明，未校验”；仅只读快照可核对后标“已校验来源” | 测试/截图 | 后续（D2） |
+| R3-AC-07 | 不猜承载，仅显式 supports 可追溯 | D0.3（兼容回归） | 4da4221 事故/校验基线 | 既有支持关系/事故回归；无 supports 不自动建承接 | 测试日志 | 闭环（现有回归） |
+| R3-AC-08 | 连续归一/展开一致、重复导入不改变补全值 | D0.2；D1.1；D2.1 | D0.2→D1.1→D2.1 | 两次运行字节一致；草案展开/证据标签稳定对比 | 对比日志 | 部分（转换器幂等闭环；草案/证据 D1/D2） |
+| R4-AC-01 | 五类方案视图可追溯，仅显式声明/证据，不写回方案 | D3.3（+D2.1） | D3.1/D3.2/D2.1→D3.3 | 方案视图契约/界面测试；现有 `branch-ha`/`evpn-fabric`/`provider-wan` 与园区样例 | 测试日志 + 视图截图 | 后续（D3.3） |
+| R4-AC-02 | 有配置无活跃证据只输出“已配置，活跃性未验证”，不显示在线，列补采项 | D3.2（+D3.1、D2.1） | D2.1/D3.1→D3.2 | §8.7 语义/界面测试：措辞断言、同名作用域、时间失配、悬空引用 `W_EXTENSION_REF`、配置合法无活跃证据 | 测试日志 + 措辞/作用域/降级断言 + 截图 | 后续（D3.2） |
+| R4-AC-03 | 业务正向查询（业务→设备）：`svc-wms` 端点、`bearers` 候选集合、无正向可达结论 | D4.1 | D3.1/D3.2/D2.1→D4.1 | WMS 5/14/8 夹具查询测试：端点/集合/顺序仅展示/同段去重/`wms-l3` forward/补采；断言无“可达/路径” | 测试日志 + 查询截图 | 后续（D4.1） |
+| R4-AC-04 | 设备→业务反查，区分直接映射/候选关联/无映射 | D4.1 | D4.1 | WMS 反查测试（`CORE-01`/`AC-01` 等）与无映射“暂无业务映射” | 测试日志/截图 | 后续（D4.1） |
+| R4-AC-05 | 台账冲突并列、不静默选边；人工校正保留原值/作者/时间且不被重导覆盖 | D3.1 | D3.1 | `knowledge_contract` 冲突台账/校正测试 | 测试日志 | 后续（D3.1） |
+| R4-AC-06 | 时间快照：缺采集时间不猜最新；`T1<T2` 标非当时生效；原包缺失行为不变 | D3.1 | D3.1 | 默认包无 `observed_at` + 独立带时间变体、`[start,end)` 边界测试 | 测试日志 + 双时间夹具 | 后续（D3.1） |
+| R4-AC-07 | 自定义知识范围/版本：站点 A v3 生效、B 不受影响；v4 不自动改写旧结论，显式重算对照 | D3.1 | D3.1 | 作用域/版本/重算测试 | 测试日志 | 后续（D3.1） |
+| R4-AC-08 | 无线控制/转发分离：控制关系与候选模式，转发模式未知不宣称经 AC/可达 | D4.1（+D3.3） | D4.1 | WMS WLAN 查询/视图测试：候选集合分列、控制依赖单列、无“所有流量经 AC” | 测试日志/截图 | 后续（D4.1） |
+| R4-AC-09 | 五类方案误判反例不补成成功结论，给补采项 | D3.3 | D3.3 | 五类误判夹具测试 | 测试日志 | 后续（D3.3） |
+| R5-AC-01 | 单成员失效：事实/推断/未知分层、容量上界非实测、无“已中断/完全冗余丢失” | D4.2 | D4.1→D4.2 | WMS 事故测试：`trunk-m2`/`trunk-m1`/`ac-agg` 标签、10 Gbps 上界、LACP/流量未知 | 测试日志/截图 | 后续（D4.2） |
+| R5-AC-02 | 双成员失效反事实：显式注入前提，不写成实测/已影响 | D4.2 | D4.2 | 反事实夹具测试 | 测试日志 | 后续（D4.2） |
+| R5-AC-03 | 状态 unknown 时冗余/容量无法判定，不输出“仍有冗余/双失效” | D4.2 | D4.2 | 未知夹具测试 | 测试日志 | 后续（D4.2） |
+| R5-AC-04 | 候选原因排序：有来源/包内声明在前并标未证实因果；补采/范围外随后；无“根因已确认” | D4.3 | D4.2→D4.3 | 候选原因面板逻辑测试 + 标签/排序断言 | 测试日志/截图 | 后续（D4.3） |
+| R5-AC-05 | 控制链路故障只提示控制面，不扩散业务；转发模式 unknown 候选集合分列；无正向/回程结论 | D0.3（控制面回归）；D4.1/D4.2 | 现有控制面规则；D4.1/D4.2 | 现有事故测试 + WMS 控制故障测试；候选集合/方向断言 | 测试日志 | 部分（现有控制面回归 D0.3；业务层 D4） |
+| R5-AC-06 | 业务范围不放大：仅已声明业务与候选集合，列未评估范围 | D4.2 | D4.2 | 范围/边界测试 | 测试日志 | 后续（D4.2） |
+| R5-AC-07 | 缺口即未知：列转发模式/流量/LACP/角色/正向回程缺口并说明影响 | D4.3 | D4.3 | 缺口清单测试 | 测试日志 | 后续（D4.3） |
+| R5-AC-08 | 冗余语境按 `(group_id,scope)`，歧义组不强配 | D4.2 | D4.2 | 多 VRID/M-LAG 歧义夹具测试 | 测试日志 | 后续（D4.2） |
+| R5-AC-09 | 越界反例：心跳/Keepalive、单 supports、无业务证据不报 WMS 中断；不翻端/不改 both/不虚构 | D4.2 | D4.2 | 越界反例测试 | 测试日志 | 后续（D4.2） |
+| R5-AC-10 | 有来源声明可定位；无来源/推断/反事实分别标注，不造来源 | D2.1/D2.2；D4.3 | D2.1→D2.2；D4.2→D4.3 | 证据跳转/来源定位测试；无来源标签断言 | 测试日志/截图 | 后续（D2/D4.3） |
+| R6-AC-01 | Key 只在宿主，包/日志/导出/环境/审计无明文，只有宿主发模型请求 | D5.1/D5.2 | D5.1→D5.2 | 配置/密钥扫描、mock 传输、导出/环境/日志检查 | 测试日志 + 扫描报告 | 后续（D5） |
+| R6-AC-02 | 未配置/离线不请求；代码路径仍产合法包并显示原因 | D5.1/D5.2/D5.3 | D5.1→D5.2→D5.3 | 禁用/离线 mock 零请求测试；未来增强解析器回退 | 测试日志 | 后续（D5） |
+| R6-AC-03 | 首次外发展示端点/模型/数据范围与预览，拒绝不发，记住仅同版本/类别 | D5.2 | D5.2 | 授权/拒绝/仅本次/记住测试 | 测试日志 + 截图 | 后续（D5.2） |
+| R6-AC-04 | 敏感样例脱敏/阻断，显示数量，审计无明文 | D5.2 | D5.2 | 脱敏测试与审计断言 | 测试日志 | 后续（D5.2） |
+| R6-AC-05 | 超时/鉴权/限流/非法输出失败不破坏图，暂存丢弃、无无限重试 | D5.1/D5.2 | D5.1→D5.2 | 故障注入与旧图保留测试 | 测试日志 | 后续（D5） |
+| R6-AC-06 | AI 建议标“AI 建议/未确认”，含模型/SKILL/解析器版本/时间，确认前不入图 | D5.2 | D5.2 | 候选/审计字段测试 | 测试日志 | 后续（D5.2） |
+| R6-AC-07 | 权限升级需重新同意、拒绝保持旧版、可撤销 | D5.3（+D5.1/D5.2） | D5.1/D5.2→D5.3 | 新协议模拟清单升级/拒绝/撤销测试；v1.0 清单无字段回归 | 测试日志 | 后续（D5.3） |
+| R6-AC-08 | SKILL 隔离：不能读未授权条目/密钥；仅授权范围模型结果 | D5.2/D5.3 | D5.2→D5.3 | 越权请求拒绝与记录测试；v1.0 无 SKILL 回归 | 测试日志 | 后续（D5） |
+| R7-AC-01 | D3/D10 冷暖 20 轮与四条轨迹 p95 达 §6，失败轮保留 | D6.3（+D6.1/D6.2） | D6.1/D6.2→D6.3 | 现有 `topo-bench generate/replay` 正式报告，记录全部轮次与环境 | 基准报告（原始 JSONL+汇总） | 后续（D6.3，未测） |
+| R7-AC-02 | S 规模与 200 条检索 p95 达标、不阻塞交互 | D6.1 | D6.1 | S 夹具生成 + 固定 200 查询回放报告 | 报告 | 后续（D6.1） |
+| R7-AC-03 | D50 取消反馈 ≤100 ms、有界退出、峰值/降级记录、可打开小图 | D6.2 | D6.2 | D50 生成/回放/取消场景记录 | 报告 + 取消记录 | 后续（D6.2） |
+| R7-AC-04 | 截断/超限/校验失败/崩溃/取消保留旧图、暂存丢弃、可重试 | D0.3；D1.2；D6.2 | D0.3 直开+插件；D1.2 预览；D6.2 新协议 | D0 失败保留测试；D1.2 预览取消；插件回归；未来协议限额测试 | 测试日志 | 部分（直开/插件 D0.3 闭环；预览/新协议后续） |
+| R7-AC-05 | 重导入先差异预览、未确认不切换、确认原子切换、失败/取消保留、可撤销 | D1.2 | D1.2 | `import_flow` 差异/原子/取消/撤销测试 | 测试日志 + 截图 | 后续（D1.2） |
+| R7-AC-06 | 超限在预算内终止并报阶段/上限，宿主响应、不留暂存 | D0.3；D5.3；D6.2 | D0.3 现有标准包/插件限额；D5.3 新协议；D6.2 平台实测 | `package_contract` 限额、插件 `sample_e2e`/`wasm_runner` 限额、平台预算报告 | 测试/报告日志 | 部分（标准包+插件限额现有回归；新协议/平台 D6.2） |
+| R7-AC-07 | 插件升级失败保留旧版；高版本文件/工程关闭式拒绝；回滚可复现 | D0.3；D5.3；D6.4 | D0.3 插件基线；D5.3 权限；D6.4 工程 | `input_registry`/插件回归；D5.3 权限升级；D6.4 `.etproj` 版本/恢复测试 | 测试日志 | 部分（插件基线回归；`.etproj` 待 D6.4） |
+| R7-AC-08 | 无 GPU 离线图形桌面全流程（按已实现批次），无网络请求，记录耗时 | D6.3（+D6.4） | D6.3；D6.4 保存恢复 | 目标无加速桌面/虚拟机走查：LLDP 生成/校验/直开、`.etplugin` 双表/dump、已实现批次；未实现项标待建 | 环境记录 + 走查报告 + 实际耗时 | 后续（D6.3/D6.4，未测） |
+
+**D0 闭环小结**：D0 可闭环或作为现有基线回归闭环的条目为 R1-AC-04、R1-AC-06、R2-AC-02、R2-AC-03、R2-AC-04、R2-AC-07（v1.0 部分）、R2-AC-08、R2-AC-09、R3-AC-01、R3-AC-02、R3-AC-07；部分闭环、剩余依赖后续任务的为 R1-AC-01/02/03/05/08、R2-AC-01/05、R3-AC-03/04/08、R5-AC-05（控制面部分）、R7-AC-04/06/07；其余条目（R1-AC-07、R2-AC-06、R3-AC-05/06、R4 全部、R5 其余、R6 全部、R7 其余）按上表后续任务验收。未闭环项不得在 D0 报告写成通过。
+
+### 8.6 从 M0–M4 与 A01–A14 的演进
+
+**M0–M4 演进表**（原表范围与门槛不变，只追加开放解析器增量与回归约束）：
+
+| 原有里程碑 | 既有证据/范围 | 开放解析器如何演进 | 必须保持 |
+|---|---|---|---|
+| M0 契约与性能原型 | 样本、Schema、负例、基准夹具/探针；CPU 软件渲染原型；`package_contract`/`datacom_contract`/`fixtures/bench` | D0 复用其校验/夹具与桌面直开，不另起原型；D6.1–D6.3 在其协议上补 S/检索/D50/正式报告（`stress` 仍拟议） | §2.2 Schema、`fixtures/invalid` 15 项、D3/D10 夹具、性能协议与代理指标说明 |
+| M1 纵向闭环 | 直开、检查器、图层/分组编辑、保存重开、更新差异与撤销（A01/A02/A05–A07/A10） | D0.3 先用“校验→直开→失败保留”打通最小用户流程；D1.2 把现有更新/撤销扩展为首次预览确认、差异预览与原子应用；D6.4 补 `.etproj` 持久化 | A01/A02/A05–A07/A10 与现有编辑/撤销行为；新增预览不得绕过统一校验 |
+| M2 插件通路 | `.etplugin` v1.0 示例、运行器、登记/回退、诊断/取消（A03/A04） | D0.3 作为不可破坏的回归基线；D1.4 提供 CLI 封装但不改 ABI；D2.1 利用只读输入快照做宿主证据核对；D5 的 AI/权限只在新协议 | 8 字段清单、2 文件 ZIP、7 函数 `et_v1`、9 错误码、限额、`sample_e2e`/`plugin_flow`、双表与 dump 字节一致 |
+| M3 首发门槛 | A01–A12、故障注入/恢复/迁移、无 GPU 全流程与参考报告 | D0 收窄首增量的验收范围并保留 M3 全部基线；D6.3 产出正式 D3/D10 与无 GPU 环境报告；未测项保持未测 | A01–A12 全部继续通过；D3/D10 门槛数值与不剔除失败轮规则；v1.0 不回归 |
+| M4 增强 | 命名视图、迷你图、局部精排（A13/A14） | 新能力（草案、证据、知识、查询、影响、AI）只读快照并在既有视图/投影上叠加，不改事实字段与查看状态机；D6.4 后可持久化 | A13/A14 与视图/布局/渲染契约；导航/标签/图块不因新语义层改变 |
+
+**A01–A14 保持与扩展表**（全部继续作为回归门槛；A 编号不重排）：
+
+| 验收 | 本规格新增/相关任务 | 回归要求 |
+|---|---|---|
+| A01 | D0.2/D0.3（LLDP 2/2/1 直开） | 原样本仍 3 网元/8 端口/4 链路/2 组，无坐标时仍可选取，空包空态 |
+| A02 | D0.1/D0.3（15 负例 + 破损目标 + 直开错误保留） | 逐例诊断码/定位；注入错误时插件调用为零；孤点/回环仅告警 |
+| A03 | D0.3（示例插件回归）、D1.4（CLI 封装） | 严格 ABI 复验、安装在执行前、双表与 dump 同包、非法 id 拒绝、旧版可恢复、禁用无新调用 |
+| A04 | D0.3（插件限额/取消/trap 回归）、D6.2（平台预算实测） | 越界/超时/取消/过量输出/截断 JSON 均有界退出，未提交暂存，旧工程可编辑 |
+| A05 | D1.2 不得改变既有编辑语义 | 框选/平移/缩放/拖动/撤销/重做、固定与整组移动行为不变 |
+| A06 | D1.2/D3/D4 只读叠加，不改折叠/聚合 | 折叠展开位置、跨组边 ID、L3 过滤、搜索/临时显示、远景可拾取与成员并集不变 |
+| A07 | D4.2/D4.3 扩展关系展示 | 全层 1/2 跳、L3 方向、VPN 支撑成员定位保持 |
+| A08 | D0.3 插件重开回归、D6.4 工程保存/另存/锁/恢复 | 现有快照/扩展/分组/镜头/坐标一致、两工程 ID 不同、失败保留旧会话与锁 |
+| A09 | D6.4（恢复副本/迁移/较新版本） | 成功快照可读、失败保留脏状态或恢复副本、迁移有备份、较新版本受保护 |
+| A10 | D1.2 差异预览/原子应用/撤销；D0.1 同一校验 | 预览列新增/删除/修改/冲突、未确认不可应用、改名保留人工位置、撤销恢复旧事实、跨网络只新建 |
+| A11 | D6.3 无 GPU 环境与正式基准；D0.3 直开冒烟 | 无加速桌面完整工作台、真实呈现达标证据、离屏对照与失败注入；D3/D10 目标不变 |
+| A12 | D0.3/D1.2 迟到结果/取消/保存期间变更 | 旧结果失效、取消反馈可测、保存回执语义与临时显示不脏标记保持 |
+| A13 | 新能力不得改写视图模型 | 命名视图位置/图层/镜头恢复，事实与用户分组共享 |
+| A14 | 新能力不得改写局部精排保护 | 人工位移/固定点/选区外位置保护，过期预览失效，接受后一次撤销 |
+
+### 8.7 性能测量方法与未测边界
+
+1. **既有强约束不变**：§6 的参考机与 Rust/Cargo 版本（以 §6 原文为准）、D3/D10 的 p95 门槛、D50 探索、冷/暖各 20 轮、四条 15 秒轨迹、每 50 ms 进程树采样、p95 取 `ceil(0.95×n)`、失败/超时/未响应轮不可剔除、真实呈现与提交侧代理区分、解析器耗时单列、插件 1 GiB 子进程预算与 120 s 墙钟/500 ms 取消宽限等全部保持；“已完成”只依据实测报告，不依据设计目标。
+2. **现状工具边界**：`apps/topo-bench` 当前只有 `generate`（D3/D10/D50 夹具生成；仓库仅入库 D3/D10）与 `replay`（当前只接受 D3/D10）；`stress` 子命令不存在。`replay` 记录的是 Iced 重绘/提交侧代理，不是平台扫描输出；README/现有笔记中的早期结果不是正式 20 轮达标结论。`fixtures/bench/manifest.json` 记录生成器版本/种子/摘要；任何新生成器版本必须更新夹具摘要与报告。
+3. **拟议补充指标**：01 §10.3 的 S 规模（100/600/300）与“检索 p95”为拟议目标；固定 200 条查询（名称、稳定 ID、接口号、方案/角色、无结果）、测量提交到结果列表首次呈现、报告 p50/p95/max 与样本数，需按 D6.1 扩展基准协议并评审后才能纳入 `topo-bench` 命令。D50 取消反馈目标 ≤100 ms、允许降级但不得静默丢对象；这些数值同样待测。
+4. **方法摘要**：首屏计时从空工作台收到打开命令到具备真实节点、可见链路/可追溯聚合、有效拾取索引并完成点击探针；不含选文件时间，插件耗时另报。持续帧间隔/输入至呈现/清晰恢复按 §6 第 4、5 条；冷暖进程分开；文件系统缓存单独记录；汇总保留每轮原始序列、失败/取消/未响应数、资源峰值与降级级别。导入/检索/解析器/证据语义/模型代理等新增阶段各自单列，不混入既有首屏门槛。
+5. **未测与禁止宣称**：本规格编写过程未执行产品构建、测试或基准；D3/D10 正式 20 轮、D50 取消与峰值、S/检索、无 GPU 目标机全流程、跨平台 `.etplugin` 内存预算、AI 代理延迟/误杀率均未测。不得把本规格中的目标值、计划命令或代理指标写成已达标；未具备参考机/无 GPU 图形桌面环境时，报告标“未测/待验证”和缺口。1,303 字节仅约束 LLDP 示例期望文件，不是性能或输入规模指标。
+
+### 8.8 风险、阻塞关系与尚不具备的前置
+
+| 风险/前置缺口 | 影响阶段 | 当前处理/阻塞关系 | 需要后续决策 |
+|---|---|---|---|
+| 无独立 `easytopo` 可执行文件与 CLI 测试基础 | D0.1 起 | D0.1 建立；D1.3/D1.4/D2.3 复用参数解析；不阻塞 D0.2/D0.3 | CLI 发布方式（是否随桌面分发）与退出码一致性评审 |
+| 参考转换器仅 Python 3 示例，跨语言/跨机对照未做 | D0.2、R1-AC-05、R2-AC-08 | D0.2 交付标准库脚本与期望文件；跨机证据留 D6.3；其他语言不要求 SDK | 是否需要第二语言样例与跨平台记录 |
+| 首次导入预览/差异/原子切换尚未实现，桌面状态机改造风险 | D1.2、R1-AC-01/03/08、R7-AC-05 | D1.2 单独任务；失败回退到当前图；不与 D0 混合 | 预览/确认/撤销与现有未保存布局确认合并方式（01 待确认项 8） |
+| 草案展开器与 `OriginIndex` 未实现，回映/ID 派生需严格测试 | D1.1、R2-AC-06、T17 | 规则已定稿；草案层 `E_DUP` 不重复上报；T17 覆盖 `from=B,to=A` | 是否立项草案受管路径；错误 pointer 与 UI 跳转 |
+| 通用证据链与信任等级尚无存储/索引/UI；只读输入快照保留策略未定 | D2.1/D2.2、R1-AC-02、R3-AC-03/05/06、R5-AC-10 | 现有插件只读快照可演进；不核对的证据只能标“解析器声明”；源路径限定只读快照/用户源根 | 证据核对范围（名/大小/摘要/行）、只读快照保留与清理、原始行查看器可用源 |
+| `warehouse-wlan-demo`、台账/知识、`network_services` 全为拟议语义且数据合成 | D3/D4、R4/R5 | 02 §8.7 唯一格式来源；不改标准校验；WMS 5/14/8 原值冻结；缺数据只标未知 | 同作用域多来源冲突裁决顺序与 UI、台账/知识版本冻结、证据扩展字段冻结时点（01 待确认项 4） |
+| 业务/影响分析容易被误读为实测路径/根因 | D4、R4/R5 | 强制“候选集合/控制依赖/证据缺口”表述；不翻端、不改 `both`、不虚构；断言禁止词 | 业务查询/候选原因面板交互与排序可解释性评审 |
+| AI/SKILL/权限全部未立项，安全与依赖风险高 | D5、R6、R1-AC-07 | 默认关闭、v1.0 无字段/无通道；若新增 HTTP 客户端/凭据/审计须单独评审；未通过保持不启用 | 新协议版本号与清单形式、模型适配/凭据存储降级、脱敏与授权 UX、隐私/撤销策略 |
+| `.etproj`/`topo-store` 未实现，SQLite 与跨平台锁/恢复未验证 | D6.4、R7-AC-07/08 | 独立工作流，不阻塞 D0–D5；`.etproj` 恢复能力在报告中按已实现批次标注 | 存储依赖引入、锁/恢复/迁移评审与平台实测 |
+| 参考机/无 GPU 图形桌面环境与正式基准数据缺失 | D6、R7-AC-01/02/03/08 | 只保留目标与未测；`stress` 未实现；代理指标不当达标；不剔除失败轮 | 参考机与目标环境清单、S/检索/D50 基准协议纳入 `topo-bench` 的范围（01 待确认项 6） |
+| 平台子进程内存预算与跨平台 Wasm 行为未按目标机实测 | D0.3/D6.2、R7-AC-06 | 现有常量/实现保留；仅报告已实测平台；不宣称 OS 沙箱 | Linux `RLIMIT_AS`/macOS 采样/Windows Job Object 实测与误杀率 |
+| 三册与根 Spec 口径漂移 | 全部阶段 | 02 为字段/CLI/错误码唯一来源，03 为宿主职责，01 为验收原文；本规格不复制第二份协议；修改时同步核对 | 每次协议变更走 02 §5.8 版本协商与文档同步清单 |
+
+**交付前自检（本规格与后续实现共用）**：核对 60 个 AC 编号集合与 01/本章一致、§2.2 Schema 与 `contracts/information-package-1.0.schema.json` 逐字节一致、协议常量（wasmi 0.46、8 字段、7 函数、9 错误码、两文件 ZIP、限额/墙钟/取消宽限）未变、README/文档相对链接有效、代码/响应围栏与 JSON 样例可解析、`git diff --check` 通过；D0 报告只写已运行命令与结果，未运行的产品构建/基准不写成功。
