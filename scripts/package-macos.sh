@@ -108,6 +108,21 @@ expected_sample_bundle_files=(
     "${expected_sample_files[@]}"
     "${expected_plugin_assets[@]}"
 )
+# Source-only developer fixtures accepted for the LLDP sample tree but excluded
+# from desktop bundles.
+source_dev_sample_files=(
+    "open-parser/lldp/README.md"
+    "open-parser/lldp/lldp_neighbors.csv"
+    "open-parser/lldp/lldp_to_package.py"
+    "open-parser/lldp/inputs/duplicate-sources.csv"
+    "open-parser/lldp/inputs/parallel.csv"
+    "open-parser/lldp/inputs/port-id-conflict.csv"
+    "open-parser/lldp/expected/campus-lldp.topo.json"
+    "open-parser/lldp/expected/duplicate-sources.topo.json"
+    "open-parser/lldp/expected/parallel.topo.json"
+    "open-parser/lldp/expected/port-id-conflict.topo.json"
+    "open-parser/lldp/expected/broken-target.topo.json"
+)
 lockfile="$repo_root/Cargo.lock"
 dist_dir="$repo_root/dist"
 app_destination="$dist_dir/$APP_NAME.app"
@@ -115,6 +130,7 @@ zip_destination="$dist_dir/$APP_NAME.zip"
 
 assert_sample_bundle() {
     local directory="$1"
+    local include_source_dev_files="${2:-0}"
     local readme_path="$directory/README.md"
     local actual_sample_count
     local readme_text
@@ -146,7 +162,12 @@ assert_sample_bundle() {
         find . ! -type d -print | sed 's#^\./##' | LC_ALL=C sort
     )"
     expected_entries="$(
-        printf '%s\n' "${expected_sample_bundle_files[@]}" | LC_ALL=C sort
+        {
+            printf '%s\n' "${expected_sample_bundle_files[@]}"
+            if [[ "$include_source_dev_files" == "1" ]]; then
+                printf '%s\n' "${source_dev_sample_files[@]}"
+            fi
+        } | LC_ALL=C sort
     )"
     [[ "$actual_entries" == "$expected_entries" ]] ||
         fail "samples directory $directory does not match the strict file allowlist"
@@ -155,6 +176,26 @@ assert_sample_bundle() {
         asset_path="$directory/$asset_file"
         [[ -f "$asset_path" && -s "$asset_path" ]] ||
             fail "missing or empty plugin asset: $asset_path"
+    done
+}
+
+copy_sample_bundle() {
+    local source_directory="$1"
+    local destination_directory="$2"
+    local relative_file
+    local relative_parent
+
+    [[ -d "$source_directory" ]] ||
+        fail "missing samples source directory at $source_directory"
+    mkdir -p "$destination_directory"
+    for relative_file in "${expected_sample_bundle_files[@]}"; do
+        [[ -f "$source_directory/$relative_file" ]] ||
+            fail "missing curated sample bundle file: $source_directory/$relative_file"
+        relative_parent="$(dirname "$relative_file")"
+        if [[ "$relative_parent" != "." ]]; then
+            mkdir -p "$destination_directory/$relative_parent"
+        fi
+        cp "$source_directory/$relative_file" "$destination_directory/$relative_file"
     done
 }
 
@@ -261,7 +302,7 @@ printf 'Rebuilding sample plugin from source offline...\n'
     CARGO_NET_OFFLINE=true "$sample_plugin_builder"
 )
 assert_plugin_bundle_matches_wasm "$sample_plugin_bundle" "$sample_plugin_wasm"
-assert_sample_bundle "$samples_source"
+assert_sample_bundle "$samples_source" 1
 
 assert_macos_arm64_executable "$binary_path"
 assert_macos_arm64_executable "$runner_binary_path"
@@ -367,7 +408,7 @@ chmod 0755 "$app_executable" "$runner_executable"
 cp "$icon_source" "$resources_dir/$APP_NAME.icns"
 cp "$notice_source" "$resources_dir/THIRD_PARTY_NOTICES.md"
 cp "$iced_license" "$resources_dir/Licenses/iced-LICENSE"
-cp -R "$samples_source" "$resources_dir/samples"
+copy_sample_bundle "$samples_source" "$resources_dir/samples"
 assert_sample_bundle "$resources_dir/samples"
 chmod 0644 \
     "$resources_dir/$APP_NAME.icns" \

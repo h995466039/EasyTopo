@@ -104,7 +104,8 @@ function Assert-CuratedSamples {
     param(
         [Parameter(Mandatory = $true)][string]$Directory,
         [Parameter(Mandatory = $true)][string[]]$ExpectedFiles,
-        [Parameter(Mandatory = $true)][string[]]$ExpectedPluginAssets
+        [Parameter(Mandatory = $true)][string[]]$ExpectedPluginAssets,
+        [string[]]$AllowedSourceDevFiles = @()
     )
 
     if (-not (Test-Path -LiteralPath $Directory -PathType Container)) {
@@ -132,6 +133,7 @@ function Assert-CuratedSamples {
     $expectedEntries = @('README.md')
     $expectedEntries += $ExpectedFiles
     $expectedEntries += $ExpectedPluginAssets
+    $expectedEntries += $AllowedSourceDevFiles
     $expectedEntries = @($expectedEntries | Sort-Object)
 
     $directoryRoot = (Get-Item -LiteralPath $Directory).FullName.TrimEnd('\', '/')
@@ -160,6 +162,32 @@ function Assert-CuratedSamples {
         if ((Get-Item -LiteralPath $assetPath).Length -le 0) {
             Fail "plugin asset is empty: $assetPath"
         }
+    }
+}
+
+function Copy-CuratedSamples {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceDirectory,
+        [Parameter(Mandatory = $true)][string]$DestinationDirectory,
+        [Parameter(Mandatory = $true)][string[]]$ExpectedFiles,
+        [Parameter(Mandatory = $true)][string[]]$ExpectedPluginAssets
+    )
+
+    $releaseFiles = @('README.md') + $ExpectedFiles + $ExpectedPluginAssets
+    if (-not (Test-Path -LiteralPath $DestinationDirectory -PathType Container)) {
+        New-Item -ItemType Directory -Path $DestinationDirectory -Force | Out-Null
+    }
+    foreach ($relativeFile in $releaseFiles) {
+        $sourcePath = Join-Path $SourceDirectory $relativeFile
+        if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
+            Fail "missing curated sample bundle file: $sourcePath"
+        }
+        $destinationPath = Join-Path $DestinationDirectory $relativeFile
+        $destinationParent = Split-Path -Parent $destinationPath
+        if (-not (Test-Path -LiteralPath $destinationParent -PathType Container)) {
+            New-Item -ItemType Directory -Path $destinationParent -Force | Out-Null
+        }
+        Copy-Item -LiteralPath $sourcePath -Destination $destinationPath
     }
 }
 
@@ -320,6 +348,21 @@ $expectedPluginAssets = @(
     'plugin-inputs/campus-dual-table/merged/campus.dump',
     'plugin-inputs/campus-dual-table/expected.topo.json'
 )
+# Source-only developer fixtures accepted for the LLDP sample tree but excluded
+# from desktop bundles.
+$sourceDevFiles = @(
+    'open-parser/lldp/README.md',
+    'open-parser/lldp/lldp_neighbors.csv',
+    'open-parser/lldp/lldp_to_package.py',
+    'open-parser/lldp/inputs/duplicate-sources.csv',
+    'open-parser/lldp/inputs/parallel.csv',
+    'open-parser/lldp/inputs/port-id-conflict.csv',
+    'open-parser/lldp/expected/campus-lldp.topo.json',
+    'open-parser/lldp/expected/duplicate-sources.topo.json',
+    'open-parser/lldp/expected/parallel.topo.json',
+    'open-parser/lldp/expected/port-id-conflict.topo.json',
+    'open-parser/lldp/expected/broken-target.topo.json'
+)
 $stageDir = Join-Path $packageParent 'EasyTopo-Windows-x64'
 $archiveName = "EasyTopo-$version-windows-x64.zip"
 $archivePath = Join-Path $packageParent $archiveName
@@ -349,7 +392,8 @@ Assert-PluginBundleMatchesWasm -BundlePath $samplePluginBundle -WasmPath $sample
 Assert-CuratedSamples `
     -Directory $samplesSource `
     -ExpectedFiles $expectedSampleFiles `
-    -ExpectedPluginAssets $expectedPluginAssets
+    -ExpectedPluginAssets $expectedPluginAssets `
+    -AllowedSourceDevFiles $sourceDevFiles
 
 foreach ($path in @($stageDir, $archivePath, $checksumPath)) {
     if (Test-Path -LiteralPath $path) {
@@ -364,9 +408,14 @@ Copy-Item -LiteralPath $binaryPath -Destination (Join-Path $stageDir 'EasyTopo.e
 Copy-Item -LiteralPath $runnerBinaryPath -Destination (Join-Path $stageDir 'plugin-runner.exe')
 Copy-Item -LiteralPath $noticeSource -Destination (Join-Path $stageDir 'THIRD_PARTY_NOTICES.md')
 Copy-Item -LiteralPath $licenseSource -Destination (Join-Path $licensesDir 'iced-LICENSE')
-Copy-Item -LiteralPath $samplesSource -Destination (Join-Path $stageDir 'samples') -Recurse
+$stagedSamples = Join-Path $stageDir 'samples'
+Copy-CuratedSamples `
+    -SourceDirectory $samplesSource `
+    -DestinationDirectory $stagedSamples `
+    -ExpectedFiles $expectedSampleFiles `
+    -ExpectedPluginAssets $expectedPluginAssets
 Assert-CuratedSamples `
-    -Directory (Join-Path $stageDir 'samples') `
+    -Directory $stagedSamples `
     -ExpectedFiles $expectedSampleFiles `
     -ExpectedPluginAssets $expectedPluginAssets
 
