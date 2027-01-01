@@ -422,7 +422,7 @@ phy-2,pe-01,p2,ag-01,p2,PHY,D
 | M3 首发门槛 | 故障注入、恢复、迁移、输入回放、打包和无加速桌面全流程 | A01 至 A12 全部通过，含 A08 恢复隔离与写入失败、A11 无加速启动至保存重开和 DPI 回归。附参考机冷暖报告、D50 记录及目标环境独立报告 |
 | M4 增强 | 命名视图、迷你图、局部精排 | A13、A14 及全部 P0 回归通过 |
 
-以下命令按 `4da4221` 已存在的 Cargo 工作区分“现有可运行”和“拟议/尚未实现”两类，不得把后者当成现状，也不再把已存在的工具写成未来待建。开放解析器新增的阶段、任务与首个增量见第 8 节；M0–M4 的里程碑范围保持不变。
+以下命令按 `4da4221` 已存在的 Cargo 工作区分“现有可运行”和“拟议/尚未实现”两类，不得把后者当成现状，也不再把已存在的工具写成未来待建；D0 增量（§8.2 D0.1）新增的 `easytopo package check` 单列为 D0 可用，其余 `easytopo` 子命令仍为拟议。开放解析器新增的阶段、任务与首个增量见第 8 节；M0–M4 的里程碑范围保持不变。
 
 | 口径 | 命令 | 依据/状态 |
 |---|---|---|
@@ -439,7 +439,8 @@ phy-2,pe-01,p2,ag-01,p2,PHY,D
 | 拟议 | `cargo test -p topo-plugin --test conformance` | `conformance` 测试目标不存在；不得作为现状引用 |
 | 拟议 | `cargo test -p topo-store --test recovery` | `crates/topo-store` 尚不存在，属工程持久化/恢复任务（第 8 节 D6.4） |
 | 拟议 | `cargo run --release -p topo-bench -- stress --set D50 --cancel` | `stress` 子命令不存在（`cli.rs::parse` 仅接受 `generate`/`replay`）；属 D50 取消/压测拟议（第 8 节 D6.2） |
-| 拟议 | `easytopo package check <path> [--json] [--strict]` 及其他 `easytopo` 子命令 | 独立 CLI 尚不存在；首个增量见第 8.2 节，其余命令见 8.3/8.4 |
+| D0 可用 | `easytopo package check <path> [--json] [--strict]`；从仓库根可复制运行：`cargo run --locked --offline -p easytopo -- package check samples/open-parser/lldp/expected/campus-lldp.topo.json --json` | `apps/easytopo` 只读校验 CLI（D0.1 已实现）；`--offline` 需本机 Cargo 依赖缓存完整；用法、期望与样例见 [samples/open-parser/lldp/README.md](./samples/open-parser/lldp/README.md) |
+| 拟议 | `easytopo package preview`/`diff`/`trace` 与 `easytopo parser install`/`run`/`list`/`activate`/`rollback`/`test` | 仅 `package check` 在 D0 可用，其余子命令尚未实现（D1/D2）；不得作为现状引用 |
 
 > 离线测试的 `--offline` 依赖本机 Cargo 依赖缓存完整；缓存不完整时先准备缓存再在离线环境重跑。不得把未运行的产品构建或基准结果写入验收结论。
 
@@ -462,7 +463,7 @@ phy-2,pe-01,p2,ag-01,p2,PHY,D
 | 桌面直开与插件入口 | `cargo run --locked -p desktop -- --file <path>`（`apps/desktop/src/cli.rs`）；`apps/desktop/src/pipeline.rs` 的 `load_pipeline`/`load_pipeline_cancellable` 调 `topo-core`、`topo-layout`、`topo-render`；插件中心在 `apps/desktop/src/app/plugin_ui.rs` | 首个增量复用直开与失败保留；新增校验 CLI 不改桌面入口 |
 | 基准工具现状 | `apps/topo-bench` 只有 `generate`/`replay`；`generate` 支持 D3/D10/D50，仓库只入库 D3/D10；`replay` 默认集合与标准协议为 D3/D10，CLI 也接受 D50，但仓库仅入库 D3/D10 夹具，未提供 D50 时运行期缺夹具；`stress` 仍不存在/拟议；呈现指标为提交侧代理 | `stress`/D50 回放/检索/S 规模与正式 20 轮结果列为拟议任务；不把未测当达标 |
 | 离线依赖证据 | 工作区直接依赖无 HTTP/模型客户端；源码无 `std::net`/HTTP 客户端调用；`plugin-runner` 子进程 stdio 为 null；`Cargo.lock` 中 `rfd` 有两条独立传递链：`rfd`→`ashpd`→`async-net`/`url`/`zbus`（Linux 桌面系统门户/本地 IPC 集成）与 `rfd`→`js-sys`→`tokio`（Wasm/JS 目标依赖）；锁文件关系不等同于所有平台的实际运行时路径 | 结论只表述为“离线接入路径不依赖 HTTP/模型客户端、应用无外发行为且可核对证据”，不宣称整个依赖图零网络相关 crate；系统门户等传递依赖单列说明并按目标平台记录 |
-| 尚不存在 | 独立 `easytopo` 可执行文件、首次导入预览/确认与差异预览、证据追溯 UI/原始行查看、通用证据与信任等级、增强语义层、最小图草案展开器、业务台账/知识/网络服务、AI/SKILL/权限协议、`.etproj`/`topo-store`、正式性能达标报告 | 全部按 §8.2/§8.3 及之后任务实施；当前不得模拟或宣称已可用 |
+| 尚不存在（4da4221 基线） | 独立 `easytopo` 可执行文件、首次导入预览/确认与差异预览、证据追溯 UI/原始行查看、通用证据与信任等级、增强语义层、最小图草案展开器、业务台账/知识/网络服务、AI/SKILL/权限协议、`.etproj`/`topo-store`、正式性能达标报告 | 截至 4da4221 均不存在；D0 增量仅实现 `easytopo package check`（D0 可用，§8.2 D0.1，用法与样例见 [samples/open-parser/lldp/README.md](./samples/open-parser/lldp/README.md)），其余 `easytopo` 子命令与能力按 §8.2/§8.3 及之后任务实施；未实现项不得模拟或宣称已可用 |
 
 **范围红线**：`.topo.json` 直读仍只认标准信息包 v1.0；最小图草案只在未来受管路径由宿主展开，不是新后缀、不能直接当 `.topo.json` 打开、不进入 v1.0 `.etplugin` 输出；现有 `.etplugin` 清单不得增加权限/SKILL/模型字段；所有解析结果（脚本、v1.0 插件、未来协议、AI 辅助）都走同一 `topo-core` 校验与同一提交边界。
 
@@ -650,7 +651,7 @@ phy-2,pe-01,p2,ag-01,p2,PHY,D
 | R1-AC-02 | 双向证据行 2/3 可定位点击 | D0.2；D2.1/D2.2 | D0.2→D2.1→D2.2 | 期望包 evidence 字段核对；D2.2 证据面板/原始行跳转测试 | 期望包 + 证据面板/行跳转测试或截图 | 部分（包内证据可核对；UI 跳转待 D2.2） |
 | R1-AC-03 | 重导入幂等 0/0/0 | D0.2；D1.2 | D0.2；D1.2→D0.3 | 重复行 2/2/1、同输入字节一致；D1.2 同包 diff 0/0/0 | 转换器输出/期望文件 + diff 报告 | 部分（转换器幂等；宿主差异预览待 D1.2） |
 | R1-AC-04 | 悬空端点 E_REF 指向 /links/0/target_port，旧图保留 | D0.1/D0.3 | D0.1→D0.3 | broken-target CLI 诊断（含 E_REF+W_ISOLATED）；app 直开失败保留旧场景测试 | 诊断 JSON + 旧图保留测试日志 | 闭环（直开路径） |
-| R1-AC-05 | 普通程序离线产合法 v1.0 包，跨环境校验一致 | D0.2/D0.3；D6.3 | D0.2→D0.3；跨机证据 D6.3 | Python 标准库转换器 + CLI check + desktop 管道；重复确定性；D6.3 另一环境记录 | 转换器/期望包、跨环境记录（D6.3）；CLI 输出/日志仅作可选辅助记录 | 部分（单机闭环；跨机证据 D6.3） |
+| R1-AC-05 | 普通程序离线产合法 v1.0 包，跨环境校验一致 | D0.2/D0.3；D6.3 | D0.2→D0.3；跨机证据 D6.3 | Python 标准库转换器 + 标准包直开/desktop 管道（现有标准包直开路径可验收；独立离线 CLI 不属于本项）；重复确定性；D6.3 另一环境记录 | 转换器/期望包、跨环境记录（D6.3）；独立 CLI 输出/日志仅可选辅助 | 部分（单机闭环；跨机证据 D6.3） |
 | R1-AC-06 | 现有 `.etplugin` 安装/匹配/子进程/锁定，双表与 dump 同包 2/2/1 | D0.3（4da4221 基线回归）；D1.4 | 4da4221 插件基线；D1.4 CLI 封装 | 运行 `sample_e2e`/`plugin_flow`/`topo-plugin` 测试并核对 expected.topo.json | 测试通过日志 + 2/2/1 `phy-2` down 快照核对 | 闭环（基线回归；CLI 封装后续） |
 | R1-AC-07 | AI 关闭/拒绝授权仍可回退，不静默外发 | D0.3；D5.1/D5.2/D5.3 | D5.1→D5.2→D5.3；D0.3 离线基线 | 未来增强解析器代码路径测试 + 拒绝授权记录；依赖/源码/断网核对；v1.0 无 SKILL/模型字段回归 | 合法包 + 不可用原因/拒绝授权记录 + 零外发核对（系统门户传递依赖单列） | 后续（D5；D0 仅离线基线回归） |
 | R1-AC-08 | 取消/失败/超时不替换预览前状态，迟到结果无效 | D0.3；D1.2 | D0.3 现有插件/直开回归；D1.2→D0.3 | app 失败保留测试（直开/插件）；D1.2 预览取消与迟到结果失效测试 | 旧图可操作/暂存丢弃测试日志 | 部分（直开+插件部分闭环；预览取消/迟到待 D1.2） |

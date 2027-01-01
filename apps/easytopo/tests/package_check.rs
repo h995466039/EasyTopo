@@ -11,6 +11,16 @@ use tempfile::TempDir;
 const BIN: &str = env!("CARGO_BIN_EXE_easytopo");
 const CAMPUS_SHA256: &str = "314a9b3dddc02f4ea4d874e3b29ddb304fc25c1bc2dcdf4ad1a6af0e49afef5a";
 
+#[derive(Debug, Clone, Copy)]
+struct FixtureExpectation {
+    file: &'static str,
+    code: &'static str,
+    pointer: &'static str,
+    entry: Option<&'static str>,
+    line: u64,
+    column: u64,
+}
+
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -435,130 +445,138 @@ fn invalid_fixtures_report_manifest_and_top_core_locations() {
         );
     }
 
-    let expectations: [(&str, &str, &str, Option<&str>, u64, u64); 15] = [
-        (
-            "duplicate-key.json",
-            "E_DUP",
-            "/network_id",
-            Some("/network_id"),
-            1,
-            42,
-        ),
-        (
-            "duplicate-id.json",
-            "E_DUP",
-            "/ports/1/id",
-            Some("/ports/0/id"),
-            11,
-            12,
-        ),
-        (
-            "missing-endpoint.json",
-            "E_REF",
-            "/links/1/target_port",
-            Some("missing"),
-            15,
-            75,
-        ),
-        (
-            "invalid-layer.json",
-            "E_SCHEMA",
-            "/nodes/0/layers/1",
-            Some("enum=physical,l2,l3"),
-            6,
-            59,
-        ),
-        (
-            "group-cycle.json",
-            "E_GROUP",
-            "/groups/0/parent_id",
-            Some("cycle=g1 -> g2 -> g1"),
-            6,
-            50,
-        ),
-        (
-            "unknown-version.json",
-            "E_VERSION",
-            "/schema_version",
-            Some("encountered=2.0,supported=1.0"),
-            1,
-            19,
-        ),
-        (
-            "same-port-self-loop.json",
-            "E_ENDPOINT",
-            "/links/0/target_port",
-            Some("p1"),
-            12,
-            75,
-        ),
-        (
-            "invalid-utf8.bin",
-            "E_JSON",
-            "",
-            Some("stage=decode,byte_offset=52"),
-            1,
-            53,
-        ),
-        (
-            "bom.bin",
-            "E_JSON",
-            "",
-            Some("stage=decode,byte_offset=0"),
-            1,
-            1,
-        ),
-        (
-            "entity-id-trailing-lf.json",
-            "E_SCHEMA",
-            "/groups/0/id",
-            Some("pattern=^[A-Za-z0-9][A-Za-z0-9._:-]*$,maxLength=128"),
-            6,
-            12,
-        ),
-        (
-            "extension-namespace-trailing-lf.json",
-            "E_SCHEMA",
-            "/extensions/com.example\n",
-            Some("maxLength=128,pattern=reverse-domain"),
-            9,
-            5,
-        ),
-        (
-            "multiple-roots.json",
-            "E_JSON",
-            "",
-            Some("{\"schema_version\":\"1.0\"}\n"),
-            1,
-            26,
-        ),
-        (
-            "number-overflow.json",
-            "E_JSON",
-            "/extensions/com.example.number/value",
-            None,
-            1,
-            158,
-        ),
-        (
-            "unknown-field.json",
-            "E_SCHEMA",
-            "/vendor",
-            Some("unknown=vendor"),
-            1,
-            110,
-        ),
-        (
-            "reverse-support.json",
-            "E_LAYER",
-            "/links/1/supports/0",
-            Some("l2(physical)->l1(physical)"),
-            14,
-            115,
-        ),
+    let expectations: [FixtureExpectation; 15] = [
+        FixtureExpectation {
+            file: "duplicate-key.json",
+            code: "E_DUP",
+            pointer: "/network_id",
+            entry: Some("/network_id"),
+            line: 1,
+            column: 42,
+        },
+        FixtureExpectation {
+            file: "duplicate-id.json",
+            code: "E_DUP",
+            pointer: "/ports/1/id",
+            entry: Some("/ports/0/id"),
+            line: 11,
+            column: 12,
+        },
+        FixtureExpectation {
+            file: "missing-endpoint.json",
+            code: "E_REF",
+            pointer: "/links/1/target_port",
+            entry: Some("missing"),
+            line: 15,
+            column: 75,
+        },
+        FixtureExpectation {
+            file: "invalid-layer.json",
+            code: "E_SCHEMA",
+            pointer: "/nodes/0/layers/1",
+            entry: Some("enum=physical,l2,l3"),
+            line: 6,
+            column: 59,
+        },
+        FixtureExpectation {
+            file: "group-cycle.json",
+            code: "E_GROUP",
+            pointer: "/groups/0/parent_id",
+            entry: Some("cycle=g1 -> g2 -> g1"),
+            line: 6,
+            column: 50,
+        },
+        FixtureExpectation {
+            file: "unknown-version.json",
+            code: "E_VERSION",
+            pointer: "/schema_version",
+            entry: Some("encountered=2.0,supported=1.0"),
+            line: 1,
+            column: 19,
+        },
+        FixtureExpectation {
+            file: "same-port-self-loop.json",
+            code: "E_ENDPOINT",
+            pointer: "/links/0/target_port",
+            entry: Some("p1"),
+            line: 12,
+            column: 75,
+        },
+        FixtureExpectation {
+            file: "invalid-utf8.bin",
+            code: "E_JSON",
+            pointer: "",
+            entry: Some("stage=decode,byte_offset=52"),
+            line: 1,
+            column: 53,
+        },
+        FixtureExpectation {
+            file: "bom.bin",
+            code: "E_JSON",
+            pointer: "",
+            entry: Some("stage=decode,byte_offset=0"),
+            line: 1,
+            column: 1,
+        },
+        FixtureExpectation {
+            file: "entity-id-trailing-lf.json",
+            code: "E_SCHEMA",
+            pointer: "/groups/0/id",
+            entry: Some("pattern=^[A-Za-z0-9][A-Za-z0-9._:-]*$,maxLength=128"),
+            line: 6,
+            column: 12,
+        },
+        FixtureExpectation {
+            file: "extension-namespace-trailing-lf.json",
+            code: "E_SCHEMA",
+            pointer: "/extensions/com.example\n",
+            entry: Some("maxLength=128,pattern=reverse-domain"),
+            line: 9,
+            column: 5,
+        },
+        FixtureExpectation {
+            file: "multiple-roots.json",
+            code: "E_JSON",
+            pointer: "",
+            entry: Some("{\"schema_version\":\"1.0\"}\n"),
+            line: 1,
+            column: 26,
+        },
+        FixtureExpectation {
+            file: "number-overflow.json",
+            code: "E_JSON",
+            pointer: "/extensions/com.example.number/value",
+            entry: None,
+            line: 1,
+            column: 158,
+        },
+        FixtureExpectation {
+            file: "unknown-field.json",
+            code: "E_SCHEMA",
+            pointer: "/vendor",
+            entry: Some("unknown=vendor"),
+            line: 1,
+            column: 110,
+        },
+        FixtureExpectation {
+            file: "reverse-support.json",
+            code: "E_LAYER",
+            pointer: "/links/1/supports/0",
+            entry: Some("l2(physical)->l1(physical)"),
+            line: 14,
+            column: 115,
+        },
     ];
 
-    for (file, code, pointer, entry, line, column) in expectations {
+    for FixtureExpectation {
+        file,
+        code,
+        pointer,
+        entry,
+        line,
+        column,
+    } in expectations
+    {
         let fixture = repo_path(&format!("fixtures/invalid/{file}"));
         let (exit_code, value, _) = check_json(&fixture, &[]);
         assert_eq!(exit_code, 1, "{file}");
@@ -599,6 +617,64 @@ fn invalid_fixtures_report_manifest_and_top_core_locations() {
             _ => {}
         }
     }
+}
+
+#[test]
+fn json_depth_over_limit_reports_limit_with_depth_entry() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("nested-depth.topo.json");
+    let mut nested = String::new();
+    for _ in 0..64 {
+        nested.push_str("{\"a\":");
+    }
+    nested.push_str("null");
+    for _ in 0..64 {
+        nested.push('}');
+    }
+    fs::write(&path, &nested).unwrap();
+    let before = fs::read(&path).unwrap();
+
+    let (code, value, stderr) = check_json(&path, &[]);
+    assert_eq!(code, 1);
+    assert!(
+        stderr.is_empty(),
+        "stderr must be empty for --json: {stderr:?}"
+    );
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["summary"]["total_count"], 1);
+    assert_eq!(value["summary"]["omitted_count"], 0);
+    assert_eq!(value["summary"]["error_count"], 1);
+    assert_eq!(value["summary"]["warning_count"], 0);
+    assert_eq!(value["summary"]["counts_by_code"], json!({"E_LIMIT": 1}));
+    let record = find_record(&value, "E_LIMIT");
+    assert_eq!(record["severity"], "error");
+    assert_eq!(
+        record["message"],
+        "JSON nesting depth 65 exceeds the limit of 64; reduce nesting before retrying"
+    );
+    let expected_pointer = "/a".repeat(64);
+    assert_eq!(record["pointer"].as_str(), Some(expected_pointer.as_str()));
+    assert_eq!(record["entry"], "stage=json,json_depth=65,limit=64");
+    assert_eq!(record["line"], 1);
+    assert!(record["column"].as_u64().is_some());
+    assert!(record.get("entity_id").is_none());
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    let output = check_command(&path).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = stdout
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    assert_eq!(lines.len(), 1);
+    let plain: Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(plain["code"], "E_LIMIT");
+    assert_eq!(plain["entry"], "stage=json,json_depth=65,limit=64");
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "errors=1 warnings=0\n"
+    );
 }
 
 #[test]
@@ -658,6 +734,28 @@ fn truncation_keeps_exact_totals_and_first_error_summary() {
         "unexpected error summary: {error_summary}"
     );
     assert!(error_summary.contains("missing"));
+
+    let plain = check_command(&path).output().unwrap();
+    assert_eq!(plain.status.code(), Some(1));
+    let plain_stdout = String::from_utf8(plain.stdout.clone()).unwrap();
+    assert!(
+        plain_stdout.ends_with('\n') && !plain_stdout.ends_with("\n\n"),
+        "JSONL output must end with one LF"
+    );
+    let plain_lines: Vec<&str> = plain_stdout.lines().collect();
+    assert_eq!(plain_lines.len(), 1_000);
+    for line in &plain_lines {
+        let record: Value = serde_json::from_str(line).expect("JSONL record parses");
+        assert_eq!(record["code"], "W_ISOLATED");
+    }
+    assert_eq!(
+        String::from_utf8(plain.stderr.clone()).unwrap(),
+        "errors=1 warnings=1199\n"
+    );
+    let repeat = check_command(&path).output().unwrap();
+    assert_eq!(repeat.status.code(), Some(1));
+    assert_eq!(repeat.stdout, plain.stdout);
+    assert_eq!(repeat.stderr, plain.stderr);
 }
 
 #[test]
@@ -1156,6 +1254,14 @@ fn lldp_converter_errors_are_atomic_and_match_diagnostics() {
         ),
         ("P_EMPTY_INPUT", write_csv("empty.csv", header), "empty.csv"),
         (
+            "P_MISSING_HEADER",
+            write_csv(
+                "missing-header.csv",
+                "local_device,local_port,remote_device\nACC-01,GE0/0/1,CORE-01,GE1/0/1\n",
+            ),
+            "missing-header.csv",
+        ),
+        (
             "P_INVALID_ROW",
             write_csv("bad-row.csv", &format!("{header}ACC-01,GE0/0/1,CORE-01\n")),
             "bad-row.csv",
@@ -1179,25 +1285,38 @@ fn lldp_converter_errors_are_atomic_and_match_diagnostics() {
     ];
 
     for (expected_code, csv_path, expected_entry) in &cases {
-        let result = run_converter(&python, csv_path, &keep, false);
-        assert_eq!(result.status.code(), Some(2), "{expected_code}");
-        assert!(result.stdout.is_empty(), "{expected_code}");
-        let diagnostic = converter_diagnostic(&result.stderr);
-        assert_eq!(diagnostic["code"], *expected_code);
-        assert_eq!(diagnostic["severity"], "error");
-        assert_eq!(diagnostic["entry"], *expected_entry, "{expected_code}");
-        match *expected_code {
-            "P_SELF_ENDPOINT" => {
-                assert_eq!(diagnostic["line"], 2);
-                let optimized = run_converter(&python, csv_path, &keep, true);
-                assert_eq!(optimized.status.code(), Some(2));
-                assert_eq!(converter_diagnostic(&optimized.stderr), diagnostic);
+        let mut diagnostics = Vec::new();
+        for optimize in [false, true] {
+            let result = run_converter(&python, csv_path, &keep, optimize);
+            assert_eq!(
+                result.status.code(),
+                Some(2),
+                "{expected_code} optimize={optimize}"
+            );
+            assert!(result.stdout.is_empty(), "{expected_code}");
+            let diagnostic = converter_diagnostic(&result.stderr);
+            assert_eq!(diagnostic["code"], *expected_code);
+            assert_eq!(diagnostic["severity"], "error");
+            assert_eq!(diagnostic["entry"], *expected_entry, "{expected_code}");
+            match *expected_code {
+                "P_MISSING_HEADER" => assert_eq!(diagnostic["line"], 1),
+                "P_SELF_ENDPOINT" | "P_INVALID_ROW" | "P_INVALID_ID" => {
+                    assert_eq!(diagnostic["line"], 2);
+                }
+                _ => {}
             }
-            "P_INVALID_ROW" | "P_INVALID_ID" => assert_eq!(diagnostic["line"], 2),
-            _ => {}
+            assert_eq!(
+                fs::read(&keep).unwrap(),
+                old_bytes,
+                "{expected_code} optimize={optimize}"
+            );
+            assert_no_temp_files(work);
+            diagnostics.push(diagnostic);
         }
-        assert_eq!(fs::read(&keep).unwrap(), old_bytes, "{expected_code}");
-        assert_no_temp_files(work);
+        assert_eq!(
+            diagnostics[0], diagnostics[1],
+            "{expected_code}: python3 -O must match normal mode"
+        );
     }
 
     let invalid_utf8 = work.join("invalid-utf8.csv");
@@ -1233,6 +1352,30 @@ fn lldp_converter_errors_are_atomic_and_match_diagnostics() {
     );
     assert_eq!(fs::read(&keep).unwrap(), old_bytes);
     assert_no_temp_files(work);
+
+    let directory_output = work.join("output-target-directory");
+    fs::create_dir(&directory_output).unwrap();
+    let directory_keep = directory_output.join("keep.txt");
+    let directory_keep_bytes = b"existing output directory content\n";
+    fs::write(&directory_keep, directory_keep_bytes).unwrap();
+    let mut directory_diagnostics = Vec::new();
+    for optimize in [false, true] {
+        let result = run_converter(&python, &valid_csv, &directory_output, optimize);
+        assert_eq!(result.status.code(), Some(2));
+        assert!(result.stdout.is_empty());
+        let diagnostic = converter_diagnostic(&result.stderr);
+        assert_eq!(diagnostic["code"], "P_OUTPUT_IO");
+        assert_eq!(
+            diagnostic["entry"],
+            directory_output.to_string_lossy().as_ref()
+        );
+        assert_eq!(fs::read(&directory_keep).unwrap(), directory_keep_bytes);
+        assert_eq!(fs::read_dir(&directory_output).unwrap().count(), 1);
+        assert_no_temp_files(work);
+        directory_diagnostics.push(diagnostic);
+    }
+    assert_eq!(directory_diagnostics[0], directory_diagnostics[1]);
+    assert_eq!(fs::read(&keep).unwrap(), old_bytes);
 
     let long_port = "A".repeat(130);
     let long_port_csv = write_csv(

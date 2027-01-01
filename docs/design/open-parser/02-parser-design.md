@@ -217,7 +217,7 @@ python3 -B lldp_min.py
 **第 4 步：从现有入口打开或预览**
 
 - **当前可用的桌面入口**（【已实现】，提交 `8dadbd7` 与 `4da4221` 都有）：在工作区构建后运行 `cargo run -p desktop -- --file "$PWD/campus-lldp.topo.json"`，或直接用桌面应用打开生成的 `.topo.json`（文件路由与直接导入见 [Spec.md](../../../Spec.md) §1 文件路由）。桌面会调用 `topo-core` 校验并显示计数/拓扑。提交 `4da4221` 的桌面另有“插件管理 / 解析插件与采集导入”入口（§5.2）；本文档核对仅做只读取证，未在本机构建或启动桌面。
-- **拟议工具入口**（【拟议】，当前不存在，见 [§5.6](#56-命令与工具契约)）：`easytopo package check campus-lldp.topo.json`、`easytopo package preview campus-lldp.topo.json`。今天不要假定这些命令可运行。
+- **本地校验入口**（D0 可用，见 [§5.6](#56-命令与工具契约) §5.6.2 与 [samples/open-parser/lldp/README.md](../../../samples/open-parser/lldp/README.md)）：`easytopo package check <path> [--json] [--strict]`；从仓库根可直接运行 `cargo run --locked --offline -p easytopo -- package check samples/open-parser/lldp/expected/campus-lldp.topo.json --json`（`--offline` 依赖本机 Cargo 依赖缓存完整，缓存不完整时先准备缓存再在离线环境重跑）。`easytopo package preview` 与其余 `easytopo` 子命令仍为【拟议】，今天不要假定其可运行。
 
 **进阶验证入口**：完整工程脚本与冲突消解/原子写见 [§1.3](#13-文件转包示例lldp_to_packagepy)；完整期望 JSON 见 [§1.4](#14-执行命令与完整期望-json)；参考校验器与最小断言见 [§1.5](#15-离线校验与最小断言) 和[附录 A](#附录-a-参考校验器完整源码verify_packagepy)；负例清单见 [§6.4](#64-可复现负例与修复)；仓库现有契约测试为 `cargo test -p topo-core --test package_contract`（未在本文档任务中运行）。
 
@@ -298,10 +298,11 @@ python3 -B lldp_min.py
 | 示例插件 `campus-dual-table`（双表与 `campus.dump` → 2/2/1）与随包夹具、已打包 `.etplugin` | 【已实现】（提交 `4da4221`） | `plugins/examples/campus-dual-table`、`samples/plugin-inputs/campus-dual-table`、`samples/plugins/campus-dual-table.etplugin`（§5.2.5） |
 | 最小图草案与宿主展开 | 【拟议】 | 本册 §4 |
 | 进程型解析器协议、AI/SKILL/宿主机模型代理与插件权限声明 | 【拟议】（后续选项，须走 §5.8 协商） | 本册 §5.3、§5.8、§7；**不在 v1.0 `.etplugin` 中** |
-| `easytopo parser ...` / `easytopo package ...` 工具命令 | 【拟议】 | 本册 §5.6 |
+| `easytopo package check` | 【D0 可用】（§5.6.2；源码示例见 [samples/open-parser/lldp/README.md](../../../samples/open-parser/lldp/README.md)） | 本册 §5.6.2、Spec §8.2 D0.1 |
+| `easytopo parser ...` / `easytopo package ...` 其余工具命令 | 【拟议】 | 本册 §5.6 |
 | 证据追溯、候选关系、业务/容量扩展、网络服务（`network_services`）、业务台账/用户知识、增强语义层（`W_EXTENSION_REF`） | 【拟议】 | 本册 §3.11、§3.14、§8、§8.7 |
 
-> **硬边界**：提交 `8dadbd7` 与 `4da4221` 都没有可独立安装的 `easytopo` 命令，也没有 AI 模型代理、证据追溯界面、进程型插件协议或草案展开器。`.etplugin` 的离线安装、匹配、子进程执行与桌面界面只在提交 `4da4221` 存在（提交 `8dadbd7` 没有对应路径）；本册按 `4da4221` 的规范描述，并在 §5.2.5 给出验证步骤。第 1 节能直接运行的是**文档自带、仅用 Python 标准库的示例脚本**与桌面 `--file`。凡标【拟议】的命令与界面不得在演示中冒充现有功能。
+> **硬边界**：提交 `8dadbd7` 与 `4da4221` 都没有可独立安装的 `easytopo` 命令，也没有 AI 模型代理、证据追溯界面、进程型插件协议或草案展开器。`.etplugin` 的离线安装、匹配、子进程执行与桌面界面只在提交 `4da4221` 存在（提交 `8dadbd7` 没有对应路径）；本册按 `4da4221` 的规范描述，并在 §5.2.5 给出验证步骤。第 1 节能直接运行的是**文档自带、仅用 Python 标准库的示例脚本**与桌面 `--file`；D0 增量（§8.2 D0.1）起仓库工作区另提供 `easytopo package check`（D0 可用，见 §5.6.2），其余 `easytopo` 命令仍为【拟议】。凡标【拟议】的命令与界面不得在演示中冒充现有功能。
 
 ### 0.3 关键决策一览
 
@@ -930,18 +931,18 @@ ACC-01,GE0_0_1.2,CORE-01,GE1/0/1
 
 ### 1.7 修复后的校验、预览与安装验证
 
-下表中“现在（真实可执行）”列在提交 `8dadbd7` 与 `4da4221` 都可用；提交 `4da4221` 另有离线解析插件入口（表格第 5、6 行和 §5.2.5）。“拟议”列写的是将来工具应具备的等价入口，**今天运行会得到命令不存在**，用于第三方实现对齐。
+下表中“现在（真实可执行）”列在提交 `8dadbd7` 与 `4da4221` 都可用；提交 `4da4221` 另有离线解析插件入口（表格第 5、6 行和 §5.2.5）。“拟议”列写的是将来工具应具备的等价入口，**今天运行会得到命令不存在**，用于第三方实现对齐。D0 增量（§8.2 D0.1）起，表中 `easytopo package check` 已作为本地校验 CLI 可用（D0 可用；源码运行需本机 Cargo 依赖缓存完整，见 §5.6.2 与 [samples/open-parser/lldp/README.md](../../../samples/open-parser/lldp/README.md)）；表中其余“拟议”入口仍不存在。
 
-| 步骤 | 现在（真实可执行） | 目标/拟议入口【拟议】 | 成功判据 |
-|---|---|---|---|
-| 1. 工具校验 | `python3 -B verify_package.py campus-lldp.topo.json`；仓库侧另有 `topo-core::validate_file`（桌面与插件运行器内调用，无独立 CLI） | `easytopo package check campus-lldp.topo.json --json` | 退出码 0；`errors=0`；无 `E_*`；`--json` 时 stdout 只输出一个 JSON 文档（§5.6.2） |
-| 2. 查看诊断 | 校验器 stdout 的 JSON 行；桌面诊断列表读取 `topo-core` 的 `Diagnostics` | `easytopo package check campus-lldp.topo.json`（不带 `--json`：诊断 JSON 行写 stdout、`errors=<n> warnings=<m>` 写 stderr）失败时退出 1；输入缺失或不可读退出 2（`E_IO`）；`--strict` 下 warning 也退出 1 | `pointer`/`entry` 可定位到字段与缺失 ID；截断与计数见 §5.6.2 |
+| 步骤 | 现在（真实可执行） | 目标入口（D0 可用项标注；其余【拟议】） | 成功判据 |
+|---|---|---|
+| 1. 工具校验 | `python3 -B verify_package.py campus-lldp.topo.json`；仓库侧另有 `topo-core::validate_file`（桌面与插件运行器内调用，无独立 CLI） | `easytopo package check campus-lldp.topo.json --json`（D0 可用） | 退出码 0；`errors=0`；无 `E_*`；`--json` 时 stdout 只输出一个 JSON 文档（§5.6.2） |
+| 2. 查看诊断 | 校验器 stdout 的 JSON 行；桌面诊断列表读取 `topo-core` 的 `Diagnostics` | `easytopo package check campus-lldp.topo.json`（D0 可用；不带 `--json`：诊断 JSON 行写 stdout、`errors=<n> warnings=<m>` 写 stderr）失败时退出 1；输入缺失或不可读退出 2（`E_IO`）；`--strict` 下 warning 也退出 1 | `pointer`/`entry` 可定位到字段与缺失 ID；截断与计数见 §5.6.2 |
 | 3. 预览 | 在当前工作区构建后：`cargo run -p desktop -- --file "$PWD/campus-lldp.topo.json"`（桌面支持 `--file`）；或用已打包的 `dist/EasyTopo.app` 打开 `.topo.json` | 导入后先进入差异/预览面板，再“应用为新工程”或“更新当前网络” | 看到 2 网元、2 端口、1 链路；链路两端与状态可点 |
 | 4. 追溯原文 | 目前无内建证据追溯 UI；可直接看包内 `org.easytopo.evidence.sources` 的 `file/line/record` | `easytopo package trace campus-lldp.topo.json --pointer /links/0`（或 `--id lldp-556ab3c7ff21893d`） | 定位到 `lldp_neighbors.csv:2`、`:3` 两条原始记录 |
 | 5. 安装解析器 | 提交 `4da4221`：桌面首页“插件管理”或工作台顶栏“解析插件与采集导入” → 安装 `samples/plugins/campus-dual-table.etplugin` → 选择示例输入 → “开始解析”（§5.2.5）。提交 `8dadbd7` 无该入口，直接导入标准包即可 | `easytopo parser install samples/plugins/campus-dual-table.etplugin` 后 `easytopo parser run --plugin com.example.campus --input <dir> --output <file>` | 安装只登记元数据；选定版本运行；输出过校验后提交（退出码与运行器错误映射见 §5.6.2） |
 | 6. 回归 | `python3 -B test_lldp.py`；提交 `4da4221` 另有 `cargo test -p plugin-runner --test sample_e2e --locked --offline` | `easytopo parser test --fixtures ./fixtures`（可选 `--plugin <id[@version]>`） | 退出 0；黄金包与负例全部符合 |
 
-> 桌面在提交 `8dadbd7` 与 `4da4221` 都支持 `desktop --file <path>` 直接读取 `.topo.json` 并进入校验/布局/画布（依据 [apps/desktop/src/cli.rs](../../../apps/desktop/src/cli.rs) 的 `help_text`）；提交 `4da4221` 另有“插件管理/解析插件与采集导入”界面（`apps/desktop/src/app/plugin_ui.rs`），提交 `8dadbd7` 没有。两个提交都不存在可独立安装的 `easytopo` 命令；本文档核对未构建或启动桌面程序。
+> 桌面在提交 `8dadbd7` 与 `4da4221` 都支持 `desktop --file <path>` 直接读取 `.topo.json` 并进入校验/布局/画布（依据 [apps/desktop/src/cli.rs](../../../apps/desktop/src/cli.rs) 的 `help_text`）；提交 `4da4221` 另有“插件管理/解析插件与采集导入”界面（`apps/desktop/src/app/plugin_ui.rs`），提交 `8dadbd7` 没有。两个提交都不存在可独立安装的 `easytopo` 命令；D0 增量起仓库工作区提供 `easytopo package check`（D0 可用，见 §5.6.2）；本文档核对未构建或启动桌面程序。
 
 ### 1.8 R1 验收对照
 
@@ -1622,7 +1623,7 @@ L1/L2 的合法样例都在仓库中，可直接用当前桌面打开（【已�
 
 **适用场景**：已有 Python/Go/Shell/Java 等任意语言的采集转换脚本；一次性导入；批量离线产包；不希望安装插件运行时；解析器只是确定性代码，不需要宿主模型代理。
 
-**现状**：`crates/topo-core` 已实现严格解码与校验，桌面通过 `--file` 打开标准包；数通扩展已按指南消费。**没有**独立校验 CLI（§5.6 为拟议）。外部程序直出标准包在提交 `8dadbd7` 与 `4da4221` 都可端到端运行；提交 `4da4221` 另有 `.etplugin` 插件路径（§5.2），提交 `8dadbd7` 尚未包含。
+**现状**：`crates/topo-core` 已实现严格解码与校验，桌面通过 `--file` 打开标准包；数通扩展已按指南消费。提交 `8dadbd7` 与 `4da4221` 没有独立校验 CLI；D0 增量（§8.2 D0.1）起仓库工作区提供 `easytopo package check`（D0 可用，见 §5.6.2 与 [samples/open-parser/lldp/README.md](../../../samples/open-parser/lldp/README.md)），其余 CLI 子命令仍为【拟议】。外部程序直出标准包在提交 `8dadbd7` 与 `4da4221` 都可端到端运行；提交 `4da4221` 另有 `.etplugin` 插件路径（§5.2），提交 `8dadbd7` 尚未包含。
 
 ### 5.2 路径 B：离线解析插件 `.etplugin` v1.0
 
@@ -1948,7 +1949,7 @@ cargo clippy -p topo-plugin -p plugin-runner --all-targets --locked --offline --
 | 阶段 | 用户动作 | 宿主/工具反馈 | 状态 |
 |---|---|---|---|
 | 自测 | 外部程序：§1 脚本或自己的断言；插件：`scripts/build-sample-plugin.sh` 后用 `cargo test -p plugin-runner --test sample_e2e --locked --offline`；或拟议 `easytopo parser test --fixtures <dir>` | 插件测试跑真实子进程并比较黄金快照；外部脚本输出校验结果 | 插件/脚本【已实现】；CLI【拟议】 |
-| 校验包 | 打开 `.topo.json` 或拟议 `easytopo package check <file> [--json] [--strict]`；插件输出由宿主自动校验 | 诊断列表按严重级、文件、行列/JSON Pointer、错误码；无错显示计数；`--json` 输出通道与退出码见 §5.6.2 | 桌面/插件校验【已实现】；CLI【拟议】 |
+| 校验包 | 打开 `.topo.json` 或 `easytopo package check <path> [--json] [--strict]`（D0 可用；从仓库源码见 §5.6.2）；插件输出由宿主自动校验 | 诊断列表按严重级、文件、行列/JSON Pointer、错误码；无错显示计数；`--json` 输出通道与退出码见 §5.6.2 | 桌面/插件校验【已实现】；`package check` CLI【D0 可用】；其余 CLI【拟议】 |
 | 预览 | 打开包或插件运行完成后进入工作台 | 网元/端口/链路/组计数、图层分布、孤立点、诊断；可取消 | 桌面直读/插件运行【已实现】；更新差异预览【已有设计】 |
 | 追溯原文 | 选中链路/端口或诊断跳转到证据 | 显示来源文件、行号、原始记录、方向侧、候选/已证实 | 【拟议】（插件输出可带诊断 entry/line，但证据跳转 UI 未实现） |
 | 调试 | 失败时查看诊断与阶段；插件任务目录为临时目录，运行结束清理；无 `--keep-job` | 展示错误码、诊断、最后一条信息；内部 `plugin-runner --job-dir` 仅用于运行器调试 | 诊断展示【已实现】；保留 job/CLI【拟议】 |
@@ -2004,9 +2005,9 @@ cargo clippy -p topo-plugin -p plugin-runner --all-targets --locked --offline --
 
 > 提交 `4da4221` 的桌面插件操作通过 **UI** 完成（首页“插件管理”/工作台顶栏“解析插件与采集导入”：安装本地或随包 `.etplugin`、启用/禁用/切换/回退、导入采集文件/目录/ZIP、候选确认、进度/取消/诊断），**没有**独立的 `easytopo` 可执行文件。上面的 `plugin-runner --job-dir` 是内部任务协议，不是 `.etplugin` 的安装步骤。
 
-#### 5.6.2 拟议 CLI 契约（未来，当前不存在）
+#### 5.6.2 CLI 契约（D0 仅 `package check` 可用，其余拟议）
 
-> **状态声明**：本节所有 `easytopo ...` 命令均为【拟议】；提交 `4da4221` 与提交 `8dadbd7` 都没有该可执行文件。列出它们是为了让未来宿主/第三方 CLI 共享语法与退出码；实现前不得对外宣称。`parser install` 的未来对象只应是 `.etplugin`；进程型适配器（§5.3）不在 v1.0 范围内。
+> **状态声明**：提交 `4da4221` 与提交 `8dadbd7` 都没有独立 `easytopo` 可执行文件；本节除 D0 增量已实现的 `easytopo package check`（D0 可用，§8.2 D0.1）外，其余 `easytopo ...` 命令均为【拟议】。列出它们是为了让未来宿主/第三方 CLI 共享语法与退出码；未实现命令不得对外宣称。`parser install` 的未来对象只应是 `.etplugin`；进程型适配器（§5.3）不在 v1.0 范围内。
 
 **通用规则**
 
@@ -2015,10 +2016,11 @@ cargo clippy -p topo-plugin -p plugin-runner --all-targets --locked --offline --
 - **`--json` 输出通道**：带 `--json` 时，命令的全部结构化输出是写到 **stdout** 的**一份** UTF-8 JSON 文档（单根值、末尾一个 LF），诊断字段同 §6.2；stderr 不写结构化内容。不带 `--json` 时按各命令约定输出人读文本或 JSON Lines。
 - **输入与 I/O 的非零状态**：读取输入失败（不存在、无权限、是目录等）不进入内容校验，使用 §6.3.1 的 `E_IO`（无 `pointer`，`entry: stage=file-read,path=<路径>`）；`--json` 时仍向 stdout 输出一份 `ok:false` 文档并含该诊断，退出 **2**（与“包内容不通过”的退出 1 区分）。`parser run` 写输出文件失败属运行时失败（退出 4，`E_IO`，`entry: stage=file-write,path=<路径>`，拟议扩展）。
 - 命令名固定为 `easytopo package trace` 与 `easytopo parser test --fixtures`（不使用其他别名；`trace` 属 `package`，`test` 属 `parser`）。
+- **D0 可用校验入口**：`easytopo package check <path> [--json] [--strict]` 已在 D0 工作区实现；从仓库根可直接运行 `cargo run --locked --offline -p easytopo -- package check samples/open-parser/lldp/expected/campus-lldp.topo.json --json`（在仓库根执行；`--offline` 依赖本机 Cargo 依赖缓存完整，缓存不完整时先准备缓存再在离线环境重跑）。用法、期望与样例见 [samples/open-parser/lldp/README.md](../../../samples/open-parser/lldp/README.md)。
 
 | 命令 | 作用 | 关键参数 | 成功输出 | 失败 |
 |---|---|---|---|---|
-| `easytopo package check <file>` | 校验标准包（结构/引用/语义/限额） | `--json`、`--strict`（见下） | 退出 0；`--json` 输出 `{ok, summary, diagnostics}`（§5.6.2 下文） | 退出 1（内容不通过，含 `E_VERSION`）；退出 2（用法/`E_IO`） |
+| `easytopo package check <path>`（D0 可用） | 校验标准包（结构/引用/语义/限额） | `--json`、`--strict`（见下） | 退出 0；`--json` 输出 `{ok, summary, diagnostics}`（§5.6.2 下文） | 退出 1（内容不通过，含 `E_VERSION`）；退出 2（用法/`E_IO`） |
 | `easytopo package preview <file>` | 无头预览摘要（计数、层分布、孤立点、诊断） | `--json`、`--network <id>` | 退出 0；摘要 JSON | 退出 1（内容不通过）；退出 2（用法/`E_IO`） |
 | `easytopo package diff <old> <new>` | 按 `(kind,id)` 比较两份标准包 | `--json` | 退出 0；新增/删除/修改/冲突计数 | 任一包无效退出 1；用法/`E_IO` 退出 2 |
 | `easytopo package trace <file> --pointer <p>` 或 `--id <entity-id>` | 取某指针或实体 ID 的证据来源（含根级候选声明） | `--json` | 退出 0；来源条目与候选声明 | 无证据退出 0 且 `sources:[]`；无效指针/参数退出 2；`E_IO` 退出 2 |
@@ -2167,7 +2169,7 @@ v1.0 插件协议是**封闭的精确匹配**协议：`manifest_version`、`abi_
 | `line` / `column` | 否 | integer | 源文件行/列，从 1 开始；`topo-core` 对能给出 span 的诊断填充（含 `E_REF`、`W_ISOLATED`、`E_SCHEMA`、`E_DUP` 等语义诊断）；参考脚本只在 JSON 解码失败时写 `line`，不输出 `column` |
 | `entity_id` | 否 | string | 相关实体稳定 ID，便于 UI 定位 |
 
-**汇总对象**（与 topo-core 一致）：`records`（前 1,000 条详情，按输入顺序；`DETAIL_RECORD_LIMIT = 1_000`）、`total_count`、`omitted_count`、`error_count`、`warning_count`、`info_count`、`counts_by_code`、`error_summary`（独立保留首条 error 的码/位置/消息，格式为 `<n> error(s); first <code> at <pointer 或 entry>: <message>`）。参考脚本不构造该汇总对象，只在 stderr 打印 `errors=<n> warnings=<m>`，并以退出码 `1`（有 error）/`0`（无 error）表示结果。拟议 CLI `easytopo package check --json` 把同一汇总对象作为 `summary`、把 `records` 作为 `diagnostics` 写进单个 JSON 文档（§5.6.2），`--strict`、退出码与 I/O 行为也在那里定型。
+**汇总对象**（与 topo-core 一致）：`records`（前 1,000 条详情，按输入顺序；`DETAIL_RECORD_LIMIT = 1_000`）、`total_count`、`omitted_count`、`error_count`、`warning_count`、`info_count`、`counts_by_code`、`error_summary`（独立保留首条 error 的码/位置/消息，格式为 `<n> error(s); first <code> at <pointer 或 entry>: <message>`）。参考脚本不构造该汇总对象，只在 stderr 打印 `errors=<n> warnings=<m>`，并以退出码 `1`（有 error）/`0`（无 error）表示结果。D0 校验 CLI `easytopo package check --json` 把同一汇总对象作为 `summary`、把 `records` 作为 `diagnostics` 写进单个 JSON 文档（§5.6.2），`--strict`、退出码与 I/O 行为也在那里定型。
 
 ### 6.3 错误码总表
 
@@ -2183,7 +2185,7 @@ v1.0 插件协议是**封闭的精确匹配**协议：`manifest_version`、`abi_
 | `E_GROUP` | error | 组父链成环；组嵌套深度 > 32 | `/groups/<i>/parent_id`；成环 `entry: cycle=<g1> -> <g2> -> <g1>`（每环一条记录，`entity_id` 为锚点组）；深度 `entry: depth=33,limit=32` | 去掉环/拆层 |
 | `E_LAYER` | error | 链路所用层不在两端网元 `layers`；`supports` 层方向不允许（如 physical 支撑 l3） | `/links/<i>/<endpoint>` 或 `/links/<i>/supports/<j>`；`entry: <port>:missing_layer=<layer>` / `<host>(<layer>)-><support>(<layer>)`（如 `l2(physical)->l1(physical)`） | 补层或修正 `layer`/`supports` |
 | `E_ENDPOINT` | error | 链路同一端口自连（`source_port == target_port`） | `/links/<i>/target_port`；`entry` 端口 ID；带 `line`/`column` | 改用两个不同端口；同设备不同口允许 |
-| `E_LIMIT` | error | 输入 >256 MiB、深度 >64、实体总数 >2,000,000、输出/事件超限 | 输入字节：`pointer:""`，`entry: stage=read,bytes=<实际>,limit=<上限>`（文件读取路径为 `file-read`）；JSON 深度：当前 pointer，`entry: stage=json,json_depth=<n>,limit=64`；实体数：触达元素 pointer（如 `/ports/0`），`entry: stage=json,entities=<n>,limit=<上限>`；输出/事件超限由运行时 `E_LIMIT` 报告（§6.3.2） | 拆分输入/缩小范围；不得截断后提交 |
+| `E_LIMIT` | error | 输入 >256 MiB、深度 >64、实体总数 >2,000,000、输出/事件超限 | 输入字节：无 `pointer`（字段省略，不是根指针空串 `""`），`entry: stage=read,bytes=<实际>,limit=<上限>`（文件读取路径为 `file-read`）；JSON 深度：当前 pointer，`entry: stage=json,json_depth=<n>,limit=64`；实体数：触达元素 pointer（如 `/ports/0`），`entry: stage=json,entities=<n>,limit=<上限>`；输出/事件超限由运行时 `E_LIMIT` 报告（§6.3.2） | 拆分输入/缩小范围；不得截断后提交 |
 | `E_IO` | error | 读取文件失败、权限、磁盘错误 | 无 `pointer`；`entry: stage=file-read,path=<路径>`，`message` 含失败原因 | 修复路径/权限/空间后重试 |
 | `E_CANCEL` | error | 用户取消或任务代次取消 | 校验/索引阶段：`entry: stage=<stage>,retry=after-cancel-cleared`（`<stage>` 如 `start`、`file-open`、`file-read`、`validation`、`index`、`datacom`、`commit`）；JSON 解析中取消：`entry: stage=json`，`pointer` 为当前路径；可给出的带 `line`/`column` | 显示已取消；丢弃本次草稿 |
 | `W_LOOP` | warning | 同一设备不同端口互联（回环） | `/links/<i>/target_port`；`entry: <src>-><dst>`；`entity_id` 链路 ID | 允许打开；画回环并标记 |
@@ -2486,7 +2488,7 @@ warehouse-wlan-parser/skill/
 | 用户操作 | 可追溯来源、过滤、导出 | 可查看依据、接受/拒绝（接受应转为带来源的 confirmed 或明确记录用户裁决）、不默认生效 |
 | 错误码 | 显式写了 `state:"confirmed"` 却缺 `sources`/`sources:[]` → 增强语义层给拟议 `W_NO_EVIDENCE`（warning，§6.3.3）；**缺省证据扩展、省略 `sources`、或 `candidate` 且 `sources:[]` 都不触发**，现行 v1.0 校验结果也不因可选证据缺失改变（§3.11） | 不适用（`candidate` 允许无来源）；若误写 `state:"confirmed"` 而无来源，按左列处理：标红/标“无来源声明”，不提升为事实 |
 
-> **与 §5.6.2 的关系**：目前没有任何 CLI 命令读取 AI 候选或证据（`easytopo ...` 命令全部【拟议】）；将来若提供，证据/候选查询走 `easytopo package trace`（§5.6.2），不新增命令名。AI/SKILL、增强语义层、最小图草案与 `easytopo` CLI 一律为【拟议】。
+> **与 §5.6.2 的关系**：目前没有任何 CLI 命令读取 AI 候选或证据（`easytopo` 中除 D0 可用的 `package check` 外均【拟议】）；将来若提供，证据/候选查询走 `easytopo package trace`（§5.6.2），不新增命令名。AI/SKILL、增强语义层、最小图草案与 `easytopo` 其余 CLI 一律为【拟议】。
 
 **同一条链路既有代码解析又有 AI 候选**：代码解析结果优先；AI 只补充代码无法判定的属性（如转发模式），并作为候选；不得因为模型自信度高就改写代码解析出的链路 ID、端点或状态。
 
@@ -3095,7 +3097,7 @@ warehouse-wlan-parser/skill/
 | 离线解析插件 `.etplugin` | 提交 `4da4221` 已实现（§5.2）；提交 `8dadbd7` 无 | 在 `8dadbd7` 快照上合入 `4da4221` 的实现后即可使用；保持 v1.0 兼容 | 合并 `crates/topo-plugin`、`apps/plugin-runner`、插件界面、`samples/`、`scripts/`；不新增第二套清单 | 【已实现（提交 `4da4221`）】 |
 | 插件多版本/回滚/禁用 | 提交 `4da4221` 的 `registry.rs` 已实现；提交 `8dadbd7` 无 | 保持 | 合入后按 §5.2.3 行为回归 | 【已实现（提交 `4da4221`）】 |
 | 插件输出严格校验 | 提交 `4da4221` 的 `sample_e2e.rs`/`plugin_flow.rs` 已覆盖 | 保持（同一 `topo-core`） | 新插件必须过 `validate_bytes` 与黄金包比较 | 【已实现（提交 `4da4221`）】 |
-| 独立校验/预览/追溯 CLI | 无 | §5.6 命令 | 第三方/宿主按表实现；先以文档脚本替代 | 【拟议】 |
+| 独立校验/预览/追溯 CLI | 独立校验 CLI `easytopo package check`（D0 可用，§5.6.2）；预览/追溯 CLI 无 | §5.6 命令 | 第三方/宿主按表实现其余命令；预览/追溯前先以文档脚本替代 | 校验 CLI【D0 可用】；预览/追溯 CLI【拟议】 |
 | 证据扩展与追溯 UI | 无（扩展数据可存，UI 无） | `org.easytopo.evidence` + 检查器跳转 | 先约定字段；检查器跳转待实现 | 【拟议】 |
 | 最小图草案 + 宿主展开 | 无（直接打开会 `E_SCHEMA`） | §4 规则 | 只在未来宿主展开路径接受；不改变 `.topo.json` 校验 | 【拟议】 |
 | 进程型解析器（任意语言） | 无 | §5.3 候选设计 | 需先按 §5.8 立项、定协议、做隔离评审 | 【拟议】（不是 v1.0 插件） |
@@ -3149,7 +3151,7 @@ warehouse-wlan-parser/skill/
 | T21 | 兼容回归 | 把提交 `4da4221` 的插件路径合入 `8dadbd7` 的树后重跑 T14–T16；§1 LLDP 示例与 §8 假设包仍过校验 | 旧样本、旧插件清单语义不变；缺省 `network_services`/证据扩展时 `errors`/`warnings` 不变 | 提交 `4da4221` 既有测试 + §1/§8 脚本 | 兼容目标【拟议】 |
 | T22 | 网络服务与业务语义（拟议） | §8.7.1 最小包、§8.7.3 悬空/归属错误/冲突/无效规则反例 | 标准校验 `errors=0`；无有效活跃证据只输出“已配置，活跃性未验证”；悬空/归属错误引用报 `W_EXTENSION_REF`（含 pointer/`entity_id`）并隔离；同名跨作用域不合并；形状不可识别原样保留不报该码 | §8.7 的 JSON 示例（标准包可用 `verify_package.py` 校验） | 标准包可校验；增强语义【拟议】 |
 | T23 | 台账/用户知识时间与版本（拟议） | §8.7.2 台账/校正/知识示例；`T1<T2`、`T1=end`、快照无 `observed_at`、站点 A/B | `[start,end)` 左闭右开；区间外“非当时生效”；无采集时间不猜最新、要求显式选版本；冲突待决；人工校正保留原值/校正值/作者/时间；v4 不自动改写旧结论、显式重算只重算受影响部分 | §8.7.2 示例（拟议夹具待建） | 【拟议】 |
-| T24 | CLI 契约（拟议） | `easytopo package check --json/--strict`、`package trace`、`parser test --fixtures`、`parser run` 九码 | `--json` 单文档、截断 1,000 条且计数精确；`--strict` 只改 `ok`/退出码；输入 `E_IO` 退出 2；`parser run` 按 §5.6.2 映射（含输出校验 `E_CANCEL`>`E_LIMIT`>`E_ABI`） | 无（CLI 不存在） | 【拟议】 |
+| T24 | CLI 契约（D0 仅 `package check` 可用，其余拟议） | `easytopo package check --json/--strict`、`package trace`、`parser test --fixtures`、`parser run` 九码 | `--json` 单文档、截断 1,000 条且计数精确；`--strict` 只改 `ok`/退出码；输入 `E_IO` 退出 2；`parser run` 按 §5.6.2 映射（含输出校验 `E_CANCEL`>`E_LIMIT`>`E_ABI`） | `apps/easytopo/tests/package_check.rs`（D0 `package check`）；其余无夹具 | `package check`【D0 可用】；`package trace`/`parser test --fixtures`/`parser run` 九码【拟议】 |
 
 ### 10.2 宿主交互测试
 
@@ -3188,7 +3190,8 @@ warehouse-wlan-parser/skill/
 - [ ] 插件运行器：私有任务目录、`request.json`/`output.json`/`result.json` 内部协议、取消宽限 500 ms、120 s 超时、fuel/调用/读取/输出/诊断限额、子进程 1 GiB 预算、输出再过 `topo-core`；进程型协议（§5.3）只在立项后单列。
 - [ ] 模型代理（拟议，§7）：密钥只在宿主；权限/限额/脱敏/输出 schema/证据引用校验；离线默认与降级；不得提前写入 v1.0 清单或 ABI。
 - [ ] 诊断可定位到 pointer/entry/行号；证据可追溯到原文；候选与已证实 UI 区分（证据/候选 UI 为拟议）。
-- [ ] 拟议命令按 §5.6.2 实现并保持退出码一致：`package check` 的 `--json` 输出通道、1,000 条截断与精确计数、`--strict` 只改 `ok`/退出码、输入 `E_IO` 退出 2；`parser run` 按九码映射（输出校验失败顶层 `E_CANCEL` > `E_LIMIT` > `E_ABI`）；命令名只用 `easytopo package trace` 与 `easytopo parser test --fixtures`；未实现前不得对外宣称。
+- [x] `package check`（D0 可用）按 §5.6.2 实现并验证：`--json` 单文档输出、1,000 条截断与精确计数、`--strict` 只改 `ok`/退出码、输入 `E_IO` 退出 2（`apps/easytopo/tests/package_check.rs`）。
+- [ ] 其余拟议命令按 §5.6.2 实现并保持退出码一致：`parser run` 按九码映射（输出校验失败顶层 `E_CANCEL` > `E_LIMIT` > `E_ABI`）；命令名只用 `easytopo package trace` 与 `easytopo parser test --fixtures`；未实现前不得对外宣称。
 - [ ] 增强语义层（拟议）只解释已识别扩展：悬空/归属错误业务引用报 `W_EXTENSION_REF`（warning，带 pointer 与 `entity_id`）并隔离失效关联、保留基础图、冲突待确认；标准失败仍 `E_*`；未知扩展与形状不可识别原样保留；`W_NO_EVIDENCE` 仅在显式 `state:"confirmed"` 且无 `sources` 时触发；`network_services` 配置成立而无有效活跃证据只输出“已配置，活跃性未验证”（§8.7）。
 - [ ] 台账/用户知识（拟议，宿主侧）按 §8.7.2 实现：版本不可变、生效区间左闭右开、缺时间不猜最新、冲突待决、人工校正保留原值与校正值并可审计、显式重算只重算受影响部分；规则只可声明识别口径。
 - [ ] 未来能力按 §5.8 走新协议版本协商：不改 v1.0 清单/ABI 语义，不引入第二套并行插件规范。
@@ -3234,7 +3237,7 @@ warehouse-wlan-parser/skill/
 | AI 代理协议与适配器 | 全部拟议（§7），不在 v1.0 `.etplugin` | 是否立项；不同供应商结构化输出差异、429/超时重试策略、离线模型（本地端点）支持 |
 | 业务语义格式与增强语义层 | 格式已在 §8.7 定型（`org.easytopo.service` 含 `network_services`、台账/知识、生效区间、`W_EXTENSION_REF`/`W_NO_EVIDENCE` 为拟议 warning）；标准校验不动，未知扩展原样保留 | 是否立项增强语义层与服务索引；同一作用域内多来源同名冲突的裁决顺序与界面交互；独立 schema 文件与版本号冻结时点；与 03 §6 的宿主评估实现对齐 |
 | 网络服务“活跃性”证据门槛 | §8.7.1 的 `activity_evidence` 有效性与“已配置，活跃性未验证”措辞已定 | 不同设备可采集的活跃证据类型（路由/接口/流量/会话/转发模式）与采集时间关联；证据缺口的补采项文案 |
-| 拟议 CLI（`easytopo`） | §5.6.2 定型命令名、`--json` 通道、`--strict`、退出码与 `parser run` 九码映射；当前不存在可执行文件 | 是否实现独立 CLI；`E_PLUGIN_DIAGNOSTIC` 的 `parse()` 返回码目前只能靠消息文本区分，若实现需评估结构化暴露 |
+| CLI（`easytopo`） | §5.6.2 定型命令名、`--json` 通道、`--strict`、退出码与 `parser run` 九码映射；D0 仅 `package check` 可用（源码运行，见 §5.6.2），其余拟议且无独立发布包 | 是否实现/分发其余独立 CLI；`E_PLUGIN_DIAGNOSTIC` 的 `parse()` 返回码目前只能靠消息文本区分，若实现需评估结构化暴露 |
 | 跨包合并/别名 | §3.9 规则 | 多采集器合并的 UI 流程、冲突优先级、别名信任与审计 |
 | 证据时间与时钟 | `observed_at` 可选 | 时区/时钟偏差、采集器时间不可信时的展示；是否加 `ingested_at`（宿主侧） |
 | 大输入性能 | 流式与限额（v1.0 运行器上限见 §5.2.4） | D50 级输入下插件内存/时间、进度粒度、取消 100 ms 反馈实测 |
