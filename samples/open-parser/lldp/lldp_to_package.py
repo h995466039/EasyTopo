@@ -51,6 +51,8 @@ def build_port_ids(endpoints):
 
 
 def read_observations(text, source):
+    if "\x00" in text:
+        fail("P_CSV", "CSV 语法错误: line contains NUL", None, source)
     try:
         rows = list(csv.reader(text.splitlines(), strict=True))
     except csv.Error as exc:

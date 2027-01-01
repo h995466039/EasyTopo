@@ -1275,6 +1275,24 @@ fn lldp_converter_errors_are_atomic_and_match_diagnostics() {
             "bad-quote.csv",
         ),
         (
+            "P_CSV",
+            write_csv(
+                "nul-after-row.csv",
+                &format!("{header}ACC-01,GE0/0/48,CORE-01,GE1/0/1\0\n"),
+            ),
+            "nul-after-row.csv",
+        ),
+        (
+            "P_CSV",
+            write_csv(
+                "nul-later-row.csv",
+                &format!(
+                    "{header}ACC-01,GE0/0/48,CORE-01,GE1/0/1\nCORE-01,GE1/0/1,ACC-01,GE0/0/48\0\n"
+                ),
+            ),
+            "nul-later-row.csv",
+        ),
+        (
             "P_INVALID_ID",
             write_csv(
                 "bad-id.csv",
@@ -1303,6 +1321,15 @@ fn lldp_converter_errors_are_atomic_and_match_diagnostics() {
                 "P_SELF_ENDPOINT" | "P_INVALID_ROW" | "P_INVALID_ID" => {
                     assert_eq!(diagnostic["line"], 2);
                 }
+                "P_CSV" => {
+                    assert!(diagnostic.get("line").is_none(), "{expected_code}");
+                    if expected_entry.starts_with("nul-") {
+                        assert_eq!(
+                            diagnostic["message"], "CSV 语法错误: line contains NUL",
+                            "{expected_code}"
+                        );
+                    }
+                }
                 _ => {}
             }
             assert_eq!(
@@ -1318,6 +1345,29 @@ fn lldp_converter_errors_are_atomic_and_match_diagnostics() {
             "{expected_code}: python3 -O must match normal mode"
         );
     }
+
+    let partial_empty_csv = write_csv(
+        "partial-empty-after-empty-fields.csv",
+        &format!("{header}ACC-01,GE0/0/48,CORE-01,GE1/0/1\n,,,\nCORE-01,GE1/0/1,ACC-01,\n"),
+    );
+    let mut partial_empty_diagnostics = Vec::new();
+    for optimize in [false, true] {
+        let result = run_converter(&python, &partial_empty_csv, &keep, optimize);
+        assert_eq!(result.status.code(), Some(2));
+        assert!(result.stdout.is_empty());
+        let diagnostic = converter_diagnostic(&result.stderr);
+        assert_eq!(diagnostic["code"], "P_INVALID_ROW");
+        assert_eq!(diagnostic["severity"], "error");
+        assert_eq!(diagnostic["line"], 4);
+        assert_eq!(diagnostic["entry"], "partial-empty-after-empty-fields.csv");
+        assert_eq!(fs::read(&keep).unwrap(), old_bytes);
+        assert_no_temp_files(work);
+        partial_empty_diagnostics.push(diagnostic);
+    }
+    assert_eq!(
+        partial_empty_diagnostics[0], partial_empty_diagnostics[1],
+        "P_INVALID_ROW with skipped empty-fields line: python3 -O must match normal mode"
+    );
 
     let invalid_utf8 = work.join("invalid-utf8.csv");
     fs::write(&invalid_utf8, b"\xff\xfe\x00bad").unwrap();

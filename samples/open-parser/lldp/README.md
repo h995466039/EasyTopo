@@ -132,15 +132,22 @@ python3 -B samples/open-parser/lldp/lldp_to_package.py target/open-parser-demo/s
 | 场景 | 期望诊断（stderr 一行 JSON） | 退出码 |
 |---|---|---|
 | 同一行同一端口自连 | `P_SELF_ENDPOINT`，带 `line`、`entry: <输入文件名>` | 2 |
-| 只有表头（空输入） | `P_EMPTY_INPUT`，`entry: <输入文件名>` | 2 |
-| 列数不足/空字段 | `P_INVALID_ROW`，带 `line` | 2 |
-| 未闭合引号、`"x"y`、NUL 字节等畸形 CSV | `P_CSV`，`entry: <输入文件名>` | 2 |
+| 严格 CSV 解析成功后：空文件（0 字节）或无表头（如仅空行/空白行）或首行去首尾空白后的列名/顺序不符（如缺 `remote_port`、列名拼错/换序） | `P_MISSING_HEADER`，`line: 1`、`entry: <输入文件名>`，消息 `表头必须为 local_device,local_port,remote_device,remote_port` | 2 |
+| 首行是正确表头，后续无任何非空数据行：表头后直接到 EOF（有无末尾换行均同）或余下仅空行/所有字段为空或仅空白（含 `,,,`、仅空格字段行；这些行被跳过） | `P_EMPTY_INPUT`，无 `line`、`entry: <输入文件名>` | 2 |
+| 依次检查每条非全空/非全空白数据行；遇到列数不为 4（过多或不足）或任一字段为空/仅空白的记录即报本码（全空/全空白行跳过，失败即止） | `P_INVALID_ROW`，带 `line`（该记录的 CSV 行号，含表头从第 1 行计）、`entry: <输入文件名>` | 2 |
+| 解码成功后显式 NUL 检查命中或严格 CSV 解析失败（均先于空文件/表头检查；语法错与坏表头同时出现也报本码）：输入含任何实际 NUL 字符（显式报消息 `CSV 语法错误: line contains NUL`，不依赖 `csv.reader` 版本行为）；未闭合引号、`"x"y` 等畸形 CSV | `P_CSV`，`entry: <输入文件名>`（无 `line`） | 2 |
 | 设备名非法（如含空格） | `P_INVALID_ID`，带 `line`、`entry: local_device`/`remote_device` | 2 |
 | 净化分配后的端口 ID 超过 128 字节 | `P_INVALID_ID`，无 `line`、`entry: 设备:端口名` | 2 |
 | 输入缺失/目录/不可读 | `P_INPUT_IO`，`entry: <输入文件名>` | 2 |
 | 输入不是合法 UTF-8 | `P_DECODE`，消息含字节偏移 | 2 |
 | 输出目录不存在/目标为目录/替换失败 | `P_OUTPUT_IO`，`entry: <输出路径>`；旧输出保留、无临时残留 | 2 |
 | 参数个数错误 | `P_USAGE` | 2 |
+
+复现与修正（`P_CSV` / `P_MISSING_HEADER` / `P_EMPTY_INPUT` / `P_INVALID_ROW`）：
+
+- **显式 NUL 检查、严格 CSV 解析与表头（`P_CSV` / `P_MISSING_HEADER`）**：脚本先按现有流程做 UTF-8 解码（非法字节仍报 `P_DECODE`）；解码成功后显式检查文本中的任何实际 NUL 字符（不依赖 `csv.reader` 版本行为），命中即报 `P_CSV`（`message: "CSV 语法错误: line contains NUL"`、`entry: <输入文件名>`、无 `line`，不写或替换输出）；随后对整个输入执行严格 CSV 解析（`csv.reader(text.splitlines(), strict=True)`）；语法错误（未闭合引号、`"x"y` 等）优先报 `P_CSV`（`entry: <输入文件名>`、无 `line`），即使表头同时缺失/错误也一样。解析成功后，逐列去除首尾空白把首行与 `local_device,local_port,remote_device,remote_port` 按名称和顺序精确比较；空文件（0 字节/无任何行）、仅空行/空白行无表头或首行缺列、错名、换序都会以退出码 2、stdout 为空、stderr 单行 JSON（`severity: error`、`code: P_MISSING_HEADER`、`message: "表头必须为 local_device,local_port,remote_device,remote_port"`、`line: 1`、`entry: <输入文件名>`）失败，不创建输出、保留旧输出且无临时残留（`python3 -O -B` 同样）。修正：把首行改为该四列表头（不删列、不改名、不换序）；空文件还需至少补一条包含 4 个非空字段的数据行。
+- **表头正确但无有效记录（`P_EMPTY_INPUT`）**：首行已是 `local_device,local_port,remote_device,remote_port`，但表头后直接到 EOF（有无末尾换行均同），或余下仅空行/所有字段为空或仅空白（含 `,,,`、仅空格字段行；这些行会被跳过）时，报告 `P_EMPTY_INPUT`（无 `line`，`entry: <输入文件名>`），输出同样不创建；修正：补至少一条包含 4 个非空字段的数据行或改选含记录的输入文件，不要误改表头。
+- **非空数据行错误（`P_INVALID_ROW`）**：跳过全空/全空白行后，依次检查每条非空数据行；遇到列数不为 4（过多或不足）或任一字段为空/仅空白的记录即报 `P_INVALID_ROW`（带 `line`（该记录的 CSV 行号，含表头从第 1 行计）与 `entry: <输入文件名>`；失败即止）；修正该记录后重跑。
 
 ## 8. 桌面 `--file` 直开
 

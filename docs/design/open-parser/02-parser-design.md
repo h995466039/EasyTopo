@@ -14,7 +14,7 @@
 
 - 输入是与 [§1.2](#12-合成-lldp-邻居-csv) 完全相同的两行对向 LLDP 记录（合成假设数据，非真实设备）：表头 `local_device,local_port,remote_device,remote_port`；`ACC-01,GE0/0/48,CORE-01,GE1/0/1` 与对向记录。程序支持 `python3 -B lldp_min.py [输入.csv] [输出.topo.json]`；不带参数时使用内置默认样本，输出名固定为 `campus-lldp.topo.json`。
 - 归并规则复用 [§1.2](#12-合成-lldp-邻居-csv)：按无序端点对归并；端口 ID 为 `<设备ID>:<净化接口名>`，并在按原始 `(设备, 端口名)` 排序后**全局分配**——基名冲突时依次取 `.2`、`.3`…（如 `GE0/0/1` → `ACC-01:GE0_0_1`、`GE0_0_1` → `ACC-01:GE0_0_1.2`，原有 `.2` 名字再冲突时取 `.2.2`），引用、归并键、来源与链路 ID 全部使用实际分配的 ID；链路 ID 由有序端点对哈希得到 `lldp-<16位十六进制>`；方向 `both`；状态省略即 `unknown`（不猜 `up`）；证据放 `org.easytopo.evidence`，记录文件、行号、方向侧与原始记录。**默认输出与 [§1.4](#14-执行命令与完整期望-json) 的完整期望 JSON 逐字节一致**。
-- **输入校验与失败行为**：同设备同端口的自连、空输入、表头/列数错误、畸形 CSV、非法设备 ID、缺文件、非法 UTF-8、输出目录不可写或替换失败，都在**写包之前**向 stderr 输出一行 JSON 诊断（`severity`/`code`/`message`，带定位时附 `line`/`entry`）并以退出码 `2` 结束；不打印 traceback、不产生假成功，**不是 assert**（`python3 -O` 下同样生效）；写文件用临时文件 + 原子替换，失败保留旧输出并清理自己的临时文件。同设备**不同**端口的连接合法并保留（只会得到标准校验的 `W_LOOP` 警告）。
+- **输入校验与失败行为**：同设备同端口的自连、空文件/表头缺失或不符、仅正确表头且无有效数据记录、非空数据行列数不为 4 或字段为空/仅空白、畸形 CSV 或显式 NUL 检查（解码后、表头/无记录检查前报 `P_CSV`）、非法设备 ID、缺文件、非法 UTF-8、输出目录不可写或替换失败，都在**写包之前**向 stderr 输出一行 JSON 诊断（`severity`/`code`/`message`，带定位时附 `line`/`entry`）并以退出码 `2` 结束；不打印 traceback、不产生假成功，**不是 assert**（`python3 -O` 下同样生效）；写文件用临时文件 + 原子替换，失败保留旧输出并清理自己的临时文件。同设备**不同**端口的连接合法并保留（只会得到标准校验的 `W_LOOP` 警告）。
 - **快速自检只覆盖**：默认样例的数量 2/2/1、ID 唯一且合法、端口归属存在、链路两端引用存在、无自连、链路层属于两端设备、每条链路有来源、默认样例的双向证据行号 2/3；自检失败同样走 `P_SELF_CHECK` 诊断与退出码 `2`（不用 assert）。它**不覆盖**完整 v1.0 的字节/深度/实体限额、重复对象键、BOM、名称控制字符、组森林/环、`supports` 方向、`forward`/`both` 之外的全部语义等；这些交给 [§1.5](#15-离线校验与最小断言) 与[附录 A](#附录-a-参考校验器完整源码verify_packagepy) 的参考校验器，或仓库的 `topo-core` 校验与契约测试。
 
 **第 1 步：保存为 `lldp_min.py`**
@@ -44,6 +44,8 @@ def fail(code, message, line=None, entry=None):
 
 def read_rows(text, source):
     # ← 替换这里：解析你自己的采集文件；返回 (行号, 本端设备, 本端端口, 对端设备, 对端端口, 原始记录)
+    if "\x00" in text:
+        fail("P_CSV", "CSV 语法错误: line contains NUL", None, source)
     try:
         rows = list(csv.reader(text.splitlines(), strict=True))
     except csv.Error as exc:
@@ -360,12 +362,12 @@ CORE-01,GE1/0/1,ACC-01,GE0/0/48
 3. 链路方向写 `both`（LLDP 观测到的是双向可达的一对端口）；链路 ID 由有序端点对哈希得到 `lldp-<16位十六进制>`（`sha256(first + "\n" + second)` 前 16 位，`first`/`second` 是分配后端口 ID 的升序排列），对输入行顺序不敏感。
 4. 输出前按 ID 排序节点、端口和链路；同一输入重复执行产生逐字节相同的结果（幂等）。
 5. 证据放在链路扩展 `org.easytopo.evidence` 中，记录文件、行号、方向侧与原始记录；这是扩展，不是标准必填字段。
-6. **输入校验先于产包**：同一行两端是同一设备的**同一端口**（`(local_device, local_port) == (remote_device, remote_port)`）报 `P_SELF_ENDPOINT`（带行号与文件），在写包之前以退出码 `2` 结束；同设备**不同**端口是合法连接并保留（标准校验只给 `W_LOOP` 警告）。空输入报 `P_EMPTY_INPUT`，表头不符报 `P_MISSING_HEADER`，列数/空字段错误报 `P_INVALID_ROW`，畸形 CSV（未闭合引号、`"x"y`、NUL 字节等，`csv.reader(..., strict=True)`）报 `P_CSV`，非法 UTF-8 报 `P_DECODE`，读写失败分别报 `P_INPUT_IO`/`P_OUTPUT_IO`，参数个数错误报 `P_USAGE`。所有这些都在 stderr 输出一行 JSON 诊断并以退出码 `2` 结束；实现**不使用 assert**，`python3 -O` 下行为相同。
+6. **输入校验先于产包**：同一行两端是同一设备的**同一端口**（`(local_device, local_port) == (remote_device, remote_port)`）报 `P_SELF_ENDPOINT`（带行号与文件），在写包之前以退出码 `2` 结束；同设备**不同**端口是合法连接并保留（标准校验只给 `W_LOOP` 警告）。先按现有流程完成 UTF-8 解码（非法字节仍报 `P_DECODE`）；解码成功后显式检查文本中的任何 NUL 字符（命中报 `P_CSV`，消息 `CSV 语法错误: line contains NUL`，不依赖 `csv.reader` 版本行为），再对整个输入做严格 CSV 解析，畸形 CSV（未闭合引号、`"x"y` 等，`csv.reader(..., strict=True)`）优先报 `P_CSV`；解析成功后，空文件或表头缺失/不符报 `P_MISSING_HEADER`，只有正确表头且直接到 EOF 或余下仅空行/所有字段为空或仅空白（含 `,,,`、仅空格字段行）时报 `P_EMPTY_INPUT`，依次检查各条非空数据行，遇到列数不为 4 或部分字段为空/仅空白的记录即报 `P_INVALID_ROW`（失败即止），读写失败分别报 `P_INPUT_IO`/`P_OUTPUT_IO`，参数个数错误报 `P_USAGE`。所有这些都在 stderr 输出一行 JSON 诊断并以退出码 `2` 结束；实现**不使用 assert**，`python3 -O` 下行为相同。
 7. **原子写出与失败保留**：先在同目录 `tempfile.mkstemp(prefix=".lldp-", suffix=".tmp")` 写入 JSON（UTF-8 无 BOM、2 空格缩进、单个末尾 LF），再 `os.replace` 到目标；任何失败都不覆盖旧输出、清理自己的临时文件（`.lldp-*.tmp`）并退出 `2`。不要用 `open(dst, "w")` 直接写最终文件。
 
 ### 1.3 文件转包示例：`lldp_to_package.py`
 
-完整、可复制、仅用标准库。读取 CSV（严格解码与严格 CSV 解析）、校验稳定 ID 与同端口自连、按原始端点排序后全局分配端口 ID、归并双向记录、按固定顺序写出 UTF-8 JSON；写文件采用临时文件加原子替换，任何失败都输出一行 JSON 诊断并以退出码 `2` 结束（旧文件保留、自己的临时文件回收、无 traceback）。
+完整、可复制、仅用标准库。读取 CSV（严格解码、解码后显式拒绝输入中的任何 NUL 字符、再严格 CSV 解析）、校验稳定 ID 与同端口自连、按原始端点排序后全局分配端口 ID、归并双向记录、按固定顺序写出 UTF-8 JSON；写文件采用临时文件加原子替换，任何失败都输出一行 JSON 诊断并以退出码 `2` 结束（旧文件保留、自己的临时文件回收、无 traceback）。
 
 ```python
 #!/usr/bin/env python3
@@ -421,6 +423,8 @@ def build_port_ids(endpoints):
 
 
 def read_observations(text, source):
+    if "\x00" in text:
+        fail("P_CSV", "CSV 语法错误: line contains NUL", None, source)
     try:
         rows = list(csv.reader(text.splitlines(), strict=True))
     except csv.Error as exc:
@@ -918,16 +922,19 @@ ACC-01,GE0_0_1.2,CORE-01,GE1/0/1
 | 输入/场景 | 期望诊断（stderr 一行 JSON） | 退出码 | 输出文件 |
 |---|---|---|---|
 | 同一行两端是同一设备的同一端口（`ACC-01,GE0/0/1,ACC-01,GE0/0/1`） | `P_SELF_ENDPOINT`，`line: 2`，`entry: <csv 文件名>` | `2`（`-O` 同样） | 不创建；已有文件保留 |
-| 只有表头（空输入） | `P_EMPTY_INPUT`，`entry: <csv 文件名>` | `2` | 不创建 |
-| 列数不足/空字段 | `P_INVALID_ROW`，`line` | `2` | 不创建 |
-| 未闭合引号等畸形 CSV、含 NUL 字节 | `P_CSV` | `2` | 不创建 |
+| 严格 CSV 解析成功后：空文件（0 字节/无任何行）、无表头（如仅空行/空白行）或首行去首尾空白后的列名/顺序不等于 `local_device,local_port,remote_device,remote_port`（如缺 `remote_port`、列名拼错/换序） | `P_MISSING_HEADER`，`line: 1`，`entry: <csv 文件名>`；消息为表头要求（`lldp_to_package.py`：`表头必须为 local_device,local_port,remote_device,remote_port`；`lldp_min.py`：`CSV 表头应为: local_device,local_port,remote_device,remote_port`） | `2` | 不创建；已有文件保留 |
+| 首行是正确表头，后续无任何非空数据行：表头后直接到 EOF（有无末尾换行均同），或余下仅空行/所有字段为空或仅空白（含 `,,,`、仅空格/全空白字段行；这些行被跳过） | `P_EMPTY_INPUT`，无 `line`，`entry: <csv 文件名>` | `2` | 不创建 |
+| 依次检查每条非全空/非全空白数据行；遇到列数不为 4（过多或不足）或任一字段为空/仅空白的记录即报本码（全空/全空白行跳过，失败即止） | `P_INVALID_ROW`，`line`（该记录的 CSV 行号，含表头从 1 计），`entry: <csv 文件名>` | `2` | 不创建 |
+| 解码成功后显式 NUL 检查命中，或严格 CSV 解析失败（均先于空文件/表头检查；语法错与坏表头同时出现仍报本码）：输入文本含任何实际 NUL 字符（显式报消息 `CSV 语法错误: line contains NUL`，不依赖 `csv.reader` 版本行为）；未闭合引号、`"x"y` 等（`csv.reader(..., strict=True)` 抛出 `csv.Error`） | `P_CSV`，`entry: <csv 文件名>`（无 `line`） | `2` | 不创建 |
 | 设备名不是合法稳定 ID（如含空格） | `P_INVALID_ID`，`line`，`entry: local_device` | `2` | 不创建 |
 | 缺输入文件、输入是目录 | `P_INPUT_IO`，`entry: <csv 文件名>` | `2` | 不创建 |
 | 非法 UTF-8 字节 | `P_DECODE`（含字节偏移） | `2` | 不创建 |
 | 输出目录不存在/不可写、目标是目录、替换失败 | `P_OUTPUT_IO`，`entry: <输出路径>` | `2` | 旧文件保留、无 `.lldp-*.tmp` 残留 |
 | 参数个数错误（`lldp_to_package.py` 非 2 个参数、`lldp_min.py` 超过 2 个参数） | `P_USAGE` | `2` | 不创建 |
 
-同设备**不同**端口（`ACC-01,GE0/0/1,ACC-01,GE0/0/2`）不是错误：脚本正常产包，只有标准校验给出 `W_LOOP` 警告（`verify_package.py` 退出码 `0`）。`test_lldp.py` 第 7–9 组断言覆盖上表与合法回环；参考校验器 `verify_package.py` 保持自己的约定（有 `error` 诊断退出 `1`，用法错误 `2`，见 §1.5、§6.4），不因本节改变。
+> 校验顺序与边界（按 `samples/open-parser/lldp/lldp_to_package.py::read_observations` 与文档内 `lldp_min.py` 同名逻辑核对；`P_MISSING_HEADER` 两脚本消息差异见上表）：1）解码成功后先显式检查文本中的任何 NUL 字符（不依赖 `csv.reader` 版本行为）；命中即报 `P_CSV`（消息 `CSV 语法错误: line contains NUL`，无 `line`、`entry` 为输入文件名），不写或替换输出。随后对整个输入做严格 CSV 解析 `list(csv.reader(text.splitlines(), strict=True))`；任何 `csv.Error`（未闭合引号、`"x"y` 等）先报 `P_CSV`（无 `line`、`entry` 为输入文件名），即使表头同时缺失/错误也优先 `P_CSV`。2）解析成功后才取第一行，逐列去除首尾空白后与 `local_device,local_port,remote_device,remote_port` 按名称与顺序精确比较；空文件（0 字节/无任何行）、仅空行/空白行等无正确表头或首行表头不符，报 `P_MISSING_HEADER`（`line: 1`、`entry` 为输入文件名）。3）首行表头正确后遍历后续行：空行（`raw` 为空）或所有字段去除首尾空白后均为空的行一律跳过（含 `,,,`、各字段仅空白的行、仅空格的行），不报 `P_INVALID_ROW`；若遍历结束没有任何非空记录（表头后直接到 EOF，有无末尾换行均同，或余下全是上述空/全空白行），报 `P_EMPTY_INPUT`（无 `line`、`entry` 为输入文件名）。4）依次检查每条非全空/非全空白数据行：遇到列数不为 4（过多或不足）或任一字段为空/仅空白的记录即报 `P_INVALID_ROW`（`line` 为该记录的 CSV 行号，含表头从 1 计、`entry` 为输入文件名；失败即止）；某条记录列数与非空校验通过后继续检查其设备 ID 与同端口自连（`P_INVALID_ID`/`P_SELF_ENDPOINT`），再继续下一条记录。修正：空文件/坏表头把首行改为该四列表头并至少补一条 4 字段数据行；`P_EMPTY_INPUT` 补至少一条 4 个非空字段的数据行；`P_INVALID_ROW` 修该行列数或空/仅空白字段；`P_CSV` 修引号或 CSV 语法。
+
+同设备**不同**端口（`ACC-01,GE0/0/1,ACC-01,GE0/0/2`）不是错误：脚本正常产包，只有标准校验给出 `W_LOOP` 警告（`verify_package.py` 退出码 `0`）。`test_lldp.py` 第 7–9 组实际覆盖（并未覆盖上表全部输入）：第 7 组是同端口自连（断言 `line: 2`、`entry`）、仅正确表头无记录（`empty` 样例写入 `CSV_HEADER + ""`，实为 `P_EMPTY_INPUT`）、坏行 `P_INVALID_ROW` 与坏引号 `P_CSV`（两脚本在正常与 `-O` 模式均断言退出 2、不产出输出）；第 8 组是缺输入 `P_INPUT_IO`、非法 UTF-8 `P_DECODE`、坏输出目录 `P_OUTPUT_IO`、失败保留旧输出且无 `.lldp-*.tmp` 残留，以及 `lldp_to_package.py` 无参数 `P_USAGE`；第 9 组是 `lldp_to_package.py` 同设备不同端口合法回环（仅 `W_LOOP`）。`P_MISSING_HEADER` 错误表头（三列表头、`line: 1`、`entry: missing-header.csv`、`-O` 同值）、真实 NUL 字节输入（`P_CSV`、消息 `CSV 语法错误: line contains NUL`、无 `line`、保留旧输出）与前置正常记录后跳过全空行再定位第 4 行部分空字段（`P_INVALID_ROW`、`line: 4`）由 `apps/easytopo/tests/package_check.rs::lldp_converter_errors_are_atomic_and_match_diagnostics` 实测覆盖；`P_INVALID_ID` 不在第 7–9 组内（由该 Rust 测试单独覆盖），0 字节空文件及其他未列输入也不在这些现有断言内。`package_check.rs` 的 `run_converter` 只执行仓库的 `samples/open-parser/lldp/lldp_to_package.py`，不执行文档中的 `lldp_min.py`；因此该 Rust 测试对 `P_MISSING_HEADER`、`P_INVALID_ID`、NUL 与新增断言及相关覆盖仅针对 `lldp_to_package.py`，不能写成同时覆盖文档内 `lldp_min.py`。参考校验器 `verify_package.py` 保持自己的约定（有 `error` 诊断退出 `1`，用法错误 `2`，见 §1.5、§6.4），不因本节改变。
 
 ### 1.7 修复后的校验、预览与安装验证
 
@@ -955,7 +962,7 @@ ACC-01,GE0_0_1.2,CORE-01,GE1/0/1
 | 重复导入幂等 | §1.6.1 与 `test_lldp.py` 第 2、3 组断言 |
 | 并行链路有别 | §1.6.2：2 条链路、4 个端口、不同链路 ID |
 | 端口 ID 冲突可预测 | §1.6.5：`GE0/0/1`→`ACC-01:GE0_0_1`、`GE0_0_1`→`ACC-01:GE0_0_1.2`、原有 `.2`→`.2.2`；两脚本输出一致、行顺序无关；`test_lldp.py` 第 6 组断言 |
-| 输入错误可定位、不假成功 | §1.6.6：同端口自连/空输入/坏 CSV/非法 UTF-8/缺文件/坏输出目录均为一行 JSON 诊断 + 退出码 2（`python3 -O` 同样有效）；`test_lldp.py` 第 7–9 组断言 |
+| 输入错误可定位、不假成功 | §1.6.6：同端口自连/空文件/表头缺失或不符/仅正确表头无记录/坏 CSV/非法 UTF-8/缺文件/坏输出目录均为一行 JSON 诊断 + 退出码 2（`python3 -O` 同样有效）；`test_lldp.py` 第 7–9 组与 `apps/easytopo/tests/package_check.rs` 的部分覆盖见 §1.6.6 |
 | 悬空端点定位与纠错 | §1.6.3：`E_REF`（error）+ `/links/0/target_port` + `entry`，并附派生 `W_ISOLATED`（warning） |
 | 失败保留上次有效图 | §1.6.4 原子替换（失败保留旧输出、回收临时文件）；`.etplugin` 输出失败不替换当前网络（§5.2.4）；宿主提交边界见 [§5.3](#53-后续设计选项进程型解析器调用协议拟议非-v10-插件)（拟议） |
 | 无需 EasyTopo/网络/私有 SDK | 全程 Python 3 标准库；`test_lldp.py` 只调用本地脚本 |
@@ -2225,12 +2232,12 @@ v1.0 插件协议是**封闭的精确匹配**协议：`manifest_version`、`abi_
 
 | 码 | 状态 | 级别 | 触发 | 定位/修复 |
 |---|---|---|---|---|
-| `P_MISSING_HEADER` | 仅 §1 LLDP 示例脚本 | error | 输入表头缺失或不符 | `line: 1`、`entry` 输入文件；修正输入或解析器约定 |
-| `P_INVALID_ROW` | 仅 §1 LLDP 示例脚本 | error | 行列数不符、空必填字段 | `entry` 输入文件、`line`；修输入 |
+| `P_MISSING_HEADER` | 仅 §1 LLDP 示例脚本 | error | 严格 CSV 解析成功后，空文件（0 字节/无任何行）、仅空行/空白行无表头或首行表头缺失/不符 | `line: 1`、`entry` 输入文件；修正首行为正确四列表头（空文件另补数据行） |
+| `P_INVALID_ROW` | 仅 §1 LLDP 示例脚本 | error | 依次检查每条非全空/非全空白数据行；遇到列数不为 4（过多或不足）或任一字段为空/仅空白的记录即报本码（全空/全空白行跳过，失败即止） | `entry` 输入文件、`line`（该记录的 CSV 行号）；修该记录列数或空/仅空白字段 |
 | `P_INVALID_ID` | §1 示例脚本（区别于提交 `4da4221` 插件的 `P_INVALID`） | error | **输入行阶段**：`local_device`/`remote_device` 设备键不满足稳定 ID 语法或 >128 字节；**净化/分配阶段**：`build_port_ids` 按 `(device, port_name)` 排序全局分配后的端口 ID（基名或 `.2`、`.3`… 后缀）超过 128 字节 | 输入行阶段有 `line`（CSV 行，含表头从第 1 行计数）且 `entry` 为字段名（`local_device`/`remote_device`）；分配阶段**缺 `line`**、`entry` 为 `设备:端口名`（原始设备 ID 与原始接口名，如 `ACC-01:GE0/0/48`），消息给出超长候选 ID；分配与行顺序无关。修复：缩短接口名/设备键或改用稳定短 ID |
 | `P_SELF_ENDPOINT` | 仅 §1 LLDP 示例脚本 | error | 输入记录本地设备/端口 = 对端设备/端口（同一端口自连） | `line`、`entry` 输入文件；在产包前拒绝；改为两个不同端口 |
-| `P_EMPTY_INPUT` | 仅 §1 LLDP 示例脚本 | error | 只有表头、无任何可解析记录 | `entry` 输入文件；检查输入是否选错包/文件 |
-| `P_CSV` | 仅 §1 LLDP 示例脚本 | error | CSV 语法错误：未闭合引号、`"x"y`、NUL 字节等（`csv.reader(..., strict=True)` 抛出 `csv.Error`） | `entry` 输入文件；修 CSV 引号/编码 |
+| `P_EMPTY_INPUT` | 仅 §1 LLDP 示例脚本 | error | 只有正确表头、无任何非空可解析记录（表头后直接 EOF 或余下仅空行/全空或仅空白字段行，含 `,,,`） | `entry` 输入文件；检查输入是否选错包/文件或补数据行 |
+| `P_CSV` | 仅 §1 LLDP 示例脚本 | error | 解码成功后先显式拒绝输入中的任何 NUL 字符（消息 `CSV 语法错误: line contains NUL`，不依赖 `csv.reader` 版本行为），或严格 CSV 解析失败（未闭合引号、`"x"y` 等，`csv.reader(..., strict=True)` 抛出 `csv.Error`）；均先于空文件/表头检查，语法错与坏表头同时出现仍报本码 | `entry` 输入文件；修 CSV 引号/编码，或移除输入中的 NUL 字节 |
 | `P_DECODE` | 仅 §1 LLDP 示例脚本 | error | 输入字节不是合法 UTF-8（含非法起首字节） | `entry` 输入文件、消息含字节偏移；重新编码为 UTF-8（可带 BOM，按 `utf-8-sig` 解码） |
 | `P_INPUT_IO` | 仅 §1 LLDP 示例脚本 | error | 输入文件无法打开/读取（不存在、无权限、是目录） | `entry` 输入文件；修路径/权限 |
 | `P_OUTPUT_IO` | 仅 §1 LLDP 示例脚本 | error | 输出目录不存在/不可写、目标是目录、临时文件创建/写入/替换失败 | `entry` 输出路径；旧输出保留、临时文件已回收；修输出路径/权限后重试 |
@@ -3715,7 +3722,7 @@ python3 -B lldp_min.py conflict.csv conflict.topo.json          # GE0/0/1 与 GE
 python3 -B lldp_min.py selfloop.csv out.topo.json              # P_SELF_ENDPOINT
 python3 -B -O lldp_min.py selfloop.csv out.topo.json           # python -O：同样退出 2
 python3 -B lldp_to_package.py nope.csv out.topo.json           # P_INPUT_IO
-python3 -B lldp_to_package.py empty.csv out.topo.json          # P_EMPTY_INPUT
+python3 -B lldp_to_package.py empty.csv out.topo.json          # empty.csv 仅含正确表头→P_EMPTY_INPUT；0 字节空文件→P_MISSING_HEADER
 printf 'local_device,local_port,remote_device,remote_port\nACC-01,"GE0/0/1,CORE-01,GE1/0/1\n' > badquote.csv
 python3 -B lldp_to_package.py badquote.csv out.topo.json       # P_CSV
 python3 -B lldp_to_package.py lldp_neighbors.csv /nonexistent-dir/out.topo.json  # P_OUTPUT_IO，旧输出保留
@@ -3740,4 +3747,4 @@ git diff --no-index --check /dev/null docs/design/open-parser/02-parser-design.m
 # CI 判定：退出码 0 或 1 视为通过；退出码 3 或其他值视为失败（并检查输出）。
 ```
 
-> 自检记录（2027-01-01，macOS，Python 3.9.6，从修订后原文抽取四个 Python 块后以 `python3 -B` 运行）：`lldp_min.py` 默认输出 `自检通过: 2 设备, 2 端口, 1 链路` 与 `已写出 campus-lldp.topo.json`，生成 JSON 与 §1.4 期望逐字节一致（1,303 字节、65 行、SHA256 `314a9b3dddc02f4ea4d874e3b29ddb304fc25c1bc2dcdf4ad1a6af0e49afef5a`），`lldp_to_package.py` 输出与之逐字节相同且无 stdout/stderr；`verify_package.py` 对二者 `errors=0 warnings=0`、退出码 0，悬空端点包退出码 1 且 stdout 两行 JSONL（`E_REF` + `W_ISOLATED`）、stderr `errors=1 warnings=1`；`test_lldp.py` 退出码 0 并打印 `R1_OK nodes=2 ports=2 links=1 parallel_links=2 duplicate_links=1 dangling_pointer=/links/0/target_port`（173 行）。错误与边界实测（两脚本）：冲突包 `GE0/0/1`→`ACC-01:GE0_0_1`、`GE0_0_1`→`ACC-01:GE0_0_1.2`、原有 `GE0_0_1.2`→`.2.2` 且两脚本输出逐字节一致、行顺序无关、`verify_package.py` 得 `errors=0 warnings=0`；同端口自连/空输入/坏行/坏引号/非法 ID/缺文件/非法 UTF-8/坏输出目录均为 stderr 一行 JSON 诊断 + 退出码 2（`python3 -O` 下同样），失败保留旧输出且无 `.lldp-*.tmp` 残留；同设备不同端口连接保留（仅 `W_LOOP`）；重复行合并为 1 链路（4 条来源）、并行链路 ID 为 `lldp-556ab3c7ff21893d` 与 `lldp-e4eb31764fde6167`。§8.3 假设包校验 `errors=0 warnings=0`（5 网元 / 14 端口 / 8 链路）；§8.7 `network_services` 最小包校验 `errors=0 warnings=0`（2 网元 / 2 端口 / 1 链路）；§4.3.1 的四个派生 ID 与哈希输入字节串按公式复算一致。结构与编码检查：文件严格 UTF-8（无 BOM）、52 个代码围栏全部闭合（23 个 `json`、2 个 `jsonl` 逐块解析通过）、Markdown 表格列数一致、相对链接与页内锚点全部可解析，`rg -n` 确认拟议命令名只出现 `easytopo package trace` 与 `easytopo parser test --fixtures`。空白检查实测：`git diff --check` 无输出、退出码 0；`git diff --no-index --check /dev/null docs/design/open-parser/02-parser-design.md` 无输出、退出码 1（仅表示新文件与 `/dev/null` 有差异）；对带行尾空白的临时文件执行同一命令会输出 `<路径>:1: trailing whitespace.` 并退出码 3。
+> 自检记录（2027-01-01，macOS，Python 3.9.6，从修订后原文抽取四个 Python 块后以 `python3 -B` 运行）：`lldp_min.py` 默认输出 `自检通过: 2 设备, 2 端口, 1 链路` 与 `已写出 campus-lldp.topo.json`，生成 JSON 与 §1.4 期望逐字节一致（1,303 字节、65 行、SHA256 `314a9b3dddc02f4ea4d874e3b29ddb304fc25c1bc2dcdf4ad1a6af0e49afef5a`），`lldp_to_package.py` 输出与之逐字节相同且无 stdout/stderr；`verify_package.py` 对二者 `errors=0 warnings=0`、退出码 0，悬空端点包退出码 1 且 stdout 两行 JSONL（`E_REF` + `W_ISOLATED`）、stderr `errors=1 warnings=1`；`test_lldp.py` 退出码 0 并打印 `R1_OK nodes=2 ports=2 links=1 parallel_links=2 duplicate_links=1 dangling_pointer=/links/0/target_port`（173 行）。错误与边界实测（两脚本）：冲突包 `GE0/0/1`→`ACC-01:GE0_0_1`、`GE0_0_1`→`ACC-01:GE0_0_1.2`、原有 `GE0_0_1.2`→`.2.2` 且两脚本输出逐字节一致、行顺序无关、`verify_package.py` 得 `errors=0 warnings=0`；同端口自连/仅正确表头无记录（`empty` 样例）/坏行/坏引号/非法 ID/缺文件/非法 UTF-8/坏输出目录均为 stderr 一行 JSON 诊断 + 退出码 2（`python3 -O` 下同样），失败保留旧输出且无 `.lldp-*.tmp` 残留；同设备不同端口连接保留（仅 `W_LOOP`）；重复行合并为 1 链路（4 条来源）、并行链路 ID 为 `lldp-556ab3c7ff21893d` 与 `lldp-e4eb31764fde6167`。§8.3 假设包校验 `errors=0 warnings=0`（5 网元 / 14 端口 / 8 链路）；§8.7 `network_services` 最小包校验 `errors=0 warnings=0`（2 网元 / 2 端口 / 1 链路）；§4.3.1 的四个派生 ID 与哈希输入字节串按公式复算一致。结构与编码检查：文件严格 UTF-8（无 BOM）、52 个代码围栏全部闭合（23 个 `json`、2 个 `jsonl` 逐块解析通过）、Markdown 表格列数一致、相对链接与页内锚点全部可解析，`rg -n` 确认拟议命令名只出现 `easytopo package trace` 与 `easytopo parser test --fixtures`。空白检查实测：`git diff --check` 无输出、退出码 0；`git diff --no-index --check /dev/null docs/design/open-parser/02-parser-design.md` 无输出、退出码 1（仅表示新文件与 `/dev/null` 有差异）；对带行尾空白的临时文件执行同一命令会输出 `<路径>:1: trailing whitespace.` 并退出码 3。
