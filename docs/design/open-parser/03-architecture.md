@@ -1423,7 +1423,7 @@ sequenceDiagram
 
 ### 7.8 现状与阶段
 
-- **现状（主线 4da4221 与工作树 8dadbd7）**：无 AI 代理实现。离线接入路径不依赖 HTTP/模型客户端、应用无外发网络请求行为；可检查证据为：工作区直接依赖清单不含 HTTP/模型客户端（桌面直接依赖为 `iced`/`rfd`/`png`/serde/topo-* 等，其余 crate 为本地与 `serde`/`zip`/`wasmi`/`sysinfo` 等）、工作区源码无 `std::net`/HTTP 客户端调用、`.etplugin` 运行器子进程 stdio 为 null 且模块无网络导入。**不把该结论扩大为“整个依赖图零网络相关 crate”**：桌面文件对话框 `rfd` 在 Linux 目标经 `ashpd`/`zbus` 传递引入 `tokio`、`url`、`async-net` 等系统门户/本地 IPC 依赖，属于桌面系统集成的传递依赖，不是应用外发 HTTP/模型调用；跨平台实测仍需按目标环境记录。`org.easytopo.service`/`org.easytopo.evidence`/`org.easytopo.capacity`/`org.easytopo.wlan` 当前只被校验器原样保留，不被语义解释。已交付的解析路径是外部程序直出与 `.etplugin` v1.0（Core Wasm/wasmi，`et_v1` 七宿主函数，无 AI 通道、清单无权限/SKILL），两者都是纯代码路径。
+- **现状（主线 4da4221 与工作树 8dadbd7）**：无 AI 代理实现。离线接入路径不依赖 HTTP/模型客户端、应用无外发网络请求行为；可检查证据为：工作区直接依赖清单不含 HTTP/模型客户端（桌面直接依赖为 `iced`/`rfd`/`png`/serde/topo-* 等，其余 crate 为本地与 `serde`/`zip`/`wasmi`/`sysinfo` 等）、工作区源码无 `std::net`/HTTP 客户端调用、`.etplugin` 运行器子进程 stdio 为 null 且模块无网络导入。**不把该结论扩大为“整个依赖图零网络相关 crate”**：`Cargo.lock` 中 `rfd` 有两条独立的传递链：`rfd`→`ashpd`→`async-net`/`url`/`zbus`（Linux 桌面系统门户/本地 IPC 集成）与 `rfd`→`js-sys`→`tokio`（Wasm/JS 目标依赖）；锁文件关系不等同于所有平台的实际运行时路径，这些属于桌面系统集成/目标平台传递依赖，不是应用外发 HTTP/模型调用；跨平台实测仍需按目标环境记录。`org.easytopo.service`/`org.easytopo.evidence`/`org.easytopo.capacity`/`org.easytopo.wlan` 当前只被校验器原样保留，不被语义解释。已交付的解析路径是外部程序直出与 `.etplugin` v1.0（Core Wasm/wasmi，`et_v1` 七宿主函数，无 AI 通道、清单无权限/SKILL），两者都是纯代码路径。
 - **阶段**：AI/SKILL 只随未来独立协议（02 §5.3/§7）与新 ABI 版本引入，并须安全评审；默认关闭模型（`enabled:false`）与公网外发（`allow_external:false`）。任何“AI 可用”的宣称必须以配置、授权、脱敏、审计、结构校验与 02 §7.9 / 01 R6 验收全部落地为前提。
 
 ---
@@ -1482,7 +1482,7 @@ sequenceDiagram
   - **图块/缓存**：脏块比例、缓存命中率、重栅格/转换/整窗复制耗时（`RasterStats`/`TileCacheStats`/`RenderMetrics`）。
   - **解析器**：启动、编译、解析、IPC/读取分别计时；未知采集格式单列。
   - **p95 口径**：按 [Spec.md](../../../Spec.md) §6（升序第 `ceil(0.95 × n)` 个）；超时/未响应不剔除。
-- 现状基准工具：`apps/topo-bench` 当前只有 `generate` 与 `replay` 两个子命令（`generate` 可生成 D3/D10/D50 夹具；`replay` 当前只接受 D3/D10；`cli.rs::parse` 将其他子命令判为用法错误）与 `m0-bench-1` JSONL 契约（`docs/M0_BENCH_NOTES.md`）。`stress` 子命令及 D50 回放/取消观测仍属拟议（见 [Spec.md](../../../Spec.md) §7），不得在现状或报告中当作已实现。
+- 现状基准工具：`apps/topo-bench` 当前只有 `generate` 与 `replay` 两个子命令（`generate` 可生成 D3/D10/D50 夹具；`replay` 的 CLI `--sets` 也接受 D50，但默认集合与标准协议为 D3/D10，仓库 `fixtures/bench/manifest.json` 仅入库 D3/D10，未提供 D50 夹具时运行期因 manifest 缺项报缺夹具；`cli.rs::parse` 将其他子命令判为用法错误）与 `m0-bench-1` JSONL 契约（`docs/M0_BENCH_NOTES.md`）。`stress` 子命令及 D50 回放/取消观测仍属拟议（见 [Spec.md](../../../Spec.md) §7），不得在现状或报告中当作已实现。
 
 ### 8.4 存储与索引
 

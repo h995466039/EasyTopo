@@ -1,0 +1,77 @@
+{
+  "schema_version": "1.0",
+  "network_id": "campus-lldp",
+  "name": "LLDP 邻居快照",
+  "nodes": [
+    {
+      "id": "ACC-01",
+      "name": "ACC-01",
+      "layers": [
+        "physical"
+      ]
+    },
+    {
+      "id": "CORE-01",
+      "name": "CORE-01",
+      "layers": [
+        "physical"
+      ]
+    }
+  ],
+  "ports": [
+    {
+      "id": "ACC-01:GE0_0_48",
+      "node_id": "ACC-01",
+      "name": "GE0/0/48"
+    },
+    {
+      "id": "CORE-01:GE1_0_1",
+      "node_id": "CORE-01",
+      "name": "GE1/0/1"
+    }
+  ],
+  "links": [
+    {
+      "id": "lldp-556ab3c7ff21893d",
+      "layer": "physical",
+      "source_port": "ACC-01:GE0_0_48",
+      "target_port": "CORE-01:GE1_0_1",
+      "direction": "both",
+      "extensions": {
+        "org.easytopo.evidence": {
+          "state": "confirmed",
+          "sides": [
+            "a",
+            "b"
+          ],
+          "sources": [
+            {
+              "file": "duplicate-sources.csv",
+              "line": 2,
+              "side": "a",
+              "record": "ACC-01,GE0/0/48,CORE-01,GE1/0/1"
+            },
+            {
+              "file": "duplicate-sources.csv",
+              "line": 3,
+              "side": "b",
+              "record": "CORE-01,GE1/0/1,ACC-01,GE0/0/48"
+            },
+            {
+              "file": "duplicate-sources.csv",
+              "line": 4,
+              "side": "a",
+              "record": "ACC-01,GE0/0/48,CORE-01,GE1/0/1"
+            },
+            {
+              "file": "duplicate-sources.csv",
+              "line": 5,
+              "side": "b",
+              "record": "CORE-01,GE1/0/1,ACC-01,GE0/0/48"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

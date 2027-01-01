@@ -9626,4 +9626,169 @@ mod tests {
         );
         state.tile_pool.cancel_all();
     }
+
+    #[test]
+    fn failed_direct_open_preserves_scene_history_selection_until_error_dismissed() {
+        let mut state = app_state();
+        let (_, _) = start_node_drag(&mut state);
+        state.finish_drag(LogicalPoint::new(155.0, 145.0));
+        let scene_before = state.scene.clone().expect("current scene");
+        let positions_before = scene_before.positions().to_vec();
+        let selection_before = state.selection.clone();
+        assert!(!matches!(selection_before, Selection::None));
+        let package_before = state.package.clone().expect("current package");
+        let document_generation = state.document_generation;
+        let edit_version = state.edit_version;
+        let can_undo = state.geometry_history.can_undo();
+        let can_redo = state.geometry_history.can_redo();
+        let modified = state.modified;
+        assert!(can_undo && modified);
+        let origin_before = state.scene_origin;
+
+        let broken_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../samples/open-parser/lldp/expected/broken-target.topo.json");
+        let failure = load_pipeline(&broken_path).expect_err("broken target must fail");
+        assert!(matches!(
+            failure,
+            crate::pipeline::LoadFailure::Diagnostics(_)
+        ));
+
+        let _ = state.begin_load(LoadRequest::File(broken_path.clone()));
+        assert!(state.loading);
+        let failed_seq = state.load_request_seq;
+        let _ = state.handle_loaded(failed_seq, Err(failure));
+
+        assert!(!state.loading);
+        assert!(state.load_request.is_none());
+        assert!(state.retry_request.is_some());
+        let error = state.load_error.as_ref().expect("visible load error");
+        assert_eq!(error.code, "E_REF");
+        assert_eq!(error.path.as_deref(), Some("/links/0/target_port"));
+        assert!(error.message.contains("CORE-01:GE9_9_9"));
+        assert!(error
+            .source_path
+            .as_deref()
+            .is_some_and(|source| source.contains("broken-target.topo.json")));
+
+        assert!(Arc::ptr_eq(
+            state.scene.as_ref().expect("scene remains"),
+            &scene_before
+        ));
+        assert_eq!(
+            state.scene.as_ref().unwrap().positions(),
+            positions_before.as_slice()
+        );
+        assert!(Arc::ptr_eq(
+            state.package.as_ref().expect("package remains"),
+            &package_before
+        ));
+        assert_eq!(state.selection, selection_before);
+        assert_eq!(state.geometry_history.can_undo(), can_undo);
+        assert_eq!(state.geometry_history.can_redo(), can_redo);
+        assert_eq!(state.document_generation, document_generation);
+        assert_eq!(state.edit_version, edit_version);
+        assert_eq!(state.modified, modified);
+        assert_eq!(state.scene_origin, origin_before);
+
+        let _ = update(&mut state, Message::SearchFocus);
+        assert!(
+            !state.workbench.search_focused,
+            "load error overlay must block interaction"
+        );
+        let _ = state.handle_keyboard(&key_press(
+            keyboard::Key::Character("a".into()),
+            keyboard::key::Physical::Code(keyboard::key::Code::KeyA),
+            keyboard::Modifiers::COMMAND,
+        ));
+        assert_eq!(
+            state.selection, selection_before,
+            "shortcuts must not act behind the load error overlay"
+        );
+
+        let _ = update(&mut state, Message::DismissLoadError);
+        assert!(state.load_error.is_none());
+        assert!(state.retry_request.is_none());
+        let _ = update(&mut state, Message::SearchFocus);
+        assert!(
+            state.workbench.search_focused,
+            "interaction resumes after dismissing the error overlay"
+        );
+        state.workbench.dismiss_and_clear();
+
+        let (_, _) = start_node_drag(&mut state);
+        state.finish_drag(LogicalPoint::new(165.0, 155.0));
+        assert_ne!(
+            state.scene.as_ref().unwrap().positions(),
+            positions_before.as_slice(),
+            "old graph must remain editable after the failed open"
+        );
+        let edited_positions = state.scene.as_ref().unwrap().positions().to_vec();
+        state.undo_geometry();
+        assert_eq!(
+            state.scene.as_ref().unwrap().positions(),
+            positions_before.as_slice()
+        );
+        state.redo_geometry();
+        assert_eq!(
+            state.scene.as_ref().unwrap().positions(),
+            edited_positions.as_slice()
+        );
+
+        let version = state.edit_version;
+        let saved_positions = state.scene.as_ref().unwrap().positions().to_vec();
+        let _ = state.begin_save_layout_to(
+            PathBuf::from("preserved.topo.json"),
+            state.scene.clone().expect("current scene"),
+            false,
+        );
+        let identity = state.save_in_flight.expect("save in flight");
+        let _ = state.handle_layout_saved(
+            PathBuf::from("preserved.topo.json"),
+            Ok(()),
+            identity,
+            version,
+            saved_positions,
+            false,
+        );
+        assert!(
+            state.save_in_flight.is_none(),
+            "old graph can still be saved"
+        );
+
+        let _ = state.begin_load(LoadRequest::File(PathBuf::from("next-load.topo.json")));
+        assert!(state.loading);
+        let next_seq = state.load_request_seq;
+        assert_ne!(next_seq, failed_seq);
+        let scene_during_reload = state.scene.clone().expect("scene remains");
+        let _ = update(
+            &mut state,
+            Message::Loaded {
+                request_seq: failed_seq,
+                result: Box::new(Ok(load_sample().unwrap())),
+            },
+        );
+        assert!(state.loading, "stale load result must be ignored");
+        assert!(Arc::ptr_eq(
+            state.scene.as_ref().expect("scene remains"),
+            &scene_during_reload
+        ));
+        assert_eq!(state.selection, selection_before);
+        assert_eq!(state.document_generation, document_generation);
+
+        let second_failure =
+            load_pipeline(&broken_path).expect_err("broken target must fail again");
+        let _ = state.handle_loaded(next_seq, Err(second_failure));
+        assert!(state.load_error.is_some());
+        assert!(Arc::ptr_eq(
+            state.scene.as_ref().expect("scene remains"),
+            &scene_during_reload
+        ));
+        assert_eq!(
+            state.scene.as_ref().unwrap().positions(),
+            edited_positions.as_slice()
+        );
+        let _ = update(&mut state, Message::DismissLoadError);
+        assert!(state.load_error.is_none());
+        state.tile_pool.cancel_all();
+    }
 }

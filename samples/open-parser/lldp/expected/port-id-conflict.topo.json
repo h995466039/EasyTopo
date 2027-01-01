@@ -1,0 +1,114 @@
+{
+  "schema_version": "1.0",
+  "network_id": "campus-lldp",
+  "name": "LLDP 邻居快照",
+  "nodes": [
+    {
+      "id": "ACC-01",
+      "name": "ACC-01",
+      "layers": [
+        "physical"
+      ]
+    },
+    {
+      "id": "CORE-01",
+      "name": "CORE-01",
+      "layers": [
+        "physical"
+      ]
+    }
+  ],
+  "ports": [
+    {
+      "id": "ACC-01:GE0_0_1",
+      "node_id": "ACC-01",
+      "name": "GE0/0/1"
+    },
+    {
+      "id": "ACC-01:GE0_0_1.2",
+      "node_id": "ACC-01",
+      "name": "GE0_0_1"
+    },
+    {
+      "id": "ACC-01:GE0_0_1.2.2",
+      "node_id": "ACC-01",
+      "name": "GE0_0_1.2"
+    },
+    {
+      "id": "CORE-01:GE1_0_1",
+      "node_id": "CORE-01",
+      "name": "GE1/0/1"
+    }
+  ],
+  "links": [
+    {
+      "id": "lldp-891ee7fdd1ba4d91",
+      "layer": "physical",
+      "source_port": "ACC-01:GE0_0_1",
+      "target_port": "CORE-01:GE1_0_1",
+      "direction": "both",
+      "extensions": {
+        "org.easytopo.evidence": {
+          "state": "confirmed",
+          "sides": [
+            "a"
+          ],
+          "sources": [
+            {
+              "file": "port-id-conflict.csv",
+              "line": 2,
+              "side": "a",
+              "record": "ACC-01,GE0/0/1,CORE-01,GE1/0/1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "lldp-f7cb14475519501b",
+      "layer": "physical",
+      "source_port": "ACC-01:GE0_0_1.2",
+      "target_port": "CORE-01:GE1_0_1",
+      "direction": "both",
+      "extensions": {
+        "org.easytopo.evidence": {
+          "state": "confirmed",
+          "sides": [
+            "a"
+          ],
+          "sources": [
+            {
+              "file": "port-id-conflict.csv",
+              "line": 3,
+              "side": "a",
+              "record": "ACC-01,GE0_0_1,CORE-01,GE1/0/1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "lldp-2c3166b07cfc553a",
+      "layer": "physical",
+      "source_port": "ACC-01:GE0_0_1.2.2",
+      "target_port": "CORE-01:GE1_0_1",
+      "direction": "both",
+      "extensions": {
+        "org.easytopo.evidence": {
+          "state": "confirmed",
+          "sides": [
+            "a"
+          ],
+          "sources": [
+            {
+              "file": "port-id-conflict.csv",
+              "line": 4,
+              "side": "a",
+              "record": "ACC-01,GE0_0_1.2,CORE-01,GE1/0/1"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

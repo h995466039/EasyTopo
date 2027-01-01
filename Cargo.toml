@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "apps/desktop",
+    "apps/easytopo",
     "apps/plugin-runner",
     "apps/topo-bench",
     "crates/topo-core",

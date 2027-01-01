@@ -1,0 +1,5 @@
+local_device,local_port,remote_device,remote_port
+ACC-01,GE0/0/48,CORE-01,GE1/0/1
+CORE-01,GE1/0/1,ACC-01,GE0/0/48
+ACC-01,GE0/0/47,CORE-01,GE1/0/2
+CORE-01,GE1/0/2,ACC-01,GE0/0/47
