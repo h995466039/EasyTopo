@@ -1,0 +1,104 @@
+{
+  "agents": {
+    "sme": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "researcher": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "docs": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "docs_design": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "designer": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "critic_sounding_board": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "critic_drift_verifier": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "critic_hallucination_verifier": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "critic_architecture_supervisor": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "curator_init": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "curator_phase": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "curator_postmortem": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "curator_consolidation": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "council_generalist": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "council_skeptic": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "council_domain_expert": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "skill_improver": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "spec_writer": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "reviewer": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "critic": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "critic_oversight": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "critic_finding_validator": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "explorer": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "coder": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    },
+    "test_engineer": {
+      "model": "magpie/opencode-go/deepseek-v4.1-flash",
+      "fallback_models": []
+    }
+  }
+}
