@@ -56,6 +56,10 @@ pub enum DiagnosticCode {
     Isolated,
     #[serde(rename = "W_COINCIDENT")]
     Coincident,
+    #[serde(rename = "P_OUTPUT_VERSION")]
+    OutputVersion,
+    #[serde(rename = "W_DRAFT_DEFAULT_LAYER")]
+    DraftDefaultLayer,
 }
 
 impl DiagnosticCode {
@@ -76,6 +80,8 @@ impl DiagnosticCode {
             Self::Loop => "W_LOOP",
             Self::Isolated => "W_ISOLATED",
             Self::Coincident => "W_COINCIDENT",
+            Self::OutputVersion => "P_OUTPUT_VERSION",
+            Self::DraftDefaultLayer => "W_DRAFT_DEFAULT_LAYER",
         }
     }
 }

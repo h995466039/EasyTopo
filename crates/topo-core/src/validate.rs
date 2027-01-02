@@ -5,7 +5,9 @@ use crate::model::{
     Direction, Extensions, Group, Layer, LayerMask, Link, Node, Point, Port, Snapshot, Status,
     Tier, SCHEMA_VERSION,
 };
-use crate::parser::{json_to_value, parse_json, ObjectMember, ParsedValue, Span, ValueKind};
+use crate::parser::{
+    json_to_value, parse_json_with_entity_keys, ObjectMember, ParsedValue, Span, ValueKind,
+};
 use crate::{Limits, ValidatedPackage};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
@@ -14,12 +16,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 const MAX_GROUP_DEPTH: usize = 32;
+const STANDARD_ENTITY_KEYS: [&str; 4] = ["groups", "nodes", "ports", "links"];
 
-pub(crate) fn validate_bytes(
+pub(crate) fn decode_json(
     bytes: &[u8],
     limits: &Limits,
     cancel: &(dyn Fn() -> bool + Sync),
-) -> Result<ValidatedPackage, Diagnostics> {
+    entity_keys: &[&str],
+) -> Result<ParsedValue, Diagnostics> {
     if cancel() {
         return Err(cancel_diagnostic("start", None));
     }
@@ -61,8 +65,16 @@ pub(crate) fn validate_bytes(
         }
     };
 
-    let root = parse_json(source, limits.max_entities, cancel)
-        .map_err(|failure| Diagnostics::single(failure.into_diagnostic()))?;
+    parse_json_with_entity_keys(source, limits.max_entities, entity_keys, cancel)
+        .map_err(|failure| Diagnostics::single(failure.into_diagnostic()))
+}
+
+pub(crate) fn validate_bytes(
+    bytes: &[u8],
+    limits: &Limits,
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Result<ValidatedPackage, Diagnostics> {
+    let root = decode_json(bytes, limits, cancel, &STANDARD_ENTITY_KEYS)?;
     if cancel() {
         return Err(cancel_diagnostic("validation", Some(root.span)));
     }
@@ -246,7 +258,7 @@ pub(crate) fn validate_file(
     validate_bytes(&bytes, limits, cancel)
 }
 
-struct DetailSink {
+pub(crate) struct DetailSink {
     totals: Diagnostics,
     details: Vec<(usize, usize, Diagnostic)>,
     sequence: usize,
@@ -254,7 +266,7 @@ struct DetailSink {
 }
 
 impl DetailSink {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             totals: Diagnostics::default(),
             details: Vec::new(),
@@ -263,7 +275,7 @@ impl DetailSink {
         }
     }
 
-    fn add(&mut self, span: Option<Span>, mut diagnostic: Diagnostic) {
+    pub(crate) fn add(&mut self, span: Option<Span>, mut diagnostic: Diagnostic) {
         if let Some(span) = span {
             if diagnostic.line.is_none() {
                 diagnostic.line = Some(span.line);
@@ -309,11 +321,11 @@ impl DetailSink {
         }
     }
 
-    fn has_errors(&self) -> bool {
+    pub(crate) fn has_errors(&self) -> bool {
         self.totals.error_count > 0
     }
 
-    fn finish(mut self) -> Diagnostics {
+    pub(crate) fn finish(mut self) -> Diagnostics {
         let records = self
             .details
             .into_iter()
@@ -723,7 +735,7 @@ fn validate_link(value: &ParsedValue, index: usize, sink: &mut DetailSink) -> Ra
     }
 }
 
-fn check_unknown_fields(
+pub(crate) fn check_unknown_fields(
     members: &[ObjectMember],
     allowed: &[&str],
     base: &str,
@@ -749,11 +761,11 @@ fn check_unknown_fields(
     }
 }
 
-fn find_member<'a>(members: &'a [ObjectMember], key: &str) -> Option<&'a ObjectMember> {
+pub(crate) fn find_member<'a>(members: &'a [ObjectMember], key: &str) -> Option<&'a ObjectMember> {
     members.iter().find(|member| member.key == key)
 }
 
-fn required_member<'a>(
+pub(crate) fn required_member<'a>(
     members: &'a [ObjectMember],
     key: &str,
     base: &str,
@@ -776,7 +788,7 @@ fn required_member<'a>(
     member
 }
 
-fn array_member<'a>(
+pub(crate) fn array_member<'a>(
     members: &'a [ObjectMember],
     key: &str,
     required: bool,
@@ -810,7 +822,7 @@ fn array_member<'a>(
     }
 }
 
-fn emit_expected_object(value: &ParsedValue, pointer: &str, sink: &mut DetailSink) {
+pub(crate) fn emit_expected_object(value: &ParsedValue, pointer: &str, sink: &mut DetailSink) {
     sink.add(
         Some(value.span),
         Diagnostic::error(DiagnosticCode::Schema, "expected an object")
@@ -1032,7 +1044,11 @@ fn validate_layers(value: &ParsedValue, pointer: &str, sink: &mut DetailSink) ->
     valid.then_some(mask)
 }
 
-fn read_layer(value: &ParsedValue, pointer: &str, sink: &mut DetailSink) -> Option<Layer> {
+pub(crate) fn read_layer(
+    value: &ParsedValue,
+    pointer: &str,
+    sink: &mut DetailSink,
+) -> Option<Layer> {
     let layer = value.as_str().and_then(Layer::parse);
     if layer.is_none() {
         sink.add(
@@ -1080,7 +1096,11 @@ fn read_status(value: &ParsedValue, pointer: &str, sink: &mut DetailSink) -> Sta
     Status::Unknown
 }
 
-fn read_direction(value: &ParsedValue, pointer: &str, sink: &mut DetailSink) -> Option<Direction> {
+pub(crate) fn read_direction(
+    value: &ParsedValue,
+    pointer: &str,
+    sink: &mut DetailSink,
+) -> Option<Direction> {
     let direction = value.as_str().and_then(Direction::parse);
     if direction.is_none() {
         sink.add(
@@ -1873,7 +1893,7 @@ fn build_links(links: Vec<RawLink>) -> Result<Vec<Link>, Diagnostics> {
     Ok(output)
 }
 
-fn child_pointer(base: &str, segment: &str) -> String {
+pub(crate) fn child_pointer(base: &str, segment: &str) -> String {
     let mut pointer = String::with_capacity(base.len() + segment.len() + 1);
     pointer.push_str(base);
     pointer.push('/');
@@ -1917,7 +1937,7 @@ fn locate_valid_prefix(prefix: &[u8]) -> (u32, u32) {
     (line, column)
 }
 
-fn cancel_diagnostic(stage: &str, span: Option<Span>) -> Diagnostics {
+pub(crate) fn cancel_diagnostic(stage: &str, span: Option<Span>) -> Diagnostics {
     let mut diagnostic = Diagnostic::error(
         DiagnosticCode::Cancel,
         format!(

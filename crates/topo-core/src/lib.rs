@@ -2,6 +2,7 @@
 
 pub mod datacom;
 mod diagnostics;
+pub mod draft;
 mod index;
 mod model;
 mod parser;

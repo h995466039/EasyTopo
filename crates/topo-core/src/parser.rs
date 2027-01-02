@@ -117,9 +117,10 @@ enum PathPart {
     Index(usize),
 }
 
-pub(crate) fn parse_json(
+pub(crate) fn parse_json_with_entity_keys<'keys>(
     source: &str,
     max_entities: usize,
+    entity_keys: &'keys [&'keys str],
     cancel: &(dyn Fn() -> bool + Sync),
 ) -> Result<ParsedValue, ParseFailure> {
     let mut parser = Parser {
@@ -131,6 +132,7 @@ pub(crate) fn parse_json(
         work_units: 0,
         entities_seen: 0,
         max_entities,
+        entity_keys,
         path: Vec::new(),
         cancel,
     };
@@ -156,7 +158,7 @@ pub(crate) fn parse_json(
     Ok(root)
 }
 
-struct Parser<'a> {
+struct Parser<'a, 'keys> {
     source: &'a str,
     bytes: &'a [u8],
     pos: usize,
@@ -165,11 +167,12 @@ struct Parser<'a> {
     work_units: usize,
     entities_seen: usize,
     max_entities: usize,
+    entity_keys: &'keys [&'keys str],
     path: Vec<PathPart>,
     cancel: &'a (dyn Fn() -> bool + Sync),
 }
 
-impl Parser<'_> {
+impl Parser<'_, '_> {
     fn span(&self) -> Span {
         Span {
             offset: self.pos,
@@ -307,8 +310,7 @@ impl Parser<'_> {
             self.bump();
             self.skip_whitespace()?;
 
-            let count_entities =
-                depth == 1 && matches!(key.as_str(), "groups" | "nodes" | "ports" | "links");
+            let count_entities = depth == 1 && self.entity_keys.contains(&key.as_str());
             self.path.push(PathPart::Key(key));
             let value = self.parse_value(depth + 1, count_entities)?;
             let key = match self.path.pop() {
